@@ -65,7 +65,13 @@ private struct SendFlightAirborneBubble: View {
     /// already where the copy's text is, so only the background fades in
     /// (official fill, 0.1 s easeOut).
     @State private var fillOpacity: Double = 0
-    @State private var rect: CGRect
+    /// The bubble's top-left, its size, and separate x/y springs: x leads,
+    /// y starts 75 ms later, so a short hop bows toward the send key instead
+    /// of running a straight diagonal (the official copy's measured path).
+    @State private var x: CGFloat
+    @State private var y: CGFloat
+    @State private var width: CGFloat
+    @State private var height: CGFloat
     /// `waitKeyboard`: the copy stays hidden until the keyboard settles.
     /// `rideKeyboard`: it is visible from the send tap and rides the field
     /// down with the keyboard.
@@ -76,16 +82,19 @@ private struct SendFlightAirborneBubble: View {
     init(flight: SendFlightController.Flight, containerOrigin: CGPoint) {
         self.flight = flight
         self.containerOrigin = containerOrigin
-        _rect = State(initialValue: flight.source.offsetBy(dx: -containerOrigin.x,
-                                                          dy: -containerOrigin.y))
+        let source = flight.source.offsetBy(dx: -containerOrigin.x, dy: -containerOrigin.y)
+        _x = State(initialValue: source.minX)
+        _y = State(initialValue: source.minY)
+        _width = State(initialValue: source.width)
+        _height = State(initialValue: source.height)
         _visible = State(initialValue: flight.style == .rideKeyboard)
     }
 
     var body: some View {
         SendFlightBubble(text: flight.text, fillOpacity: fillOpacity)
-            .frame(width: max(rect.width, 1), height: max(rect.height, 1),
+            .frame(width: max(width, 1), height: max(height, 1),
                    alignment: .topTrailing)
-            .position(x: rect.midX, y: rect.midY)
+            .position(x: x + width / 2, y: y + height / 2)
             .opacity(visible ? 1 : 0)
             .onAppear {
                 if flight.style == .rideKeyboard {
@@ -96,7 +105,11 @@ private struct SendFlightAirborneBubble: View {
             .onChange(of: flight.currentSource) { _, source in
                 guard flight.postSource == nil, flight.style == .rideKeyboard,
                       let source else { return }
-                rect = source.offsetBy(dx: -containerOrigin.x, dy: -containerOrigin.y)
+                let local = source.offsetBy(dx: -containerOrigin.x, dy: -containerOrigin.y)
+                x = local.minX
+                y = local.minY
+                width = local.width
+                height = local.height
             }
             .onChange(of: flight.postSource) { _, _ in handlePostSource() }
             .onChange(of: flight.target) { _, _ in
@@ -110,31 +123,31 @@ private struct SendFlightAirborneBubble: View {
     private func handlePostSource() {
         guard let post = flight.postSource else { return }
         let local = post.offsetBy(dx: -containerOrigin.x, dy: -containerOrigin.y)
-        switch flight.style {
-        case .waitKeyboard:
-            rect = local
+        x = local.minX
+        y = local.minY
+        width = local.width
+        height = local.height
+        if flight.style == .waitKeyboard {
             visible = true
             withAnimation(.easeOut(duration: 0.1)) { fillOpacity = 1 }
-            canFly = true
-            moveToTarget()
-        case .rideKeyboard:
-            // The ticks already carried the copy here; no extra slide.
-            rect = local
-            canFly = true
-            moveToTarget()
         }
+        canFly = true
+        moveToTarget()
     }
 
     private func moveToTarget() {
         guard canFly, let target = flight.target else { return }
         let local = target.offsetBy(dx: -containerOrigin.x, dy: -containerOrigin.y)
-        guard local != rect else { return }
-        // Official `SendFlightCourse.travel`: Spring(duration: 0.36, bounce:
-        // 0.15). The pending row reports its frame after layout, so the copy
-        // starts moving on the report rather than on the send tap; the fill
-        // fade covers the one-frame gap.
+        // Official `SendFlightCourse.travel`: Spring(0.36/0.15). x takes it
+        // immediately; y lags 75 ms on a slightly longer spring, which is the
+        // measured "horizontal first, then lift" path.
         withAnimation(.spring(duration: 0.36, bounce: 0.15)) {
-            rect = local
+            x = local.minX
+            width = local.width
+        }
+        withAnimation(.spring(duration: 0.40, bounce: 0.15).delay(0.075)) {
+            y = local.minY
+            height = local.height
         }
     }
 }

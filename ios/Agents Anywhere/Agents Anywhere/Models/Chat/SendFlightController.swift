@@ -250,12 +250,12 @@ final class SendFlightController {
     /// bounds a row that never reports.
     private func scheduleSettleLanding() {
         settleTask?.cancel()
-        // Both styles start the upward spring at `postSource`; 480 ms covers
-        // that spring's settle. The keyboard-ride time happened before this,
-        // so adding it again held the landed copy still for ~0.5 s (pp
-        // 2026-11-29: 动画太慢).
+        // Both styles start the upward springs at `postSource`; the x spring
+        // settles in ~0.45 s and the delayed y spring in ~0.58 s. 650 ms
+        // covers both; the keyboard-ride time happened before this, so adding
+        // it again held the landed copy still for ~0.5 s (pp 2026-11-29).
         settleTask = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(480))
+            try? await Task.sleep(for: .milliseconds(650))
             guard !Task.isCancelled else { return }
             self?.land()
         }

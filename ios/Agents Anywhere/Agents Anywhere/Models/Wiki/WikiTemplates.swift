@@ -25,10 +25,10 @@ nonisolated enum WikiTemplate: String, CaseIterable, Identifiable, Sendable {
 
     var detail: String {
         switch self {
-        case .notes: return "附使用说明和 3 个笔记模板"
-        case .notesPersona: return "你的自我档案：性格、价值观、表达习惯，供 Agent 参考"
-        case .knowledgeBase: return "资料整理成笔记，适合长期积累"
-        case .empty: return "不生成任何文件；已有库直接挂载"
+        case .notes: return "附使用说明和三份笔记模板"
+        case .notesPersona: return "你的自我档案：性格、价值观、表达习惯"
+        case .knowledgeBase: return "把读到的、看到的，慢慢整理成自己的知识"
+        case .empty: return "不生成文件，直接用你已有的文件夹"
         }
     }
 

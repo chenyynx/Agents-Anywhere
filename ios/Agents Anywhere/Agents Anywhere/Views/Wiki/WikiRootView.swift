@@ -183,7 +183,7 @@ struct WikiRootView: View {
         case .notesPersona:
             return "我的 Wiki 建好了：\(vault.root)。里面的「关于我」还是空的，请带我填：每次问两三个问题，确认后再写入；不想回答的直接跳过，留空就好。"
         case .knowledgeBase:
-            return "我的 Wiki 建好了：\(vault.root)。里面是 raw/ 和三类笔记的空骨架，先读 AGENTS.md，然后问我最近在看什么，带我走一遍从素材到笔记的流程。"
+            return "我的 Wiki 建好了：\(vault.root)。里面已经分好 raw/ 和三类笔记，先读 AGENTS.md，然后问我最近在读什么，带我走一遍从素材到笔记的过程。"
         case .empty:
             return "我的 Wiki 建好了：\(vault.root)。先看一下目录结构，然后告诉我怎么开始。"
         }

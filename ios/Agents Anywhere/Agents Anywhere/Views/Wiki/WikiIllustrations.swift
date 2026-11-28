@@ -59,33 +59,6 @@ struct WikiFolderShape: InsettableShape {
     }
 }
 
-/// 只用文件夹的标签页区域，用来给标签上色。
-struct WikiFolderTabShape: Shape {
-    var tabWidth: CGFloat = 84
-    var tabHeight: CGFloat = 24
-    var tabCorner: CGFloat = 10
-
-    func path(in rect: CGRect) -> Path {
-        let tw = min(tabWidth, rect.width)
-        let tr = min(tabCorner, min(tabHeight, tw) / 2)
-        var path = Path()
-        path.move(to: CGPoint(x: rect.minX, y: rect.minY + tabHeight))
-        path.addLine(to: CGPoint(x: rect.minX, y: rect.minY + tr))
-        path.addQuadCurve(
-            to: CGPoint(x: rect.minX + tr, y: rect.minY),
-            control: CGPoint(x: rect.minX, y: rect.minY)
-        )
-        path.addLine(to: CGPoint(x: rect.minX + tw - tr, y: rect.minY))
-        path.addQuadCurve(
-            to: CGPoint(x: rect.minX + tw, y: rect.minY + tr),
-            control: CGPoint(x: rect.minX + tw, y: rect.minY)
-        )
-        path.addLine(to: CGPoint(x: rect.minX + tw, y: rect.minY + tabHeight))
-        path.closeSubpath()
-        return path
-    }
-}
-
 // MARK: - Sheet with a folded corner
 
 /// 一张纸：右上角折下来一个角。
@@ -137,6 +110,20 @@ struct WikiFoldFlapShape: Shape {
         path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
         path.addLine(to: CGPoint(x: rect.minX, y: rect.maxY))
         path.closeSubpath()
+        return path
+    }
+}
+
+/// 一行手写的陶土色字迹：略微起伏，比直条像写字。
+struct WikiWritingStroke: Shape {
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        path.move(to: CGPoint(x: rect.minX, y: rect.midY))
+        path.addCurve(
+            to: CGPoint(x: rect.maxX, y: rect.midY - 0.5),
+            control1: CGPoint(x: rect.minX + rect.width * 0.32, y: rect.midY - 2.1),
+            control2: CGPoint(x: rect.minX + rect.width * 0.68, y: rect.midY + 1.9)
+        )
         return path
     }
 }
@@ -204,24 +191,48 @@ private struct WikiSealShape: Shape {
 // MARK: - Empty vault illustration
 
 /// 空库的插画：一只敞开的文件夹，里面夹着两张写过字的纸，前片压着一枚封蜡。
+///
+/// 入场时纸页从文件夹里升起来、字迹自己写完、封蜡盖下去；之后纸页缓慢呼吸。
 struct WikiFolderIllustration: View {
     let scheme: ColorScheme
+    var scale: CGFloat = 1
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var entered = false
+    @State private var sealIn = false
+    @State private var lineIn = false
+    @State private var floating = false
 
     var body: some View {
         ZStack(alignment: .topLeading) {
             backPanel
-            noteSheet(width: 192, height: 150, rotation: 2.4, x: 74, y: 38, accented: false)
-            noteSheet(width: 200, height: 154, rotation: -2.0, x: 54, y: 32, accented: true)
+            papers
+                .offset(y: entered ? 0 : 9)
             frontPanel
-            WikiSeal(size: 22)
-                .offset(x: 230, y: 166)
+            frontHighlight
+            if sealIn {
+                WikiSeal(size: 22)
+                    .offset(x: 230, y: 166)
+                    .transition(.scale(scale: 1.6).combined(with: .opacity))
+            }
             Text("wiki")
                 .font(WikiStyle.mono(9, weight: .medium))
                 .foregroundStyle(WikiStyle.secondary(scheme))
                 .offset(x: 36, y: 15)
         }
         .frame(width: 300, height: 200)
+        .scaleEffect(scale)
+        .frame(width: 300 * scale, height: 200 * scale)
+        .onAppear(perform: runEntrance)
         .accessibilityHidden(true)
+    }
+
+    private var papers: some View {
+        ZStack(alignment: .topLeading) {
+            noteSheet(width: 192, height: 150, rotation: 2.4, x: 74, y: 38, dogEar: false)
+            noteSheet(width: 200, height: 154, rotation: -2.0, x: 54, y: 32, dogEar: true)
+        }
+        .offset(y: floating ? -1.5 : 0)
     }
 
     private var backPanel: some View {
@@ -241,14 +252,16 @@ struct WikiFolderIllustration: View {
         rotation: Double,
         x: CGFloat,
         y: CGFloat,
-        accented: Bool
+        dogEar: Bool
     ) -> some View {
+        let shape = dogEar
+            ? AnyShape(WikiSheetShape(fold: 16, corner: 12))
+            : AnyShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         let lineColor = WikiStyle.inkLine(scheme).opacity(0.45)
+
         return ZStack(alignment: .topLeading) {
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(WikiStyle.card(scheme))
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .stroke(WikiStyle.inkLine(scheme).opacity(0.8), lineWidth: 1.2)
+            shape.fill(WikiStyle.card(scheme))
+            shape.stroke(WikiStyle.inkLine(scheme).opacity(0.8), lineWidth: 1.2)
 
             VStack(alignment: .leading, spacing: 11) {
                 Capsule()
@@ -257,9 +270,19 @@ struct WikiFolderIllustration: View {
                 Capsule()
                     .fill(lineColor)
                     .frame(width: 120, height: 2)
-                Capsule()
-                    .fill(accented ? WikiStyle.accent.opacity(0.9) : lineColor)
-                    .frame(width: accented ? 96 : 108, height: 2.5)
+                if dogEar {
+                    WikiWritingStroke()
+                        .trim(from: 0, to: lineIn ? 1 : 0)
+                        .stroke(
+                            WikiStyle.accent.opacity(0.9),
+                            style: StrokeStyle(lineWidth: 2.4, lineCap: .round)
+                        )
+                        .frame(width: 96, height: 7)
+                } else {
+                    Capsule()
+                        .fill(lineColor)
+                        .frame(width: 96, height: 2.5)
+                }
                 Capsule()
                     .fill(lineColor)
                     .frame(width: 104, height: 2)
@@ -270,6 +293,17 @@ struct WikiFolderIllustration: View {
             .padding(18)
         }
         .frame(width: width, height: height)
+        .overlay(alignment: .topTrailing) {
+            if dogEar {
+                WikiFoldFlapShape()
+                    .fill(WikiStyle.foldPaper(scheme))
+                    .overlay {
+                        WikiFoldFlapShape()
+                            .stroke(WikiStyle.inkLine(scheme).opacity(0.7), lineWidth: 0.7)
+                    }
+                    .frame(width: 16, height: 16)
+            }
+        }
         .shadow(color: .black.opacity(0.05), radius: 4, x: 0, y: 1)
         .rotationEffect(.degrees(rotation))
         .offset(x: x, y: y)
@@ -285,6 +319,43 @@ struct WikiFolderIllustration: View {
             .frame(width: 300, height: 100)
             .offset(y: 100)
             .shadow(color: .black.opacity(0.07), radius: 6, x: 0, y: -2)
+    }
+
+    /// 前片上沿的一道受光，让纸片有厚度。
+    private var frontHighlight: some View {
+        WikiFolderIllustrationFront()
+            .stroke(
+                Color.white.opacity(scheme == .dark ? 0.16 : 0.55),
+                lineWidth: 1
+            )
+            .frame(width: 300, height: 100)
+            .offset(y: 100)
+            .mask(alignment: .top) {
+                Rectangle().frame(height: 24)
+            }
+    }
+
+    private func runEntrance() {
+        guard !reduceMotion else {
+            entered = true
+            sealIn = true
+            lineIn = true
+            return
+        }
+        withAnimation(.spring(response: 0.75, dampingFraction: 0.8)) {
+            entered = true
+        }
+        withAnimation(.easeOut(duration: 0.9).delay(0.45)) {
+            lineIn = true
+        }
+        withAnimation(.spring(response: 0.38, dampingFraction: 0.6).delay(0.8)) {
+            sealIn = true
+        }
+        withAnimation(
+            .easeInOut(duration: 4.2).repeatForever(autoreverses: true).delay(1.3)
+        ) {
+            floating = true
+        }
     }
 }
 

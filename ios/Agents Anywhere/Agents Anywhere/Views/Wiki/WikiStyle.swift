@@ -45,14 +45,14 @@ enum WikiStyle {
     static func folderPaper(_ scheme: ColorScheme) -> Color {
         scheme == .dark
             ? Color.white.opacity(0.07)
-            : Color(red: 0.968, green: 0.949, blue: 0.914)
+            : Color(red: 0.961, green: 0.937, blue: 0.890)
     }
 
     /// 文件夹前片的深一号纸色。
     static func folderPaperDeep(_ scheme: ColorScheme) -> Color {
         scheme == .dark
             ? Color.white.opacity(0.11)
-            : Color(red: 0.949, green: 0.925, blue: 0.878)
+            : Color(red: 0.929, green: 0.894, blue: 0.820)
     }
 
     /// 纸页折角的背面。
@@ -76,13 +76,18 @@ enum WikiStyle {
         )
     }
 
-    /// 文件夹前片：上沿略深，向下变浅，像纸片弯过去。
+    /// 文件夹前片：上沿受光、向下略深。
     static func folderFrontGradient(_ scheme: ColorScheme) -> LinearGradient {
         LinearGradient(
-            colors: [folderPaperDeep(scheme), folderPaper(scheme)],
+            colors: [folderPaper(scheme), folderPaperDeep(scheme)],
             startPoint: .top,
             endPoint: .bottom
         )
+    }
+
+    /// 真实的卡片边框：和代码块同一条发丝线（#D5D5D1 / 1 物理像素）。
+    static func cardBorder(_ scheme: ColorScheme) -> Color {
+        ChatPalette.codeCardBorder.color
     }
 }
 

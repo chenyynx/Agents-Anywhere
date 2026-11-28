@@ -941,8 +941,6 @@ private struct WikiOnboardingDemo: View {
         }
         .sensoryFeedback(.selection, trigger: writer)
         .sensoryFeedback(.success, trigger: syncPulse)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("示例笔记：你写下“周三前把方案发出去”，Agent 补充“已记录，并关联到项目 A”，纸上盖一枚已同步的封蜡。")
         .onDisappear { typingTask?.cancel() }
     }
 
@@ -955,6 +953,8 @@ private struct WikiOnboardingDemo: View {
                 .offset(y: sheetOffset)
         }
         .frame(width: 316, height: sheetOffset + sheetHeight, alignment: .topLeading)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("示例笔记：你写下“周三前把方案发出去”，Agent 补充“已记录，并关联到项目 A”，纸上盖一枚已同步的封蜡。")
     }
 
     private var folderBack: some View {

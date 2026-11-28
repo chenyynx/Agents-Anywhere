@@ -798,7 +798,7 @@ struct WikiCreateFlowView: View {
         }
         .overlay {
             RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .strokeBorder(WikiStyle.cardBorder(scheme), lineWidth: 1 / UIScreen.main.scale)
+                .strokeBorder(WikiStyle.cardBorder(scheme), lineWidth: 1)
         }
     }
 
@@ -1360,12 +1360,12 @@ struct WikiEmptyStateView: View {
     }
 
     private var stepsCard: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 12) {
             stepRow("1", title: "建一个库", detail: "选一个文件夹，挑个模板")
             stepRow("2", title: "和 Agent 一起写", detail: "在对话里说「记到 Wiki」")
             stepRow("3", title: "文件留在你的机器上", detail: "纯 markdown，随时带走")
         }
-        .padding(18)
+        .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background {
             RoundedRectangle(cornerRadius: WikiStyle.cardRadius, style: .continuous)
@@ -1374,7 +1374,7 @@ struct WikiEmptyStateView: View {
         }
         .overlay {
             RoundedRectangle(cornerRadius: WikiStyle.cardRadius, style: .continuous)
-                .strokeBorder(WikiStyle.cardBorder(scheme), lineWidth: 1 / UIScreen.main.scale)
+                .strokeBorder(WikiStyle.cardBorder(scheme), lineWidth: 1)
         }
         .opacity(appeared ? 1 : 0)
         .offset(y: appeared ? 0 : 8)
@@ -1382,11 +1382,11 @@ struct WikiEmptyStateView: View {
     }
 
     private func stepRow(_ number: String, title: String, detail: String) -> some View {
-        HStack(alignment: .top, spacing: 12) {
+        HStack(alignment: .top, spacing: 6) {
             Text(number)
                 .font(WikiStyle.mono(12, weight: .medium))
                 .foregroundStyle(WikiStyle.secondary(scheme))
-                .frame(width: 14, alignment: .leading)
+                .frame(width: 9, alignment: .leading)
                 .padding(.top, 2)
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)

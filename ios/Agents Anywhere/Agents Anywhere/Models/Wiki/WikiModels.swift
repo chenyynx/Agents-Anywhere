@@ -42,6 +42,12 @@ nonisolated struct WikiNote: Equatable, Sendable {
     /// sha256 from the read; the next write uses it as `ifMatch`.
     let sha256: String
     let modified: Date
+
+    var folder: String {
+        let parts = path.split(separator: "/", omittingEmptySubsequences: true)
+        guard parts.count > 1 else { return "" }
+        return parts.dropLast().joined(separator: "/")
+    }
 }
 
 // MARK: - Link parser

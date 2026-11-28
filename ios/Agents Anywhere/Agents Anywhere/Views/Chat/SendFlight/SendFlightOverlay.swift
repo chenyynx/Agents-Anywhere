@@ -20,6 +20,23 @@ struct SendFlightHiddenRow<Content: View>: View {
     }
 }
 
+/// Hides the working row while the copy is airborne: the row is the send's
+/// progress signal after the bubble lands, not a gap filler under a flying
+/// bubble (the official stage hides its rows until the copy arrives).
+struct SendFlightWorkingHidden<Content: View>: View {
+    let controller: SendFlightController
+    let content: Content
+
+    init(controller: SendFlightController, @ViewBuilder content: () -> Content) {
+        self.controller = controller
+        self.content = content()
+    }
+
+    var body: some View {
+        content.opacity(controller.flight == nil ? 1 : 0)
+    }
+}
+
 /// The airborne copy above the page. `SendFlightController` stores rectangles
 /// in UIKit window coordinates (the composer's text view and the timeline
 /// row report there); the overlay converts them with its own global origin,

@@ -1595,6 +1595,18 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
     /// The turn action bar is drawn inside the Code row (hosted cells do not
     /// receive an assistant footer). Only the group that ends a finished turn
     /// has an action; an empty copy text draws no bar.
+    /// The flying pending id whose echo row this group carries, if any. The
+    /// echo can land before the flight does; hiding it keeps the air copy from
+    /// drawing next to the settled bubble (one message must not appear twice).
+    private func sendFlightEchoPendingID(in group: ChatTimelineGroup) -> String? {
+        guard let pendingID = model.sendFlight.hiddenPendingID else { return nil }
+        let carriesEcho = group.rows.contains { row in
+            row.value.role == .user
+                && row.value.source["clientMessageId"]?.stringValue == pendingID
+        }
+        return carriesEcho ? pendingID : nil
+    }
+
     private func actionBarCopyText(for groupID: String) -> String? {
         guard usesCodeActionBar,
               let text = turnActions[groupID]?.copyText,
@@ -1635,8 +1647,10 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
             // (CANONICAL/20-working-mark.md §6). The flag goes through an
             // observable box so the mounted `WorkingMarkView` is updated in
             // place; a reconfigure would recreate it already exited.
-            return AnyView(WorkingStatusRowHost(state: workingStatusExitState,
-                                                usesChatWorkingStyle: renderMode == .steps))
+            return AnyView(SendFlightWorkingHidden(controller: model.sendFlight) {
+                WorkingStatusRowHost(state: workingStatusExitState,
+                                     usesChatWorkingStyle: renderMode == .steps)
+            })
         case .group(let id):
             guard let group = groupsByID[id] else { return AnyView(EmptyView()) }
             // The chat profile's step-group row: one line that follows the
@@ -1703,7 +1717,7 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
                 // live in the cell's hosted view and must not keep the
                 // adapter (and its controller) alive.
                 let chatModel = model
-                return AnyView(CodeMessageRowView(
+                let content = AnyView(CodeMessageRowView(
                     group: group,
                     profile: codeProfile,
                     cwd: model.session.metadata?.cwd,
@@ -1742,6 +1756,11 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
                     },
                     onAttachment: onAttachment,
                     onOpenLink: onOpenLink))
+                if let echoID = sendFlightEchoPendingID(in: group) {
+                    return AnyView(SendFlightHiddenRow(controller: model.sendFlight,
+                                                       pendingID: echoID) { content })
+                }
+                return content
             }
             // A group with no declared message key is one standalone row
             // (compaction divider, marker, artifact, interaction anchor). The

@@ -250,13 +250,12 @@ final class SendFlightController {
     /// bounds a row that never reports.
     private func scheduleSettleLanding() {
         settleTask?.cancel()
-        // `ride` spends another 0.4 s carrying the copy down with the keyboard
-        // before its spring starts, so its landing waits one window longer.
-        let delay: Duration = flight?.style == .rideKeyboard
-            ? .milliseconds(980)
-            : .milliseconds(560)
+        // Both styles start the upward spring at `postSource`; 480 ms covers
+        // that spring's settle. The keyboard-ride time happened before this,
+        // so adding it again held the landed copy still for ~0.5 s (pp
+        // 2026-11-29: 动画太慢).
         settleTask = Task { [weak self] in
-            try? await Task.sleep(for: delay)
+            try? await Task.sleep(for: .milliseconds(480))
             guard !Task.isCancelled else { return }
             self?.land()
         }

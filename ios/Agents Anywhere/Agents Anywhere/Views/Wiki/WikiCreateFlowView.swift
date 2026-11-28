@@ -1334,7 +1334,7 @@ struct WikiEmptyStateView: View {
     }
 
     private var illustration: some View {
-        WikiFolderIllustration(scheme: scheme, scale: 0.8)
+        WikiFolderIllustration(scheme: scheme, scale: 0.7)
             .opacity(appeared ? 1 : 0)
             .offset(y: appeared ? 0 : 10)
             .scaleEffect(appeared ? 1 : 0.98)

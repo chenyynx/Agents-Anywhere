@@ -3775,8 +3775,8 @@ final class TimelineCollectionController: UIViewController {
         let rowOrigin = view.convert(
             CGPoint(x: attributes.frame.minX, y: attributes.frame.minY - target),
             to: nil)
-        return CGRect(x: liveFrame.minX,
-                      y: rowOrigin.y + CodePageTheme.rowMarginTop,
+        return CGRect(origin: CGPoint(x: liveFrame.minX,
+                                      y: rowOrigin.y + CodePageTheme.rowMarginTop),
                       size: liveFrame.size)
     }
 }

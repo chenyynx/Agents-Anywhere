@@ -285,6 +285,9 @@ struct ChatComposerDock: View {
         let dismissKeyboard = affordance.shape != .queueSend
         Task { @MainActor in
             defer { isSending = false }
+            // Must run before the commit clears the field: the send flight
+            // starts where the typed text sits.
+            let flightSource = editor.sendFlightSourceRect()
             guard let text = await editor.committedTextForSend(dismissKeyboard: dismissKeyboard) else { return }
             if isStreaming {
                 switch ComposerDeliverySetting.midTurnAction(
@@ -294,6 +297,7 @@ struct ChatComposerDock: View {
                 case .unavailable: break
                 }
             } else {
+                sessionChat?.pendingFlightSourceRect = flightSource
                 await onSend(text)
             }
         }

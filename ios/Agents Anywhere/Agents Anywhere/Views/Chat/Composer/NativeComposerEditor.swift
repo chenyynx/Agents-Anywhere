@@ -38,6 +38,28 @@ final class ComposerEditorController {
         synchronize()
     }
 
+    /// The bubble-sized rect around the editor's text, in window coordinates.
+    /// Captured before the commit clears the field; the send flight's copy
+    /// lays its text out at this same start point so the hand-off has no jump.
+    func sendFlightSourceRect() -> CGRect? {
+        guard let textView, let window = textView.window else { return nil }
+        let inset = textView.textContainerInset
+        var used = textView.bounds.inset(by: UIEdgeInsets(top: inset.top, left: inset.left,
+                                                          bottom: inset.bottom, right: inset.right))
+        if let layout = textView.textLayoutManager {
+            // The used rect is the glyph box, not the full field width; the
+            // bubble hugs the text, so a short message starts at the same x
+            // as the copy that replaces it.
+            let textBounds = layout.usageBoundsForTextContainer
+            if textBounds.width > 0, textBounds.height > 0 {
+                used = textBounds.offsetBy(dx: inset.left, dy: inset.top)
+            }
+        }
+        let windowRect = textView.convert(used, to: window)
+        return windowRect.insetBy(dx: -CodePageTheme.userBubbleHorizontalPadding,
+                                  dy: -CodePageTheme.userBubbleVerticalPadding)
+    }
+
     /// Canonical plain text for persistence and sending: command tokens are
     /// inline attachments in the native view, so U+FFFC must be expanded back
     /// to `/name`. The draft and every consumer keep seeing plain text.

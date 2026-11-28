@@ -20,6 +20,9 @@ struct CodeUserMessageRow: View {
     /// row-level removal menu instead.
     var showsBubbleActions = true
     var onDeliveryIssue: (() -> Void)? = nil
+    /// The send flight's landing target (window coordinates); nil for every
+    /// row that is not the optimistic send.
+    var onBubbleFrame: ((CGRect) -> Void)? = nil
     /// One attachment's display state. A settled message passes `.complete`;
     /// an optimistic send maps its uploaded/failed attachments here.
     var attachmentState: (V2AttachmentContent) -> CodeAttachmentDisplayState = { _ in .complete }
@@ -40,7 +43,8 @@ struct CodeUserMessageRow: View {
                 // last block), so it follows a short, right-aligned bubble and
                 // keeps the chat page's bubble-relative offsets.
                 CodeUserBubble(text: text, waitingOutline: waitingOutline,
-                               showsActions: showsBubbleActions) {
+                               showsActions: showsBubbleActions,
+                               onBubbleFrame: onBubbleFrame) {
                     CodeDeliveryGutter(
                         isPending: isPending,
                         onDeliveryIssue: onDeliveryIssue,

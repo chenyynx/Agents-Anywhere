@@ -15,6 +15,8 @@ struct PendingMessageRow: View {
     /// retired first). Offered only for real sessions — a local-creation
     /// pending has its own edit/discard flow.
     var onRetry: (() -> Void)? = nil
+    /// Where this bubble settled, for the send flight's landing target.
+    var onBubbleFrame: ((CGRect) -> Void)? = nil
     @State private var confirmsDismiss = false
 
     var body: some View {
@@ -85,7 +87,8 @@ struct PendingMessageRow: View {
                 pending.codeAttachmentState(for: content)
             },
             onAttachment: onAttachment,
-            loadThumbnail: chat.thumbnail)
+            loadThumbnail: chat.thumbnail,
+            onBubbleFrame: onBubbleFrame)
     }
 
     private var steerStatus: SteerPendingStatus? {

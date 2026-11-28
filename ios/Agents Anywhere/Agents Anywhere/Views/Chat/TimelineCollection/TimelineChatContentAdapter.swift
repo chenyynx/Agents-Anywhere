@@ -1772,14 +1772,25 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
                 .padding(.vertical, CodePageTheme.rowMarginTop))
         case .pending(let id):
             guard let pending = pendingByID[id] else { return AnyView(EmptyView()) }
-            return AnyView(PendingMessageRow(pending: pending, chat: model,
-                onAttachment: onAttachment,
-                onDismiss: { [weak self] in self?.model.session.dismissPendingMessage(id: id) },
-                onRetry: { [weak self] in
-                    guard let self else { return }
-                    Task { await self.model.retryPendingMessage(pending) }
-                })
-                .padding(.vertical, CodePageTheme.rowMarginTop))
+            // The send flight hides this row until its copy lands, and reads
+            // the bubble's own frame as the landing target. A row that is not
+            // flying stays fully opaque.
+            return AnyView(
+                SendFlightHiddenRow(controller: model.sendFlight, pendingID: id) {
+                    PendingMessageRow(pending: pending, chat: model,
+                        onAttachment: onAttachment,
+                        onDismiss: { [weak self] in self?.model.session.dismissPendingMessage(id: id) },
+                        onRetry: { [weak self] in
+                            guard let self else { return }
+                            Task { await self.model.retryPendingMessage(pending) }
+                        },
+                        onBubbleFrame: { [weak self] frame in
+                            self?.model.sendFlight.bubbleFrameDidChange(
+                                pendingID: id, frame: frame)
+                        })
+                    .padding(.vertical, CodePageTheme.rowMarginTop)
+                }
+            )
         case .tail:
             return AnyView(TimelineCollectionTailRow(model: model,
                                                      onAttachment: onAttachment,

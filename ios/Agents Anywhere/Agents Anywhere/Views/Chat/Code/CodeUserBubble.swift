@@ -29,6 +29,9 @@ struct CodeUserBubble<Delivery: View>: View {
     /// removal menu and turns this off so the two long-press menus do not
     /// compete.
     var showsActions = true
+    /// One reader of the bubble's own frame (window coordinates). The send
+    /// flight uses it as its landing target; every other row leaves it nil.
+    var onBubbleFrame: ((CGRect) -> Void)? = nil
 
     @Environment(\.colorScheme) private var colorScheme
     /// "Select Text" hands the bubble to the TextKit view; until then the
@@ -61,17 +64,31 @@ struct CodeUserBubble<Delivery: View>: View {
             .padding(.vertical, CodePageTheme.userBubbleVerticalPadding)
             .background { bubbleBackground }
             .overlay(alignment: .bottomLeading) { delivery }
-        if showsActions, !selectsText {
-            content.contextMenu {
-                Button(String(localized: "复制"), systemImage: "doc.on.doc") {
-                    UIPasteboard.general.string = text
+        Group {
+            if showsActions, !selectsText {
+                content.contextMenu {
+                    Button(String(localized: "复制"), systemImage: "doc.on.doc") {
+                        UIPasteboard.general.string = text
+                    }
+                    Button(String(localized: "选择文本"), systemImage: "text.cursor") {
+                        selectsText = true
+                    }
                 }
-                Button(String(localized: "选择文本"), systemImage: "text.cursor") {
-                    selectsText = true
+            } else {
+                content
+            }
+        }
+        // The bubble (not the row) is the send flight's landing target: the
+        // row spans the page width, the bubble hugs the text.
+        .background {
+            if let onBubbleFrame {
+                GeometryReader { proxy in
+                    Color.clear
+                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame in
+                            onBubbleFrame(frame)
+                        }
                 }
             }
-        } else {
-            content
         }
     }
 
@@ -93,20 +110,24 @@ struct CodeUserBubble<Delivery: View>: View {
 }
 
 extension CodeUserBubble where Delivery == EmptyView {
-    init(text: String, waitingOutline: Bool = false, showsActions: Bool = true) {
+    init(text: String, waitingOutline: Bool = false, showsActions: Bool = true,
+         onBubbleFrame: ((CGRect) -> Void)? = nil) {
         self.text = text
         self.waitingOutline = waitingOutline
         self.showsActions = showsActions
+        self.onBubbleFrame = onBubbleFrame
         self.delivery = EmptyView()
     }
 }
 
 extension CodeUserBubble {
     init(text: String, waitingOutline: Bool = false, showsActions: Bool = true,
+         onBubbleFrame: ((CGRect) -> Void)? = nil,
          @ViewBuilder delivery: () -> Delivery) {
         self.text = text
         self.waitingOutline = waitingOutline
         self.showsActions = showsActions
+        self.onBubbleFrame = onBubbleFrame
         self.delivery = delivery()
     }
 }

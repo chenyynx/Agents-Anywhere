@@ -6,6 +6,12 @@ import QuartzCore
 final class SessionChatModel {
     let session: V2SessionModel
     let timeline = SessionTimelinePresentation()
+    /// The send's fly-in (official `SendFlight`): owned by the model so the
+    /// composer, the timeline row and the page overlay share one lifetime.
+    let sendFlight = SendFlightController()
+    /// Captured by the composer before it clears the editor; consumed by
+    /// `send(_:)` when the pending record exists.
+    var pendingFlightSourceRect: CGRect?
     /// The same opening window `V2SessionCachePolicy` reads from disk.
     private static let openingWindow = V2SessionCachePolicy.defaultOpeningWindow
     let settings = ConversationSettings()
@@ -999,6 +1005,10 @@ final class SessionChatModel {
     }
 
     func send(_ text: String, allowsCommands: Bool = true) async {
+        // One-shot: every send path clears it, so a refused send or a retry
+        // can never start a flight from a stale composer rectangle.
+        let flightSource = pendingFlightSourceRect
+        pendingFlightSourceRect = nil
         if allowsCommands, let command = await catalogCommand(for: text),
            !command.isInsertCommand {
             session.composer.text = text
@@ -1052,6 +1062,14 @@ final class SessionChatModel {
         error = nil
         defer { isWorking = false }
         _ = await session.sendDraft { pending in
+                // The pending record exists before the request leaves; start
+                // the flight here so the copy is airborne while the server
+                // round-trip runs, not after the ack (official begins on the
+                // send tap). Attachment sends keep the in-place entrance.
+                if let flightSource, pending.attachments.isEmpty {
+                    self.sendFlight.begin(pendingID: pending.id, text: pending.content,
+                                          source: flightSource)
+                }
                 for attachment in pending.attachments where attachment.uploaded == nil {
                     let uploaded = try await self.attachments.upload(sessionId: self.session.id, attachments: [attachment.local])
                     guard self.session.isValid, !Task.isCancelled else { throw CancellationError() }

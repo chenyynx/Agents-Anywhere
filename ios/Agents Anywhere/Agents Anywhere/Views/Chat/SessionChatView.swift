@@ -457,6 +457,8 @@ struct SessionChatView: View, Equatable {
     /// the shared-page registry so the two-composer fight stays visible in
     /// the log instead of surfacing as a dead keyboard.
     private func recordPageHidden() {
+        // A flight cannot finish on a page nobody sees; reveal its row now.
+        model.sendFlight.land()
         TabSwitchProbe.shared.mark("disappear", extra: ["pane": paneRole.rawValue])
         SessionPageRegistry.left(session.id, pane: paneRole)
         ClientDiagnosticsLog.shared.record(
@@ -698,6 +700,10 @@ struct SessionChatView: View, Equatable {
     var body: some View {
         GeometryReader { geometry in
             pageContent(geometry: geometry)
+                // The send flight's copy lives above the page chrome; its
+                // rectangles are in window coordinates, which the overlay
+                // converts with this view's global origin.
+                .overlay { SendFlightOverlay(controller: model.sendFlight) }
                 // The page's real frame decides how far a question card may
                 // grow: its top is the navigation safe area, its bottom is
                 // the keyboard (SwiftUI may shrink the frame itself or only

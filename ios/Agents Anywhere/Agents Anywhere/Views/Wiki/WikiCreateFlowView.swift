@@ -368,7 +368,7 @@ struct WikiCreateFlowView: View {
             .scrollTargetBehavior(.viewAligned)
             .contentMargins(.horizontal, WikiStyle.inset, for: .scrollContent)
             .contentMargins(.vertical, 10, for: .scrollContent)
-            .frame(height: 254)
+            .frame(height: 230)
 
             Text("左右滑动 · 点卡片看目录")
                 .font(WikiStyle.font(12))
@@ -391,7 +391,7 @@ struct WikiCreateFlowView: View {
         } label: {
             cardIndexSheet(option, selected: selected)
                 .padding(EdgeInsets(top: 33, leading: 9, bottom: 9, trailing: 9))
-                .frame(width: 248, height: 232, alignment: .topLeading)
+                .frame(width: 228, height: 208, alignment: .topLeading)
                 .background(alignment: .topLeading) {
                     shape.fill(WikiStyle.folderGradient(scheme))
                         .shadow(
@@ -444,7 +444,8 @@ struct WikiCreateFlowView: View {
                 .font(WikiStyle.font(15, weight: .semibold))
                 .foregroundStyle(WikiStyle.ink(scheme))
                 .lineSpacing(2)
-                .lineLimit(2)
+                .lineLimit(1)
+                .minimumScaleFactor(0.9)
 
             Text(option.detail)
                 .font(WikiStyle.font(11.5))

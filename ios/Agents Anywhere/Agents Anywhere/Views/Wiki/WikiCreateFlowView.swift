@@ -96,7 +96,13 @@ struct WikiCreateFlowView: View {
     @State private var previewTemplate: WikiTemplate?
     @State private var previewRowsVisible = false
     @Namespace private var templateNamespace
+    private enum Field: Hashable {
+        case root
+        case name
+    }
+
     @State private var connectorId: String?
+    @FocusState private var focusedField: Field?
     @State private var name = ""
     @State private var root = "~/AgentsAnywhere/wiki"
     @State private var creating = false
@@ -122,7 +128,10 @@ struct WikiCreateFlowView: View {
 
     var body: some View {
         ZStack {
-            WikiStyle.background(scheme).ignoresSafeArea()
+            WikiStyle.background(scheme)
+                .ignoresSafeArea()
+                .contentShape(Rectangle())
+                .onTapGesture { focusedField = nil }
 
             VStack(spacing: 0) {
                 if canClose || stage == .setup {
@@ -325,8 +334,14 @@ struct WikiCreateFlowView: View {
                 }
                 .padding(.top, 18)
                 .padding(.bottom, 12)
+                .background {
+                    Color.clear
+                        .contentShape(Rectangle())
+                        .onTapGesture { focusedField = nil }
+                }
             }
             .scrollIndicators(.hidden)
+            .scrollDismissesKeyboard(.interactively)
         }
     }
 
@@ -777,6 +792,7 @@ struct WikiCreateFlowView: View {
                     .foregroundStyle(WikiStyle.ink(scheme))
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
+                    .focused($focusedField, equals: .root)
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
@@ -787,6 +803,7 @@ struct WikiCreateFlowView: View {
                 TextField("我的 Wiki", text: $name)
                     .font(WikiStyle.font(15.5))
                     .foregroundStyle(WikiStyle.ink(scheme))
+                    .focused($focusedField, equals: .name)
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 12)

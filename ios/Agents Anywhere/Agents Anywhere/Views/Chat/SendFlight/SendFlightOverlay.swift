@@ -1,3 +1,4 @@
+import Foundation
 import SwiftUI
 
 /// Draws a pending row while the flight hides it. Reading the controller in
@@ -65,90 +66,131 @@ private struct SendFlightAirborneBubble: View {
     /// already where the copy's text is, so only the background fades in
     /// (official fill, 0.1 s easeOut).
     @State private var fillOpacity: Double = 0
-    /// The bubble's top-left, its size, and separate x/y springs: x leads,
-    /// y starts 75 ms later, so a short hop bows toward the send key instead
-    /// of running a straight diagonal (the official copy's measured path).
-    @State private var x: CGFloat
-    @State private var y: CGFloat
-    @State private var width: CGFloat
-    @State private var height: CGFloat
     /// `waitKeyboard`: the copy stays hidden until the keyboard settles.
     /// `rideKeyboard`: it is visible from the send tap and rides the field
     /// down with the keyboard.
     @State private var visible: Bool
-    /// The upward flight only starts after the keyboard-settle phase.
-    @State private var canFly = false
+    /// The rect the copy occupies before the upward flight (the ride ticks
+    /// update it; a wait copy starts here).
+    @State private var current: CGRect
+    /// Once set, the copy follows one fixed path. `nil` = still riding or
+    /// waiting. The path is frozen on purpose: retargeting two springs at a
+    /// moving row produced a visible loop (pp 2026-11-29: 气泡在绕圈).
+    @State private var flightStart: Date?
+    @State private var startPoint: CGPoint = .zero
+    @State private var controlPoint: CGPoint = .zero
+    @State private var endPoint: CGPoint = .zero
+    @State private var startSize: CGSize = .zero
+    @State private var endSize: CGSize = .zero
 
     init(flight: SendFlightController.Flight, containerOrigin: CGPoint) {
         self.flight = flight
         self.containerOrigin = containerOrigin
         let source = flight.source.offsetBy(dx: -containerOrigin.x, dy: -containerOrigin.y)
-        _x = State(initialValue: source.minX)
-        _y = State(initialValue: source.minY)
-        _width = State(initialValue: source.width)
-        _height = State(initialValue: source.height)
+        _current = State(initialValue: source)
         _visible = State(initialValue: flight.style == .rideKeyboard)
     }
 
     var body: some View {
-        SendFlightBubble(text: flight.text, fillOpacity: fillOpacity)
-            .frame(width: max(width, 1), height: max(height, 1),
-                   alignment: .topTrailing)
-            .position(x: x + width / 2, y: y + height / 2)
-            .opacity(visible ? 1 : 0)
-            .onAppear {
-                if flight.style == .rideKeyboard {
-                    withAnimation(.easeOut(duration: 0.1)) { fillOpacity = 1 }
+        Group {
+            if let flightStart {
+                // One analytic spring drives a frozen quadratic path. No
+                // SwiftUI spring is retargeted while the row is still moving,
+                // which is what made the copy circle.
+                TimelineView(.animation(minimumInterval: 1.0 / 120.0)) { context in
+                    let progress = Self.spring(
+                        context.date.timeIntervalSince(flightStart),
+                        duration: 0.36, bounce: 0.15)
+                    let point = Self.bezier(startPoint, controlPoint, endPoint, progress)
+                    let width = startSize.width + (endSize.width - startSize.width) * progress
+                    let height = startSize.height + (endSize.height - startSize.height) * progress
+                    SendFlightBubble(text: flight.text, fillOpacity: fillOpacity)
+                        .frame(width: max(width, 1), height: max(height, 1),
+                               alignment: .topTrailing)
+                        .position(x: point.x + width / 2, y: point.y + height / 2)
                 }
-                if flight.postSource != nil { handlePostSource() }
+            } else {
+                SendFlightBubble(text: flight.text, fillOpacity: fillOpacity)
+                    .frame(width: max(current.width, 1), height: max(current.height, 1),
+                           alignment: .topTrailing)
+                    .position(x: current.midX, y: current.midY)
+                    .opacity(visible ? 1 : 0)
             }
-            .onChange(of: flight.currentSource) { _, source in
-                guard flight.postSource == nil, flight.style == .rideKeyboard,
-                      let source else { return }
-                let local = source.offsetBy(dx: -containerOrigin.x, dy: -containerOrigin.y)
-                x = local.minX
-                y = local.minY
-                width = local.width
-                height = local.height
+        }
+        .onAppear {
+            if flight.style == .rideKeyboard {
+                withAnimation(.easeOut(duration: 0.1)) { fillOpacity = 1 }
             }
-            .onChange(of: flight.postSource) { _, _ in handlePostSource() }
-            .onChange(of: flight.target) { _, _ in
-                if canFly { moveToTarget() }
-            }
+            handlePostSource()
+        }
+        .onChange(of: flight.currentSource) { _, source in
+            guard flightStart == nil, flight.postSource == nil,
+                  flight.style == .rideKeyboard, let source else { return }
+            current = source.offsetBy(dx: -containerOrigin.x, dy: -containerOrigin.y)
+        }
+        .onChange(of: flight.postSource) { _, _ in handlePostSource() }
+        .onChange(of: flight.target) { _, _ in beginFlightIfReady() }
     }
 
-    /// Both styles start their upward flight from the composer's post-keyboard
-    /// rect. `ride` first animates the copy down with the keyboard (0.4 s,
-    /// easeOut); `wait` keeps it hidden and pops it in at that rect.
+    /// Both styles start their upward flight at the composer's post-keyboard
+    /// rect. `ride` has already carried the copy there; `wait` pops it in.
     private func handlePostSource() {
         guard let post = flight.postSource else { return }
         let local = post.offsetBy(dx: -containerOrigin.x, dy: -containerOrigin.y)
-        x = local.minX
-        y = local.minY
-        width = local.width
-        height = local.height
-        if flight.style == .waitKeyboard {
+        current = local
+        if flight.style == .waitKeyboard, flightStart == nil {
             visible = true
             withAnimation(.easeOut(duration: 0.1)) { fillOpacity = 1 }
         }
-        canFly = true
-        moveToTarget()
+        beginFlightIfReady()
     }
 
-    private func moveToTarget() {
-        guard canFly, let target = flight.target else { return }
-        let local = target.offsetBy(dx: -containerOrigin.x, dy: -containerOrigin.y)
-        // Official `SendFlightCourse.travel`: Spring(0.36/0.15). x takes it
-        // immediately; y lags 75 ms on a slightly longer spring, which is the
-        // measured "horizontal first, then lift" path.
-        withAnimation(.spring(duration: 0.36, bounce: 0.15)) {
-            x = local.minX
-            width = local.width
+    /// Freezes the target once the keyboard has settled and a valid frame is
+    /// known, then flies one quadratic path. Later row reports are ignored:
+    /// chasing them was the loop.
+    private func beginFlightIfReady() {
+        guard flightStart == nil, visible,
+              let post = flight.postSource, let target = flight.target else { return }
+        let start = post.offsetBy(dx: -containerOrigin.x, dy: -containerOrigin.y)
+        let end = target.offsetBy(dx: -containerOrigin.x, dy: -containerOrigin.y)
+        startPoint = start.origin
+        endPoint = end.origin
+        startSize = start.size
+        endSize = end.size
+        // The official path is horizontal-first: most of x early, little of y.
+        controlPoint = CGPoint(
+            x: start.minX + (end.minX - start.minX) * 0.85,
+            y: start.minY + (end.minY - start.minY) * 0.10)
+        current = start
+        flightStart = Date()
+    }
+
+    /// Underdamped closed-form spring, the same duration/bounce the official
+    /// `SendFlightCourse.travel` uses (ω = 2π/duration, ζ = 1 − bounce).
+    private static func spring(_ time: TimeInterval, duration: Double,
+                               bounce: Double) -> CGFloat {
+        guard time > 0 else { return 0 }
+        let omega = 2 * Double.pi / duration
+        let zeta = max(0.01, 1 - bounce)
+        if zeta >= 1 {
+            return CGFloat(1 - exp(-omega * time) * (1 + omega * time))
         }
-        withAnimation(.spring(duration: 0.40, bounce: 0.15).delay(0.075)) {
-            y = local.minY
-            height = local.height
-        }
+        let damped = omega * sqrt(1 - zeta * zeta)
+        let value = 1 - exp(-zeta * omega * time)
+            * (cos(damped * time) + (zeta * omega / damped) * sin(damped * time))
+        return CGFloat(min(1.02, value))
+    }
+
+    private static func bezier(_ start: CGPoint, _ control: CGPoint,
+                               _ end: CGPoint, _ t: CGFloat) -> CGPoint {
+        let oneMinus = 1 - t
+        let x = oneMinus * oneMinus * start.x
+            + 2 * oneMinus * t * control.x
+            + t * t * end.x
+        let y = oneMinus * oneMinus * start.y
+            + 2 * oneMinus * t * control.y
+            + t * t * end.y
+        return CGPoint(x: x, y: y)
     }
 }
 

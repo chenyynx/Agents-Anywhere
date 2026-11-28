@@ -70,8 +70,12 @@ final class ComposerEditorController {
         let size = source.size
         return { [weak textView] in
             guard let textView, let window = textView.window else { return nil }
-            let rect = CGRect(origin: originInView, size: size)
-            return textView.convert(rect, to: window)
+            // The empty composer re-lays its field after the clear (the draft
+            // card collapses), which moved x by ~57 pt and made the copy jump
+            // sideways mid-ride (log 2026-11-29: src x=2, post x=59). Keep the
+            // typed text's x and follow only the keyboard's vertical move.
+            let current = textView.convert(originInView, to: window)
+            return CGRect(x: source.minX, y: current.y, width: size.width, height: size.height)
         }
     }
 

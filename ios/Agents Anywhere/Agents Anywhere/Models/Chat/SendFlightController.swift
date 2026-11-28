@@ -278,7 +278,8 @@ final class SendFlightController {
             kind: "send.flight.land",
             sessionID: current.sessionID,
             detail: ["pending": current.pendingID,
-                     "target": current.target == nil ? "0" : "1"],
+                     "target": current.target == nil ? "0" : "1",
+                     "dst": current.target.map { "\(Int($0.minX)),\(Int($0.minY)) \(Int($0.width))x\(Int($0.height))" } ?? "-"],
             dedupe: false)
         settleTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(24))

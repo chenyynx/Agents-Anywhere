@@ -1,14 +1,13 @@
 import SwiftUI
 import Textual
 
-/// One note: rendered markdown with tappable `[[wikilinks]]`, an inline
-/// read/edit mode switch, and rename/delete in the menu.
+/// 一篇笔记：纸张底上的一张白卡。阅读与编辑分开，编辑是同一张卡进入可输入状态。
 struct WikiNoteScreen: View {
     let model: WikiModel
     let path: String
     @Binding var navigation: [WikiRoute]
 
-    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorScheme) private var scheme
     @Environment(\.shellTabVisible) private var shellTabVisible
     @State private var note: WikiNote?
     @State private var editing = false
@@ -20,29 +19,26 @@ struct WikiNoteScreen: View {
 
     var body: some View {
         ScrollView {
-            if let note {
-                WikiMarkdownView(
-                    markdown: WikiLinkParser.strippingTitle(note.content, title: note.title)
-                ) { target in
-                    open(target)
+            VStack(alignment: .leading, spacing: 16) {
+                if let note {
+                    noteCard(note)
+                } else if let message = model.errorMessage {
+                    ContentUnavailableView {
+                        Label(String(localized: "Note not found"), systemImage: "doc.text")
+                    } description: {
+                        Text(message)
+                    }
+                    .padding(.top, 40)
+                } else {
+                    ProgressView()
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, 80)
                 }
-                .padding(.horizontal, 20)
-                .padding(.vertical, 16)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            } else if let message = model.errorMessage {
-                ContentUnavailableView {
-                    Label(String(localized: "Note not found"), systemImage: "book.closed")
-                } description: {
-                    Text(message)
-                }
-                .padding(.top, 60)
-            } else {
-                ProgressView()
-                    .frame(maxWidth: .infinity)
-                    .padding(.top, 80)
             }
+            .padding(.horizontal, WikiStyle.inset)
+            .padding(.vertical, 14)
         }
-        .background(Color(uiColor: CodePageTheme.pageBackgroundUIColor).ignoresSafeArea())
+        .background(WikiStyle.background(scheme).ignoresSafeArea())
         .navigationTitle(note?.title ?? "")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { toolbar }
@@ -86,6 +82,41 @@ struct WikiNoteScreen: View {
         } message: {
             Text(errorText ?? "")
         }
+    }
+
+    // MARK: - Content
+
+    private func noteCard(_ note: WikiNote) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 8) {
+                Text(note.folder.isEmpty ? String(localized: "Notes") : note.folder)
+                    .font(WikiStyle.font(13))
+                    .foregroundStyle(WikiStyle.header(scheme))
+                Spacer(minLength: 8)
+                Text(note.modified.formatted(.relative(presentation: .named)))
+                    .font(WikiStyle.font(12))
+                    .foregroundStyle(WikiStyle.secondary(scheme))
+            }
+
+            WikiMarkdownView(
+                markdown: WikiLinkParser.strippingTitle(note.content, title: note.title)
+            ) { target in
+                open(target)
+            }
+            .font(WikiStyle.font(15))
+            .tint(WikiStyle.accent)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(20)
+        .background(
+            RoundedRectangle(cornerRadius: WikiStyle.cardRadius, style: .continuous)
+                .fill(WikiStyle.card(scheme))
+                .shadow(color: AppTheme.controlShadow(scheme), radius: 12, x: 0, y: 5)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: WikiStyle.cardRadius, style: .continuous)
+                .strokeBorder(WikiStyle.hairline(scheme), lineWidth: 0.5)
+        )
     }
 
     private var toolbar: some ToolbarContent {
@@ -199,7 +230,7 @@ struct WikiEditorView: View {
     var onSave: (String) -> Void
 
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorScheme) private var scheme
     @State private var text: String
 
     init(title: String, text: String, onSave: @escaping (String) -> Void) {
@@ -211,24 +242,39 @@ struct WikiEditorView: View {
 
     var body: some View {
         NavigationStack {
-            TextEditor(text: $text)
-                .font(SettingsStyle.text(15))
-                .scrollContentBackground(.hidden)
-                .background(Color(uiColor: CodePageTheme.pageBackgroundUIColor))
-                .padding(.horizontal, 12)
-                .navigationTitle(title)
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button(String(localized: "Cancel")) { dismiss() }
-                    }
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button(String(localized: "Save")) {
-                            onSave(text)
-                            dismiss()
-                        }
+            ZStack {
+                WikiStyle.background(scheme).ignoresSafeArea()
+
+                TextEditor(text: $text)
+                    .font(WikiStyle.font(15))
+                    .foregroundStyle(WikiStyle.ink(scheme))
+                    .scrollContentBackground(.hidden)
+                    .padding(16)
+                    .background(
+                        RoundedRectangle(cornerRadius: WikiStyle.cardRadius, style: .continuous)
+                            .fill(WikiStyle.card(scheme))
+                            .shadow(color: AppTheme.controlShadow(scheme), radius: 12, x: 0, y: 5)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: WikiStyle.cardRadius, style: .continuous)
+                            .strokeBorder(WikiStyle.hairline(scheme), lineWidth: 0.5)
+                    )
+                    .padding(.horizontal, WikiStyle.inset)
+                    .padding(.vertical, 12)
+            }
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(String(localized: "Cancel")) { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(String(localized: "Save")) {
+                        onSave(text)
+                        dismiss()
                     }
                 }
+            }
         }
     }
 }

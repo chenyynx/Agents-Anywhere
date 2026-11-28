@@ -15,6 +15,7 @@ struct WikiRootView: View {
     let onStartSession: (String) -> Bool
 
     @Environment(AppState.self) private var appState
+    @Environment(\.colorScheme) private var scheme
     @Environment(\.shellTabVisible) private var shellTabVisible
     @AppStorage("aa.wiki.guide.seen") private var guideSeen = false
     @State private var model: WikiModel?
@@ -36,7 +37,7 @@ struct WikiRootView: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
-            .background(Color(uiColor: CodePageTheme.pageBackgroundUIColor).ignoresSafeArea())
+            .background(WikiStyle.background(scheme).ignoresSafeArea())
             .modifier(
                 ChatPageToolbar(
                     title: model?.current?.name ?? String(localized: "Wiki"),
@@ -206,42 +207,40 @@ struct WikiRootView: View {
 
 // MARK: - Note list
 
+/// 纸张式列表：每个文件夹一张白卡，卡片内是 52pt 行；不是设备页那种逐行卡片。
 struct WikiNoteListScreen: View {
     let model: WikiModel
     @Binding var path: [WikiRoute]
 
-    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorScheme) private var scheme
     @State private var query = ""
 
+    private var searching: Bool {
+        !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     var body: some View {
-        List {
-            if model.isLoading && model.notes.isEmpty {
-                ProgressView()
-                    .frame(maxWidth: .infinity)
-                    .listRowSeparator(.hidden)
-            } else if model.notes.isEmpty {
-                ContentUnavailableView {
-                    Label(String(localized: "No notes yet"), systemImage: "book.closed")
-                } description: {
-                    Text(String(localized: "Create a note, or ask the Agent to write one."))
-                }
-                .listRowSeparator(.hidden)
-            } else if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                ForEach(model.sections) { section in
-                    Section(section.title) {
-                        ForEach(section.notes) { note in
-                            row(note)
-                        }
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 22) {
+                if model.isLoading && model.notes.isEmpty {
+                    ProgressView()
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, 60)
+                } else if model.notes.isEmpty {
+                    emptyState
+                } else if searching {
+                    section(title: String(localized: "Search results"), notes: model.search(query))
+                } else {
+                    ForEach(model.sections) { section in
+                        self.section(title: section.title, notes: section.notes)
                     }
                 }
-            } else {
-                ForEach(model.search(query)) { note in
-                    row(note)
-                }
             }
+            .padding(.horizontal, WikiStyle.inset)
+            .padding(.top, 8)
+            .padding(.bottom, 24)
         }
-        .listStyle(.insetGrouped)
-        .scrollContentBackground(.hidden)
+        .background(WikiStyle.background(scheme).ignoresSafeArea())
         .refreshable { await model.refresh() }
         .searchable(
             text: $query,
@@ -251,29 +250,97 @@ struct WikiNoteListScreen: View {
         .overlay(alignment: .top) {
             if let message = model.errorMessage {
                 Text(message)
-                    .font(SettingsStyle.text(13))
-                    .foregroundStyle(SettingsStyle.secondary(colorScheme))
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 8)
+                    .font(WikiStyle.font(13))
+                    .foregroundStyle(WikiStyle.secondary(scheme))
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(SettingsStyle.card(colorScheme))
+                    .background(
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .fill(WikiStyle.card(scheme))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .strokeBorder(WikiStyle.hairline(scheme), lineWidth: 0.5)
+                    )
+                    .padding(.horizontal, WikiStyle.inset)
+                    .padding(.top, 6)
             }
         }
     }
 
-    private func row(_ note: WikiNoteSummary) -> some View {
-        NavigationLink(value: WikiRoute.note(note.path)) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(note.title)
-                    .font(SettingsStyle.text(15))
-                    .foregroundStyle(SettingsStyle.ink(colorScheme))
-                Text(note.folder.isEmpty ? time(note.modified) : "\(note.folder) · \(time(note.modified))")
-                    .font(SettingsStyle.text(13))
-                    .foregroundStyle(SettingsStyle.secondary(colorScheme))
-                    .lineLimit(1)
+    private func section(title: String, notes: [WikiNoteSummary]) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title)
+                .font(WikiStyle.font(13))
+                .foregroundStyle(WikiStyle.header(scheme))
+                .padding(.leading, 4)
+
+            VStack(spacing: 0) {
+                ForEach(Array(notes.enumerated()), id: \.element.id) { index, note in
+                    row(note)
+                    if index < notes.count - 1 {
+                        Rectangle()
+                            .fill(WikiStyle.hairline(scheme))
+                            .frame(height: 0.5)
+                            .padding(.leading, WikiStyle.inset)
+                    }
+                }
             }
-            .frame(minHeight: SettingsStyle.rowMinHeight, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: WikiStyle.cardRadius, style: .continuous)
+                    .fill(WikiStyle.card(scheme))
+                    .shadow(color: AppTheme.controlShadow(scheme), radius: 10, x: 0, y: 4)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: WikiStyle.cardRadius, style: .continuous)
+                    .strokeBorder(WikiStyle.hairline(scheme), lineWidth: 0.5)
+            )
         }
+    }
+
+    private func row(_ note: WikiNoteSummary) -> some View {
+        Button {
+            path.append(.note(note.path))
+        } label: {
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(note.title)
+                        .font(WikiStyle.font(17))
+                        .foregroundStyle(WikiStyle.ink(scheme))
+                        .lineLimit(1)
+                    Text(note.folder.isEmpty ? time(note.modified) : "\(note.folder) · \(time(note.modified))")
+                        .font(WikiStyle.font(13))
+                        .foregroundStyle(WikiStyle.secondary(scheme))
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 8)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(WikiStyle.secondary(scheme).opacity(0.5))
+            }
+            .padding(.horizontal, WikiStyle.inset)
+            .frame(minHeight: 52)
+            .contentShape(.rect)
+        }
+        .buttonStyle(WikiPressStyle())
+    }
+
+    private var emptyState: some View {
+        VStack(spacing: 10) {
+            Image(systemName: "doc.text")
+                .font(.system(size: 26, weight: .regular))
+                .foregroundStyle(WikiStyle.secondary(scheme))
+            Text(String(localized: "No notes yet"))
+                .font(WikiStyle.font(17, weight: .medium))
+                .foregroundStyle(WikiStyle.ink(scheme))
+            Text(String(localized: "Create a note, or ask the Agent to write one."))
+                .font(WikiStyle.font(13))
+                .foregroundStyle(WikiStyle.secondary(scheme))
+                .multilineTextAlignment(.center)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.top, 70)
     }
 
     private func time(_ date: Date) -> String {

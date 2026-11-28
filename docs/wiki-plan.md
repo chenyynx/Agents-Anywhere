@@ -82,12 +82,23 @@ Views/Wiki/         WikiRootView、WikiVaultList、WikiNoteList、WikiNoteView�
 
 ## 6. UI 规格
 
-- 落地页 = 当前库的笔记列表；点标题栏库名进入库列表（管理页）；
-- 三个页面：笔记列表 → 笔记页（阅读 ⇄ 编辑同页）→ 库列表；
-- 全列表、系统组件、无手绘玻璃；
-- 字号用 AA 规格：`AnthropicSansMobileVariable-TextRegular`，列表标题 15pt、副标题 13pt、行高 ≥50pt、分组头 15pt `#7A7973`；正文沿用 `ChatTypeScheme`（默认 13pt，11–20 可调；标题 18/16/14）；
-- 引导页可用 editorial 风格（serif 26、单一 accent），见 `WikiOnboardingView.swift`；
-- 渲染复用 Textual + `MarkdownBlockSnapshot.split`；Wiki 只加 wikilink 预处理、链接路由、图片 loader、整篇缓存。
+全部使用 AA 现有 token，不引入第二套视觉：
+
+- 纸张底 `SettingsStyle.background`；白卡 `SettingsStyle.card`；发丝线
+  `SettingsStyle.hairline`；文字 ink/secondary/header 同 SettingsStyle；
+- 唯一 accent = `AppTheme.claudeTerracotta`（双链、选中、进度点、当前库勾）；
+- 字体 = `SettingsStyle.text`（Anthropic Sans），标题 24–28pt semibold，
+  列表 17pt、副标题 13pt、正文 15pt；
+- 卡片圆角 `SettingsStyle.cardRadius`（28），页面 inset 16，行高 ≥52pt；
+- 主操作 = AA 深色玻璃胶囊（`AppTheme.sidebarProminentFill` tint）；返回/关闭
+  为 44pt 玻璃圆钮；内容面保持平面，不手绘玻璃；
+- 引导 + 创建一条两步流：第 1 步说明 + 可点演示卡；第 2 步模板是横向滑动
+  卡片（300×164，scrollTransition 缩放/淡出，选中抬起），下方位置卡；
+- 笔记列表：每个文件夹一张白卡，卡内 52pt 行；不是设备页的逐行卡片；
+- 笔记页：一张白卡承载 markdown，链接 terracotta；编辑在同一张卡内；
+- 空态：三张纸的静止叠放 + 标题 + 创建按钮；
+- 渲染复用 Textual + `MarkdownBlockSnapshot.split`；Wiki 只加 wikilink
+  预处理、链接路由、图片 loader、整篇缓存。
 
 ## 7. 创建流程
 

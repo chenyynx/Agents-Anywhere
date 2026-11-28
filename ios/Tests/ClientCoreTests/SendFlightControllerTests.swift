@@ -85,6 +85,9 @@ import Testing
         controller.bubbleFrameDidChange(pendingID: "p1", frame: live, finalFrame: final)
         #expect(controller.flight?.target == .some(final))
         #expect(controller.flight?.launchTarget == .some(final))
+        // The start is frozen with the target: a late post_source must not
+        // move it to the settled composer.
+        #expect(controller.flight?.launchSource == .some(source))
 
         // A later live frame is the row still moving along its follow; it
         // must not retarget the frozen course.

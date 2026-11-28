@@ -76,6 +76,12 @@ final class SendFlightController {
         /// launching at the first live frame landed ~30 pt short — log
         /// 2026-11-29: 634 vs final 603).
         var launchTarget: CGRect?
+        /// The composer rect the copy occupied when the target was frozen.
+        /// Captured here, not read by the view at launch time: `postSource`
+        /// can land before the view processes `launchTarget`, and its settled
+        /// rect then made some flights start from the bottom of the composer
+        /// (upward, "内飞") instead of the typed text (downward, "外飞").
+        var launchSource: CGRect?
     }
 
     private(set) var flight: Flight?
@@ -143,7 +149,7 @@ final class SendFlightController {
         flight = Flight(id: UUID(), sessionID: sessionID, pendingID: pendingID, text: text,
                         style: style, source: source, sourceProvider: sourceProvider,
                         currentSource: source, postSource: nil, target: nil,
-                        lastLiveTarget: nil, launchTarget: nil)
+                        lastLiveTarget: nil, launchTarget: nil, launchSource: nil)
         ClientDiagnosticsLog.shared.record(
             kind: "send.flight.begin",
             sessionID: sessionID,
@@ -268,12 +274,14 @@ final class SendFlightController {
             if Self.screenBounds?.intersects(finalFrame) ?? true {
                 current.target = finalFrame
                 current.launchTarget = finalFrame
+                current.launchSource = current.currentSource ?? current.source
                 self.flight = current
                 ClientDiagnosticsLog.shared.record(
                     kind: "send.flight.target.final",
                     sessionID: current.sessionID,
                     detail: ["pending": current.pendingID,
                              "dst": "\(Int(finalFrame.minX)),\(Int(finalFrame.minY)) \(Int(finalFrame.width))x\(Int(finalFrame.height))",
+                             "src": current.launchSource.map { "\(Int($0.minX)),\(Int($0.minY))" } ?? "-",
                              "live": "\(Int(frame.minX)),\(Int(frame.minY))",
                              "dy": String(Int(finalFrame.minY - frame.minY))])
                 scheduleSettleLanding()
@@ -332,6 +340,7 @@ final class SendFlightController {
             guard !Task.isCancelled, let self, var current = self.flight,
                   current.launchTarget == nil, let target = current.target else { return }
             current.launchTarget = target
+            current.launchSource = current.currentSource ?? current.source
             self.flight = current
             self.scheduleSettleLanding()
         }

@@ -61,6 +61,7 @@ struct WikiRootView: View {
             }
         }
         .task { await prepare() }
+        .sensoryFeedback(.selection, trigger: path.count)
         // M1 substitute for the realtime watcher: re-scan when the user comes
         // back to the tab, so an agent-written note shows up without relaunch.
         .onChange(of: shellTabVisible) { _, visible in
@@ -273,8 +274,10 @@ struct WikiNoteListScreen: View {
     private var statChips: some View {
         HStack(spacing: 8) {
             Text("\(model.notes.count) 篇笔记")
+                .foregroundStyle(WikiStyle.secondary(scheme))
             separatorDot
             Text("\(model.sections.count) 个文件夹")
+                .foregroundStyle(WikiStyle.secondary(scheme))
             if model.hasLoadedOnce && model.errorMessage == nil {
                 separatorDot
                 HStack(spacing: 4) {
@@ -282,11 +285,11 @@ struct WikiNoteListScreen: View {
                         .font(.system(size: 9, weight: .bold))
                     Text("已同步")
                 }
+                .foregroundStyle(WikiStyle.green(scheme))
             }
             Spacer(minLength: 0)
         }
         .font(WikiStyle.font(12, weight: .medium))
-        .foregroundStyle(WikiStyle.secondary(scheme))
         .padding(.horizontal, 12)
         .padding(.vertical, 7)
         .background(Capsule().fill(WikiStyle.chip(scheme)))

@@ -108,7 +108,7 @@ struct WikiNoteScreen: View {
                 open(target)
             }
             .font(WikiStyle.font(15))
-            .tint(WikiStyle.accent)
+            .tint(WikiStyle.blue(scheme))
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(20)

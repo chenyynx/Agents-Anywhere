@@ -86,6 +86,7 @@ struct WikiCreateFlowView: View {
     @State private var contentVisible = true
     @State private var template: WikiTemplate?
     @State private var previewTemplate: WikiTemplate?
+    @State private var previewRowsVisible = false
     @Namespace private var templateNamespace
     @State private var connectorId: String?
     @State private var name = ""
@@ -372,7 +373,7 @@ struct WikiCreateFlowView: View {
                     } else {
                         Text(String(format: "%02d", index))
                             .font(.system(size: 12, weight: .medium, design: .monospaced))
-                            .foregroundStyle(WikiStyle.secondary(scheme).opacity(0.7))
+                            .foregroundStyle(tone.color.opacity(0.85))
                     }
                 }
 
@@ -391,7 +392,7 @@ struct WikiCreateFlowView: View {
             }
             .padding(14)
             .frame(width: 250, height: 150, alignment: .topLeading)
-            .background { WikiPaperCard(scheme: scheme, ruled: false) }
+            .background { WikiGlassCard(scheme: scheme) }
             .overlay(
                 RoundedRectangle(cornerRadius: WikiStyle.cardRadius, style: .continuous)
                     .strokeBorder(
@@ -437,6 +438,12 @@ struct WikiCreateFlowView: View {
                     isSource: previewTemplate != nil
                 )
                 .padding(.horizontal, 20)
+                .onAppear {
+                    previewRowsVisible = false
+                    withAnimation(.easeOut(duration: 0.35).delay(0.12)) {
+                        previewRowsVisible = true
+                    }
+                }
         }
     }
 
@@ -493,8 +500,14 @@ struct WikiCreateFlowView: View {
                             .foregroundStyle(WikiStyle.secondary(scheme))
                             .padding(.vertical, 12)
                     } else {
-                        ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+                        ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
                             previewRow(row)
+                                .opacity(previewRowsVisible ? 1 : 0)
+                                .offset(y: previewRowsVisible ? 0 : 4)
+                                .animation(
+                                    .easeOut(duration: 0.3).delay(Double(index) * 0.03),
+                                    value: previewRowsVisible
+                                )
                         }
                     }
                 }
@@ -585,6 +598,7 @@ struct WikiCreateFlowView: View {
             template = option
             previewTemplate = nil
         }
+        previewRowsVisible = false
         selectionTrigger += 1
     }
 
@@ -592,6 +606,8 @@ struct WikiCreateFlowView: View {
         withAnimation(.spring(response: 0.42, dampingFraction: 0.86)) {
             previewTemplate = nil
         }
+        previewRowsVisible = false
+        selectionTrigger += 1
     }
 
     private func selectionMark(_ selected: Bool) -> some View {
@@ -843,8 +859,14 @@ private struct WikiOnboardingDemo: View {
                 backSheet(fill: WikiStyle.card(scheme), rotation: 2.5, x: 12, y: 11)
             }
             .background {
-                backSheet(fill: WikiStyle.chip(scheme), rotation: -2, x: -10, y: 9)
+                backSheet(
+                    fill: WikiStyle.blue(scheme).opacity(scheme == .dark ? 0.22 : 0.08),
+                    rotation: -2,
+                    x: -10,
+                    y: 9
+                )
             }
+            .background { WikiColorWash(scheme: scheme) }
             .scaleEffect(lifted ? 1.012 : 1)
             .animation(.spring(response: 0.5, dampingFraction: 0.8), value: lifted)
             .padding(.horizontal, 12)
@@ -871,7 +893,7 @@ private struct WikiOnboardingDemo: View {
                     .font(WikiStyle.font(13, weight: .medium))
                     .foregroundStyle(WikiStyle.header(scheme))
                 Spacer(minLength: 8)
-                syncBadge
+                statusView
             }
 
             Text(mineLine)
@@ -882,65 +904,86 @@ private struct WikiOnboardingDemo: View {
                 .font(WikiStyle.font(13))
                 .foregroundStyle(WikiStyle.secondary(scheme))
 
+            HStack(spacing: 10) {
+                tag("#项目 A", color: WikiStyle.blue(scheme))
+                tag("#周会", color: WikiStyle.rose(scheme))
+            }
+
             Rectangle()
                 .fill(WikiStyle.hairline(scheme))
                 .frame(height: 0.5)
                 .padding(.vertical, 2)
 
-            HStack(alignment: .top, spacing: 8) {
-                Image(systemName: "sparkles")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(WikiStyle.accent)
-                    .padding(.top, 2)
-
-                ZStack(alignment: .topLeading) {
-                    if typed.isEmpty {
-                        Text("Agent 会接着写在这里…")
-                            .font(WikiStyle.font(13))
-                            .foregroundStyle(WikiStyle.secondary(scheme).opacity(0.7))
-                            .transition(.opacity)
-                    } else {
-                        Text(typed)
-                            .font(WikiStyle.font(15))
-                            .foregroundStyle(WikiStyle.accent)
-                            .transition(.opacity)
-                    }
+            HStack(alignment: .top, spacing: 5) {
+                if typed.isEmpty {
+                    Text("Agent 会接着写在这里…")
+                        .font(WikiStyle.font(13))
+                        .foregroundStyle(WikiStyle.secondary(scheme).opacity(0.7))
+                        .transition(.opacity)
+                } else {
+                    Text(typed)
+                        .font(WikiStyle.font(15))
+                        .foregroundStyle(WikiStyle.accent)
+                        .transition(.opacity)
                 }
-                .frame(minHeight: 21, alignment: .topLeading)
-                .frame(maxWidth: .infinity, alignment: .leading)
+
+                if writer == .agent && !showsSync && !reduceMotion {
+                    WikiCaret(color: WikiStyle.accent)
+                        .padding(.top, 2)
+                }
             }
+            .frame(minHeight: 21, alignment: .topLeading)
+            .frame(maxWidth: .infinity, alignment: .leading)
 
             if showsLink {
-                linkChip
-                    .transition(.scale(scale: 0.85).combined(with: .opacity))
+                HStack(spacing: 4) {
+                    Image(systemName: "link")
+                        .font(.system(size: 10, weight: .semibold))
+                    Text("[[项目 A]]")
+                        .font(WikiStyle.font(13, weight: .medium))
+                }
+                .foregroundStyle(WikiStyle.blue(scheme))
+                .transition(.scale(scale: 0.85).combined(with: .opacity))
             }
         }
         .padding(20)
         .frame(width: 310, alignment: .topLeading)
-        .background { WikiPaperCard(scheme: scheme) }
+        .background { WikiGlassCard(scheme: scheme) }
+        .contentShape(.rect)
+        .onTapGesture {
+            choose(writer == .me ? .agent : .me)
+        }
         .animation(.spring(response: 0.45, dampingFraction: 0.82), value: showsLink)
     }
 
-    @ViewBuilder private var syncBadge: some View {
+    @ViewBuilder private var statusView: some View {
         if showsSync {
             HStack(spacing: 4) {
                 Image(systemName: "checkmark")
                     .font(.system(size: 9, weight: .bold))
                 Text("已同步")
-                    .font(WikiStyle.font(11, weight: .medium))
             }
-            .foregroundStyle(WikiStyle.secondary(scheme))
-            .transition(.scale(scale: 0.8).combined(with: .opacity))
+            .foregroundStyle(WikiStyle.green(scheme))
+            .transition(.opacity)
+        } else if writer == .agent && !typed.isEmpty {
+            HStack(spacing: 4) {
+                Circle()
+                    .fill(WikiStyle.blue(scheme))
+                    .frame(width: 5, height: 5)
+                Text("正在写…")
+            }
+            .foregroundStyle(WikiStyle.blue(scheme))
+            .transition(.opacity)
+        } else {
+            Text("草稿")
+                .foregroundStyle(WikiStyle.secondary(scheme))
         }
     }
 
-    private var linkChip: some View {
-        Text("[[项目 A]]")
-            .font(WikiStyle.font(13, weight: .medium))
-            .foregroundStyle(WikiStyle.accent)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 5)
-            .background(Capsule().fill(WikiStyle.accent.opacity(scheme == .dark ? 0.22 : 0.10)))
+    private func tag(_ text: String, color: Color) -> some View {
+        Text(text)
+            .font(WikiStyle.font(12, weight: .medium))
+            .foregroundStyle(color)
     }
 
     private var chipBar: some View {
@@ -1042,6 +1085,25 @@ private struct WikiOnboardingDemo: View {
     }
 }
 
+/// 写字的插入光标：两像素宽的竖线，缓慢呼吸。
+private struct WikiCaret: View {
+    let color: Color
+    @State private var on = false
+
+    var body: some View {
+        RoundedRectangle(cornerRadius: 1, style: .continuous)
+            .fill(color)
+            .frame(width: 2, height: 16)
+            .opacity(on ? 1 : 0.15)
+            .onAppear {
+                withAnimation(.easeInOut(duration: 0.55).repeatForever(autoreverses: true)) {
+                    on = true
+                }
+            }
+            .accessibilityHidden(true)
+    }
+}
+
 // MARK: - Empty state
 
 struct WikiEmptyStateView: View {
@@ -1125,24 +1187,25 @@ struct WikiEmptyStateView: View {
         VStack(spacing: 0) {
             featureRow(
                 icon: "doc.text",
+                color: WikiStyle.blue(scheme),
                 title: "Markdown 文件",
                 detail: "保存在 45 服务器，随时带走"
             )
             divider
             featureRow(
-                icon: "sparkles",
+                icon: "arrow.left.arrow.right",
+                color: WikiStyle.green(scheme),
                 title: "Agent 可以读写",
-                detail: "在对话里说「记到 Wiki」",
-                accent: true
+                detail: "在对话里说「记到 Wiki」"
             )
             divider
             featureRow(
                 icon: "link",
+                color: WikiStyle.rose(scheme),
                 title: "双链与反向链接",
                 detail: "[[笔记]] 之间互相连接"
             )
         }
-        .background { WikiPaperCard(scheme: scheme, ruled: false) }
         .opacity(appeared ? 1 : 0)
         .offset(y: appeared ? 0 : 8)
         .animation(.easeOut(duration: 0.4).delay(0.1), value: appeared)
@@ -1150,15 +1213,15 @@ struct WikiEmptyStateView: View {
 
     private func featureRow(
         icon: String,
+        color: Color,
         title: String,
-        detail: String,
-        accent: Bool = false
+        detail: String
     ) -> some View {
         HStack(spacing: 12) {
             Image(systemName: icon)
                 .font(.system(size: 16, weight: .medium))
-                .foregroundStyle(accent ? WikiStyle.accent : WikiStyle.secondary(scheme))
-                .frame(width: 24)
+                .foregroundStyle(color)
+                .frame(width: 22)
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
                     .font(WikiStyle.font(15, weight: .medium))
@@ -1169,7 +1232,7 @@ struct WikiEmptyStateView: View {
             }
             Spacer(minLength: 0)
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, 4)
         .frame(minHeight: 56)
     }
 
@@ -1177,7 +1240,7 @@ struct WikiEmptyStateView: View {
         Rectangle()
             .fill(WikiStyle.hairline(scheme))
             .frame(height: 0.5)
-            .padding(.leading, 52)
+            .padding(.leading, 38)
     }
 
     private var actions: some View {
@@ -1188,13 +1251,20 @@ struct WikiEmptyStateView: View {
         }
     }
 
-    /// 一张真实的纸卡预览；背面是同色系的纸张，靠层叠和阴影出质感。
+    /// 一张玻璃卡浮在两团色光上，后面垫一张纸和一张蓝色薄片。
     private var heroPreview: some View {
         ZStack {
-            previewSheet(fill: WikiStyle.card(scheme), rotation: -6, x: -16, y: 10)
-            previewSheet(fill: WikiStyle.chip(scheme), rotation: 4, x: 16, y: 6)
+            WikiColorWash(scheme: scheme)
 
-            VStack(alignment: .leading, spacing: 11) {
+            previewSheet(
+                fill: WikiStyle.blue(scheme).opacity(scheme == .dark ? 0.22 : 0.08),
+                rotation: 4,
+                x: 16,
+                y: 6
+            )
+            previewSheet(fill: WikiStyle.card(scheme), rotation: -6, x: -16, y: 10)
+
+            VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 6) {
                     Circle()
                         .fill(WikiStyle.accent)
@@ -1209,26 +1279,35 @@ struct WikiEmptyStateView: View {
                         Text("已同步")
                             .font(WikiStyle.font(11, weight: .medium))
                     }
-                    .foregroundStyle(WikiStyle.secondary(scheme))
+                    .foregroundStyle(WikiStyle.green(scheme))
                 }
 
                 Text("周三前把方案发出去")
                     .font(WikiStyle.font(17, weight: .medium))
                     .foregroundStyle(WikiStyle.ink(scheme))
 
-                Text("[[项目 A]]")
-                    .font(WikiStyle.font(13, weight: .medium))
-                    .foregroundStyle(WikiStyle.accent)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
-                    .background(Capsule().fill(WikiStyle.accent.opacity(scheme == .dark ? 0.22 : 0.10)))
+                HStack(spacing: 10) {
+                    Text("#项目 A")
+                        .foregroundStyle(WikiStyle.blue(scheme))
+                    Text("#周会")
+                        .foregroundStyle(WikiStyle.rose(scheme))
+                }
+                .font(WikiStyle.font(12, weight: .medium))
+
+                HStack(spacing: 4) {
+                    Image(systemName: "link")
+                        .font(.system(size: 10, weight: .semibold))
+                    Text("[[项目 A]]")
+                        .font(WikiStyle.font(13, weight: .medium))
+                }
+                .foregroundStyle(WikiStyle.blue(scheme))
             }
             .padding(18)
-            .frame(width: 290, height: 140, alignment: .topLeading)
-            .background { WikiPaperCard(scheme: scheme) }
+            .frame(width: 290, height: 150, alignment: .topLeading)
+            .background { WikiGlassCard(scheme: scheme) }
         }
         .frame(maxWidth: .infinity)
-        .frame(height: 176)
+        .frame(height: 186)
         .accessibilityHidden(true)
     }
 
@@ -1239,7 +1318,7 @@ struct WikiEmptyStateView: View {
                 RoundedRectangle(cornerRadius: WikiStyle.cardRadius, style: .continuous)
                     .strokeBorder(WikiStyle.hairline(scheme), lineWidth: 0.5)
             )
-            .frame(width: 290, height: 140)
+            .frame(width: 290, height: 150)
             .rotationEffect(.degrees(rotation))
             .offset(x: x, y: y)
     }

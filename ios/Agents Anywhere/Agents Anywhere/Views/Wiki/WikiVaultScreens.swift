@@ -49,7 +49,6 @@ struct WikiVaultListScreen: View {
                     }
                 }
             }
-            .background { WikiPaperCard(scheme: scheme, ruled: false) }
         }
     }
 
@@ -122,14 +121,13 @@ struct WikiVaultListScreen: View {
                 action: onLearn
             )
         }
-        .background { WikiPaperCard(scheme: scheme, ruled: false) }
     }
 
     private func actionRow(title: String, systemImage: String, action: @escaping () -> Void) -> some View {
         let tone = WikiFolderTone(
             icon: systemImage,
-            color: systemImage == "plus" ? WikiStyle.accent : WikiStyle.text300(scheme),
-            soft: systemImage == "plus" ? WikiStyle.accentSoft(scheme) : WikiStyle.chip(scheme)
+            color: systemImage == "plus" ? WikiStyle.accent : WikiStyle.blue(scheme),
+            soft: WikiStyle.chip(scheme)
         )
         return Button(action: action) {
             HStack(spacing: 12) {
@@ -160,7 +158,7 @@ struct WikiVaultListScreen: View {
         let current = model.current?.id == vault.id
         return WikiFolderTone(
             icon: "book.closed",
-            color: WikiStyle.text300(scheme),
+            color: current ? WikiStyle.accent : WikiStyle.blue(scheme),
             soft: WikiStyle.chip(scheme)
         )
     }

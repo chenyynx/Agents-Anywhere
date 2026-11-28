@@ -29,6 +29,7 @@ final class SendFlightController {
 
     struct Flight: Identifiable {
         let id: UUID
+        let sessionID: String
         let pendingID: String
         let text: String
         /// Window coordinates: the composer text's used rect, expanded by the
@@ -71,15 +72,29 @@ final class SendFlightController {
 
     /// Starts a flight. `source` must be captured before the editor clears
     /// and the keyboard starts down.
-    func begin(pendingID: String, text: String, source: CGRect) {
+    func begin(sessionID: String, pendingID: String, text: String, source: CGRect) {
         // One flight at a time: a second send lands the first immediately.
         land()
-        guard !text.isEmpty, !Self.skipsAnimation(environmentProvider()),
+        let environment = environmentProvider()
+        guard !text.isEmpty, !Self.skipsAnimation(environment),
               source.width > 0, source.height > 0 else {
+            ClientDiagnosticsLog.shared.record(
+                kind: "send.flight.skip",
+                sessionID: sessionID,
+                detail: ["pending": pendingID,
+                         "empty": text.isEmpty ? "1" : "0",
+                         "reduceMotion": environment.reduceMotion ? "1" : "0",
+                         "voiceOver": environment.voiceOver ? "1" : "0",
+                         "lowPower": environment.lowPowerMode ? "1" : "0"])
             return
         }
-        flight = Flight(id: UUID(), pendingID: pendingID, text: text,
+        flight = Flight(id: UUID(), sessionID: sessionID, pendingID: pendingID, text: text,
                         source: source, target: nil)
+        ClientDiagnosticsLog.shared.record(
+            kind: "send.flight.begin",
+            sessionID: sessionID,
+            detail: ["pending": pendingID,
+                     "src": "\(Int(source.minX)),\(Int(source.minY)) \(Int(source.width))x\(Int(source.height))"])
         hiddenPendingID = pendingID
         // The row normally reports within a frame or two. The deadline keeps a
         // failed publication from leaving the row invisible forever.
@@ -98,9 +113,19 @@ final class SendFlightController {
         guard var current = flight, current.pendingID == pendingID, !frame.isEmpty else {
             return
         }
+        let firstTarget = current.target == nil
         guard current.target != frame else { return }
         current.target = frame
         flight = current
+        if firstTarget {
+            ClientDiagnosticsLog.shared.record(
+                kind: "send.flight.target",
+                sessionID: current.sessionID,
+                detail: ["pending": current.pendingID,
+                         "dst": "\(Int(frame.minX)),\(Int(frame.minY)) \(Int(frame.width))x\(Int(frame.height))",
+                         "dx": String(Int(frame.minX - current.source.minX)),
+                         "dy": String(Int(frame.minY - current.source.minY))])
+        }
         // The row keeps moving while the send's bottom follow and the
         // keyboard dismissal run. Land only after the frame has been stable
         // for one spring window; a hard deadline above bounds the wait.
@@ -125,6 +150,12 @@ final class SendFlightController {
         deadlineTask = nil
         hiddenPendingID = nil
         guard let current = flight else { return }
+        ClientDiagnosticsLog.shared.record(
+            kind: "send.flight.land",
+            sessionID: current.sessionID,
+            detail: ["pending": current.pendingID,
+                     "target": current.target == nil ? "0" : "1"],
+            dedupe: false)
         settleTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(24))
             guard !Task.isCancelled else { return }

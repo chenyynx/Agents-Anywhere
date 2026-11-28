@@ -1066,9 +1066,9 @@ final class SessionChatModel {
                 // the flight here so the copy is airborne while the server
                 // round-trip runs, not after the ack (official begins on the
                 // send tap). Attachment sends keep the in-place entrance.
-                if let flightSource, pending.attachments.isEmpty {
-                    self.sendFlight.begin(pendingID: pending.id, text: pending.content,
-                                          source: flightSource)
+                if let flightSource, pending.attachments.isEmpty, !self.session.isLocalCreation {
+                    self.sendFlight.begin(sessionID: self.session.id, pendingID: pending.id,
+                                          text: pending.content, source: flightSource)
                 }
                 for attachment in pending.attachments where attachment.uploaded == nil {
                     let uploaded = try await self.attachments.upload(sessionId: self.session.id, attachments: [attachment.local])

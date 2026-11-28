@@ -10,6 +10,7 @@
 | 升级已有部署或从 v1 迁移 | [升级指南](upgrading.md) |
 | 版本号含义与发版规则 | [版本号规则](versioning.md) |
 | 源码运行与 headless 验证 | [开发指南](development.md) |
+| 真机性能巡检（iCTRL + 帧探针） | [性能巡检](perf-harness.md) |
 | Desktop 开发、打包、签名 | [Desktop Workbench](../desktop-workbench/README.md) |
 | 接入无图形界面的机器 | [Connector](../connector/README.md) |
 | Android 构建 | [Android](../android/README.md) |

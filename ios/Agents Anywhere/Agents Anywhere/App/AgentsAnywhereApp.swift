@@ -93,7 +93,13 @@ struct AgentsAnywhereApp: App {
                         appState.setAppInBackground(false)
                         ClientDiagnosticsLog.shared.record(
                             kind: "app.foreground", dedupe: false)
+                        if appState.route == .signedIn {
+                            PerfRunController.shared.retryPendingUploads(appState: appState)
+                        }
                     }
+                }
+                .onOpenURL { url in
+                    PerfRunController.shared.handle(url, appState: appState)
                 }
         }
     }

@@ -211,6 +211,14 @@ nonisolated final class MainThreadHangWatchdog: @unchecked Sendable {
                          "appBase": report.appBase,
                          "frames": report.lines.joined(separator: " | ")],
                 dedupe: false)
+            NotificationCenter.default.post(
+                name: .perfHang,
+                object: nil,
+                userInfo: [
+                    "ms": Int((after - confirmedBeat) * 1000),
+                    "frames": report.lines,
+                ]
+            )
         }
     }
 

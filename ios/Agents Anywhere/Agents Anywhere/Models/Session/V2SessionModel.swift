@@ -245,6 +245,14 @@ final class V2SessionRuntimeModel {
                     "runtimeId": appliedRuntimeID ?? "-",
                 ],
                 dedupe: false)
+            NotificationCenter.default.post(
+                name: .perfRuntimeStatus,
+                object: nil,
+                userInfo: [
+                    "session": data?.session.id ?? "",
+                    "status": appliedStatus.map { String(describing: $0) } ?? "-",
+                ]
+            )
         }
     }
 }

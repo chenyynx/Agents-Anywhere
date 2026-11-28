@@ -26,8 +26,12 @@ struct DiagnosticsLogSettingsView: View {
     /// Kill switch for the hidden-tab timeline pause (default on). Off
     /// restores the pre-pause behaviour: hidden pages keep applying live.
     @AppStorage(ShellTabPreferences.hiddenPauseKey) private var hiddenPause = true
+    @AppStorage(PerfRunController.uploadEnabledKey) private var perfUpload = true
+    @AppStorage(PerfRunController.sessionKey) private var perfLabSession = ""
+    @Environment(AppState.self) private var appState
     @Environment(\.colorScheme) private var colorScheme
     @State private var days: [DiagnosticsDay] = []
+    @State private var perfFiles: [URL] = []
     @State private var didLoad = false
     @State private var shareItems: [Any] = []
     @State private var showsShare = false
@@ -92,6 +96,124 @@ struct DiagnosticsLogSettingsView: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+            }
+
+            SettingsSection(footer: String(localized: "Performance runs record frame timing while a run is active. Uploaded files go to the Perf Lab session as attachments and never become messages. Leave the session id empty to keep files on this device.")) {
+                SettingsToggleRow(icon: "clock",
+                                  title: String(localized: "Upload performance runs"),
+                                  isOn: $perfUpload)
+                SettingsRowDivider()
+                SettingsRowContainer {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(String(localized: "Perf Lab session"))
+                            .font(SettingsStyle.text(16))
+                            .foregroundStyle(SettingsStyle.ink(colorScheme))
+                        TextField("sess_...", text: $perfLabSession)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .font(.system(.footnote, design: .monospaced))
+                            .foregroundStyle(SettingsStyle.secondary(colorScheme))
+                            .onSubmit {
+                                perfLabSession = perfLabSession
+                                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                            }
+                    }
+                    .padding(.vertical, 2)
+                }
+                SettingsRowDivider()
+                SettingsRowContainer {
+                    HStack(spacing: 8) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(PerfRunProbe.shared.isRecording
+                                 ? String(localized: "Recording a performance run")
+                                 : String(localized: "Not recording"))
+                                .font(SettingsStyle.text(16))
+                                .foregroundStyle(SettingsStyle.ink(colorScheme))
+                            Text(perfStatusLine)
+                                .font(.system(.caption, design: .monospaced))
+                                .foregroundStyle(SettingsStyle.secondary(colorScheme))
+                                .lineLimit(2)
+                        }
+                        Spacer(minLength: 8)
+                        Button {
+                            if PerfRunProbe.shared.isRecording {
+                                PerfRunController.shared.stopManualRun(appState: appState)
+                            } else {
+                                PerfRunController.shared.startManualRun()
+                            }
+                            reload()
+                        } label: {
+                            Text(PerfRunProbe.shared.isRecording
+                                 ? String(localized: "Stop & upload")
+                                 : String(localized: "Start"))
+                                .font(SettingsStyle.text(15))
+                        }
+                        .buttonStyle(.bordered)
+                    }
+                }
+                if !perfFiles.isEmpty {
+                    SettingsRowDivider()
+                    SettingsRowContainer {
+                        HStack {
+                            Text(String(localized: "Pending local runs"))
+                                .font(SettingsStyle.text(16))
+                                .foregroundStyle(SettingsStyle.ink(colorScheme))
+                            Spacer(minLength: 8)
+                            Text("\(perfFiles.count)")
+                                .font(SettingsStyle.text(15))
+                                .foregroundStyle(SettingsStyle.secondary(colorScheme))
+                        }
+                    }
+                    SettingsRowDivider()
+                    Button {
+                        PerfRunController.shared.retryPendingUploads(appState: appState)
+                        reload()
+                    } label: {
+                        HStack(spacing: SettingsStyle.iconGap) {
+                            AppSymbol("arrow.clockwise", size: 18)
+                                .frame(width: SettingsStyle.iconFrame)
+                            Text(String(localized: "Retry uploads"))
+                                .font(SettingsStyle.text(16))
+                            Spacer(minLength: 0)
+                        }
+                        .foregroundStyle(SettingsStyle.ink(colorScheme))
+                        .padding(.horizontal, SettingsStyle.rowPadding)
+                        .padding(.vertical, 12)
+                        .frame(minHeight: SettingsStyle.rowMinHeight)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    ForEach(perfFiles, id: \.self) { url in
+                        SettingsRowDivider()
+                        Button {
+                            shareItems = [url]
+                            showsShare = true
+                        } label: {
+                            HStack(spacing: SettingsStyle.iconGap) {
+                                AppSymbol("doc.text", size: 18)
+                                    .frame(width: SettingsStyle.iconFrame)
+                                    .foregroundStyle(SettingsStyle.icon(colorScheme))
+                                Text(url.lastPathComponent)
+                                    .font(SettingsStyle.text(16))
+                                    .foregroundStyle(SettingsStyle.ink(colorScheme))
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                Spacer(minLength: 8)
+                                Text(DiagnosticsFormat.bytes(PerfRunPaths.size(of: url)))
+                                    .font(SettingsStyle.text(15))
+                                    .foregroundStyle(SettingsStyle.secondary(colorScheme))
+                                Image(systemName: "square.and.arrow.up")
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundStyle(SettingsStyle.secondary(colorScheme))
+                            }
+                            .padding(.horizontal, SettingsStyle.rowPadding)
+                            .padding(.vertical, 12)
+                            .frame(minHeight: SettingsStyle.rowMinHeight)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
             }
 
             SettingsSection(String(localized: "Log files")) {
@@ -242,8 +364,21 @@ struct DiagnosticsLogSettingsView: View {
         }
     }
 
+    private var perfStatusLine: String {
+        let defaults = UserDefaults.standard
+        let parts = [
+            defaults.string(forKey: PerfRunController.lastResultKey) ?? "",
+            defaults.string(forKey: PerfRunController.lastRunKey) ?? "",
+            defaults.string(forKey: PerfRunController.lastDetailKey) ?? "",
+            defaults.string(forKey: PerfRunController.lastTimeKey) ?? "",
+        ]
+        let line = parts.filter { !$0.isEmpty }.joined(separator: " · ")
+        return line.isEmpty ? String(localized: "No uploads yet") : line
+    }
+
     private func reload() {
         days = ClientDiagnosticsLog.shared.days()
+        perfFiles = PerfRunPaths.localFiles()
     }
 }
 

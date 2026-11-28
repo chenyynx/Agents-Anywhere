@@ -172,5 +172,10 @@ struct ShellTabsView<ChatRoot: View>: View {
             }
         }
         TabSwitchProbe.shared.mark("written")
+        NotificationCenter.default.post(
+            name: .perfTabChanged,
+            object: nil,
+            userInfo: ["tab": next.rawValue]
+        )
     }
 }

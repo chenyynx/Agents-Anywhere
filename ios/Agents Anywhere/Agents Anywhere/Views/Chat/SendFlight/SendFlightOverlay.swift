@@ -102,8 +102,8 @@ private struct SendFlightAirborneBubble: View {
                         context.date.timeIntervalSince(flightStart),
                         duration: 0.36, bounce: 0.15)
                     let point = Self.bezier(startPoint, controlPoint, endPoint, progress)
-                    let width = startSize.width + (endSize.width - startSize.width) * progress
-                    let height = startSize.height + (endSize.height - startSize.height) * progress
+                    let width = endSize.width
+                    let height = endSize.height
                     SendFlightBubble(text: flight.text, fillOpacity: fillOpacity)
                         .frame(width: max(width, 1), height: max(height, 1),
                                alignment: .topTrailing)
@@ -155,7 +155,11 @@ private struct SendFlightAirborneBubble: View {
         let end = target.offsetBy(dx: -containerOrigin.x, dy: -containerOrigin.y)
         startPoint = start.origin
         endPoint = end.origin
-        startSize = start.size
+        // The copy keeps the final bubble's size for the whole flight: a
+        // width interpolated from the composer's text width re-wrapped long
+        // messages mid-flight, so the flying text did not match the landed
+        // bubble (pp 2026-11-29: 有时候不是同一个样子).
+        startSize = end.size
         endSize = end.size
         // The official path is horizontal-first: most of x early, little of y.
         controlPoint = CGPoint(

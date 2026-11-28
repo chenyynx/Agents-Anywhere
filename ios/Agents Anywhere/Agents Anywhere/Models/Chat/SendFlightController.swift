@@ -64,6 +64,11 @@ final class SendFlightController {
         var postSource: CGRect?
         /// Window coordinates reported by the pending row's bubble.
         var target: CGRect?
+        /// The target frozen for the flight, once the row's frame has been
+        /// quiet for a few frames. The row keeps moving up during the send's
+        /// bottom follow; launching at the first valid frame landed ~30 pt
+        /// short (log 2026-11-29: 634 vs final 603).
+        var launchTarget: CGRect?
     }
 
     private(set) var flight: Flight?
@@ -74,6 +79,7 @@ final class SendFlightController {
     /// deadline for a row that never reports.
     @ObservationIgnored private var settleTask: Task<Void, Never>?
     @ObservationIgnored private var deadlineTask: Task<Void, Never>?
+    @ObservationIgnored private var targetSettleTask: Task<Void, Never>?
     /// The live flags; tests inject them instead of touching the system.
     @ObservationIgnored var environmentProvider: () -> Environment = {
         SendFlightController.currentEnvironment
@@ -129,7 +135,8 @@ final class SendFlightController {
         }
         flight = Flight(id: UUID(), sessionID: sessionID, pendingID: pendingID, text: text,
                         style: style, source: source, sourceProvider: sourceProvider,
-                        currentSource: source, postSource: nil, target: nil)
+                        currentSource: source, postSource: nil, target: nil,
+                        launchTarget: nil)
         ClientDiagnosticsLog.shared.record(
             kind: "send.flight.begin",
             sessionID: sessionID,
@@ -214,7 +221,7 @@ final class SendFlightController {
             detail: ["pending": current.pendingID, "style": current.style.rawValue,
                      "rect": "\(Int(rect.minX)),\(Int(rect.minY)) \(Int(rect.width))x\(Int(rect.height))"])
         if current.target != nil {
-            scheduleSettleLanding()
+            settleTargetAfterQuiet()
         }
     }
 
@@ -251,7 +258,7 @@ final class SendFlightController {
         current.target = frame
         flight = current
         if current.postSource != nil {
-            scheduleSettleLanding()
+            settleTargetAfterQuiet()
         }
         if firstTarget {
             ClientDiagnosticsLog.shared.record(
@@ -261,6 +268,22 @@ final class SendFlightController {
                          "dst": "\(Int(frame.minX)),\(Int(frame.minY)) \(Int(frame.width))x\(Int(frame.height))",
                          "dx": String(Int(frame.minX - current.source.minX)),
                          "dy": String(Int(frame.minY - current.source.minY))])
+        }
+    }
+
+    /// Freezes the launch target only after the row's frame has been quiet for
+    /// ~70 ms. The send follow moves the pending row ~30 pt after its first
+    /// valid frame; flying to that intermediate frame left a visible snap at
+    /// landing.
+    private func settleTargetAfterQuiet() {
+        targetSettleTask?.cancel()
+        targetSettleTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(70))
+            guard !Task.isCancelled, let self, var current = self.flight,
+                  current.launchTarget == nil, let target = current.target else { return }
+            current.launchTarget = target
+            self.flight = current
+            self.scheduleSettleLanding()
         }
     }
 
@@ -274,7 +297,7 @@ final class SendFlightController {
         // covers both; the keyboard-ride time happened before this, so adding
         // it again held the landed copy still for ~0.5 s (pp 2026-11-29).
         settleTask = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(650))
+            try? await Task.sleep(for: .milliseconds(550))
             guard !Task.isCancelled else { return }
             self?.land()
         }

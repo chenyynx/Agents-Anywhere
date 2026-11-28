@@ -129,7 +129,7 @@ private struct SendFlightAirborneBubble: View {
             current = source.offsetBy(dx: -containerOrigin.x, dy: -containerOrigin.y)
         }
         .onChange(of: flight.postSource) { _, _ in handlePostSource() }
-        .onChange(of: flight.target) { _, _ in beginFlightIfReady() }
+        .onChange(of: flight.launchTarget) { _, _ in beginFlightIfReady() }
     }
 
     /// Both styles start their upward flight at the composer's post-keyboard
@@ -150,7 +150,7 @@ private struct SendFlightAirborneBubble: View {
     /// chasing them was the loop.
     private func beginFlightIfReady() {
         guard flightStart == nil, visible,
-              let post = flight.postSource, let target = flight.target else { return }
+              let post = flight.postSource, let target = flight.launchTarget else { return }
         let start = post.offsetBy(dx: -containerOrigin.x, dy: -containerOrigin.y)
         let end = target.offsetBy(dx: -containerOrigin.x, dy: -containerOrigin.y)
         startPoint = start.origin

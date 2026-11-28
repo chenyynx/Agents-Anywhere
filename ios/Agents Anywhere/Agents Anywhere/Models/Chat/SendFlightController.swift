@@ -265,27 +265,28 @@ final class SendFlightController {
         // b1769 ("就是从输入框飞出去的时候").
         if let finalFrame, !finalFrame.isEmpty, current.style == .flyIn,
            current.launchTarget == nil {
-            if let bounds = Self.screenBounds, !bounds.intersects(finalFrame) {
+            if Self.screenBounds?.intersects(finalFrame) ?? true {
+                current.target = finalFrame
+                current.launchTarget = finalFrame
+                self.flight = current
                 ClientDiagnosticsLog.shared.record(
-                    kind: "send.flight.target.offscreen",
+                    kind: "send.flight.target.final",
                     sessionID: current.sessionID,
                     detail: ["pending": current.pendingID,
                              "dst": "\(Int(finalFrame.minX)),\(Int(finalFrame.minY)) \(Int(finalFrame.width))x\(Int(finalFrame.height))",
-                             "screen": "\(Int(bounds.width))x\(Int(bounds.height))"])
+                             "live": "\(Int(frame.minX)),\(Int(frame.minY))",
+                             "dy": String(Int(finalFrame.minY - frame.minY))])
+                scheduleSettleLanding()
                 return
             }
-            current.target = finalFrame
-            current.launchTarget = finalFrame
-            self.flight = current
+            // A bad prediction must never eat the flight: fall through to the
+            // live-frame path (the keyboard-settled fallback) instead.
             ClientDiagnosticsLog.shared.record(
-                kind: "send.flight.target.final",
+                kind: "send.flight.target.final_rejected",
                 sessionID: current.sessionID,
                 detail: ["pending": current.pendingID,
                          "dst": "\(Int(finalFrame.minX)),\(Int(finalFrame.minY)) \(Int(finalFrame.width))x\(Int(finalFrame.height))",
-                         "live": "\(Int(frame.minX)),\(Int(frame.minY))",
-                         "dy": String(Int(finalFrame.minY - frame.minY))])
-            scheduleSettleLanding()
-            return
+                         "live": "\(Int(frame.minX)),\(Int(frame.minY))"])
         }
         // A frozen course ignores later live frames; they only feed the
         // landing diagnostic (the row keeps moving during its follow).

@@ -3772,11 +3772,15 @@ final class TimelineCollectionController: UIViewController {
               let target = driver.endTargetOffset,
               let attributes = layout.attributes(for: id),
               let view = collectionView else { return nil }
-        let rowOrigin = view.convert(
-            CGPoint(x: attributes.frame.minX, y: attributes.frame.minY - target),
-            to: nil)
-        return CGRect(origin: CGPoint(x: liveFrame.minX,
-                                      y: rowOrigin.y + CodePageTheme.rowMarginTop),
+        // `convert(.zero)` is the visible top-left's window position (the
+        // bounds origin is the current contentOffset). Do NOT convert a
+        // content point and subtract the target from it: `convert` already
+        // removes the current offset, and the first b1773 attempt landed at
+        // y = −61659 by subtracting it twice.
+        let origin = view.convert(CGPoint.zero, to: nil)
+        let finalTop = origin.y + attributes.frame.minY
+            + CodePageTheme.rowMarginTop - target
+        return CGRect(origin: CGPoint(x: liveFrame.minX, y: finalTop),
                       size: liveFrame.size)
     }
 }

@@ -66,12 +66,19 @@ private struct SendFlightAirborneBubble: View {
     /// (official fill, 0.1 s easeOut).
     @State private var fillOpacity: Double = 0
     @State private var rect: CGRect
+    /// `waitKeyboard`: the copy stays hidden until the keyboard settles.
+    /// `rideKeyboard`: it is visible from the send tap and rides the field
+    /// down with the keyboard.
+    @State private var visible: Bool
+    /// The upward flight only starts after the keyboard-settle phase.
+    @State private var canFly = false
 
     init(flight: SendFlightController.Flight, containerOrigin: CGPoint) {
         self.flight = flight
         self.containerOrigin = containerOrigin
         _rect = State(initialValue: flight.source.offsetBy(dx: -containerOrigin.x,
                                                           dy: -containerOrigin.y))
+        _visible = State(initialValue: flight.style == .rideKeyboard)
     }
 
     var body: some View {
@@ -79,15 +86,47 @@ private struct SendFlightAirborneBubble: View {
             .frame(width: max(rect.width, 1), height: max(rect.height, 1),
                    alignment: .topTrailing)
             .position(x: rect.midX, y: rect.midY)
+            .opacity(visible ? 1 : 0)
             .onAppear {
-                withAnimation(.easeOut(duration: 0.1)) { fillOpacity = 1 }
-                moveToTarget()
+                if flight.style == .rideKeyboard {
+                    withAnimation(.easeOut(duration: 0.1)) { fillOpacity = 1 }
+                }
+                if flight.postSource != nil { handlePostSource() }
             }
-            .onChange(of: flight.target) { _, _ in moveToTarget() }
+            .onChange(of: flight.currentSource) { _, source in
+                guard flight.postSource == nil, flight.style == .rideKeyboard,
+                      let source else { return }
+                rect = source.offsetBy(dx: -containerOrigin.x, dy: -containerOrigin.y)
+            }
+            .onChange(of: flight.postSource) { _, _ in handlePostSource() }
+            .onChange(of: flight.target) { _, _ in
+                if canFly { moveToTarget() }
+            }
+    }
+
+    /// Both styles start their upward flight from the composer's post-keyboard
+    /// rect. `ride` first animates the copy down with the keyboard (0.4 s,
+    /// easeOut); `wait` keeps it hidden and pops it in at that rect.
+    private func handlePostSource() {
+        guard let post = flight.postSource else { return }
+        let local = post.offsetBy(dx: -containerOrigin.x, dy: -containerOrigin.y)
+        switch flight.style {
+        case .waitKeyboard:
+            rect = local
+            visible = true
+            withAnimation(.easeOut(duration: 0.1)) { fillOpacity = 1 }
+            canFly = true
+            moveToTarget()
+        case .rideKeyboard:
+            // The ticks already carried the copy here; no extra slide.
+            rect = local
+            canFly = true
+            moveToTarget()
+        }
     }
 
     private func moveToTarget() {
-        guard let target = flight.target else { return }
+        guard canFly, let target = flight.target else { return }
         let local = target.offsetBy(dx: -containerOrigin.x, dy: -containerOrigin.y)
         guard local != rect else { return }
         // Official `SendFlightCourse.travel`: Spring(duration: 0.36, bounce:

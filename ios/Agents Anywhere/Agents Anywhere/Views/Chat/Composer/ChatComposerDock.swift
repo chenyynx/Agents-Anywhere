@@ -288,6 +288,7 @@ struct ChatComposerDock: View {
             // Must run before the commit clears the field: the send flight
             // starts where the typed text sits.
             let flightSource = editor.sendFlightSourceRect()
+            let flightProvider = editor.makeSendFlightSourceProvider()
             guard let text = await editor.committedTextForSend(dismissKeyboard: dismissKeyboard) else { return }
             if isStreaming {
                 switch ComposerDeliverySetting.midTurnAction(
@@ -298,6 +299,7 @@ struct ChatComposerDock: View {
                 }
             } else {
                 sessionChat?.pendingFlightSourceRect = flightSource
+                sessionChat?.pendingFlightSourceProvider = flightProvider
                 await onSend(text)
             }
         }

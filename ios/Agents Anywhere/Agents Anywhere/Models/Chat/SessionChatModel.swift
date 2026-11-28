@@ -12,6 +12,8 @@ final class SessionChatModel {
     /// Captured by the composer before it clears the editor; consumed by
     /// `send(_:)` when the pending record exists.
     var pendingFlightSourceRect: CGRect?
+    /// Re-reads the same rect while the keyboard dismisses (the B styles).
+    var pendingFlightSourceProvider: (() -> CGRect?)?
     /// The same opening window `V2SessionCachePolicy` reads from disk.
     private static let openingWindow = V2SessionCachePolicy.defaultOpeningWindow
     let settings = ConversationSettings()
@@ -1008,7 +1010,9 @@ final class SessionChatModel {
         // One-shot: every send path clears it, so a refused send or a retry
         // can never start a flight from a stale composer rectangle.
         let flightSource = pendingFlightSourceRect
+        let flightProvider = pendingFlightSourceProvider
         pendingFlightSourceRect = nil
+        pendingFlightSourceProvider = nil
         if allowsCommands, let command = await catalogCommand(for: text),
            !command.isInsertCommand {
             session.composer.text = text
@@ -1068,7 +1072,8 @@ final class SessionChatModel {
                 // send tap). Attachment sends keep the in-place entrance.
                 if let flightSource, pending.attachments.isEmpty, !self.session.isLocalCreation {
                     self.sendFlight.begin(sessionID: self.session.id, pendingID: pending.id,
-                                          text: pending.content, source: flightSource)
+                                          text: pending.content, source: flightSource,
+                                          style: .current, sourceProvider: flightProvider)
                 }
                 for attachment in pending.attachments where attachment.uploaded == nil {
                     let uploaded = try await self.attachments.upload(sessionId: self.session.id, attachments: [attachment.local])

@@ -41,6 +41,11 @@ struct SessionChatView: View, Equatable {
     @Environment(\.shellTabVisible) private var shellTabVisible
     /// The last visibility this page acted on; nil until the first onAppear.
     @State private var pageVisibility: Bool?
+    /// TEMPORARY (2026-11-29): which B motion style the send flight uses.
+    /// The overflow menu exposes it so pp can compare on device; remove the
+    /// menu and this storage once he picks one.
+    @AppStorage(SendFlightMotionStyle.storageKey)
+    private var sendFlightMotionRaw = SendFlightMotionStyle.rideKeyboard.rawValue
     @State private var sheet: SessionSheet?
     @State private var expandedNoticeID: String?
     /// Whether the transcript must ignore keyboard-driven bottom insets. The
@@ -1018,6 +1023,23 @@ struct SessionChatView: View, Equatable {
                 Button { UIPasteboard.general.string = session.id } label: {
                     Self.menuLabel(String(localized: "复制会话 ID"),
                                    icon: "anthropicon.copy")
+                }
+                // TEMPORARY (2026-11-29): send-flight motion picker for device
+                // tuning. Remove with `SendFlightMotionStyle` after merge.
+                Divider()
+                Button {
+                    sendFlightMotionRaw = SendFlightMotionStyle.rideKeyboard.rawValue
+                } label: {
+                    Text(sendFlightMotionRaw == SendFlightMotionStyle.rideKeyboard.rawValue
+                         ? "✓ " + String(localized: "发送动画：跟键盘下滑")
+                         : String(localized: "发送动画：跟键盘下滑"))
+                }
+                Button {
+                    sendFlightMotionRaw = SendFlightMotionStyle.waitKeyboard.rawValue
+                } label: {
+                    Text(sendFlightMotionRaw == SendFlightMotionStyle.waitKeyboard.rawValue
+                         ? "✓ " + String(localized: "发送动画：等键盘收完")
+                         : String(localized: "发送动画：等键盘收完"))
                 }
 #if AA_TIMELINE_PROBE
                 Divider()

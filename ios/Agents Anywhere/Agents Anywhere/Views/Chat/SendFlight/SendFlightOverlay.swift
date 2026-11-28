@@ -161,12 +161,7 @@ private struct SendFlightAirborneBubble: View {
     /// by the time this arrives, so this only moves the pre-launch `current`.
     private func handlePostSource() {
         guard let post = flight.postSource else { return }
-        // Once a target is frozen the start is frozen with it; moving the
-        // copy to the settled composer here made the flight launch from the
-        // bottom (pp 2026-11-29: 有几次外飞有几次内飞).
-        if flight.launchTarget == nil {
-            current = post.offsetBy(dx: -containerOrigin.x, dy: -containerOrigin.y)
-        }
+        current = post.offsetBy(dx: -containerOrigin.x, dy: -containerOrigin.y)
         beginFlightIfReady()
     }
 
@@ -176,14 +171,12 @@ private struct SendFlightAirborneBubble: View {
     /// settles when it could not (a reading page). Later row reports are
     /// ignored: chasing them was the loop.
     private func beginFlightIfReady() {
-        guard flightStart == nil, visible, let target = flight.launchTarget else { return }
-        // The controller froze the start alongside the target. A post_source
-        // that lands before this view processes the target must not move the
-        // copy to the settled composer (it made some flights start from the
-        // bottom and fly up).
-        let start = flight.launchSource.map {
-            $0.offsetBy(dx: -containerOrigin.x, dy: -containerOrigin.y)
-        } ?? current
+        guard flightStart == nil, visible, let target = flight.launchTarget,
+              let launchSource = flight.launchSource else { return }
+        // The ascent starts from the composer's resting rect, which the copy
+        // reached by riding the input box down (pp 2026-11-29: 先跟着输入框
+        // 下沉，再向右上抬进气泡).
+        let start = launchSource.offsetBy(dx: -containerOrigin.x, dy: -containerOrigin.y)
         let end = target.offsetBy(dx: -containerOrigin.x, dy: -containerOrigin.y)
         startPoint = start.origin
         endPoint = end.origin

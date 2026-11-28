@@ -231,6 +231,14 @@ final class SendFlightController {
         // frame instead.
         if let target = current.target, target.maxY > rect.minY + 12 {
             current.target = nil
+            current.launchTarget = nil
+        }
+        if current.launchTarget != nil {
+            // The landing frame was frozen from the layout at the first
+            // bubble frame; the copy rode the input box down to here, so the
+            // ascent starts now, from the resting composer (pp 2026-11-29:
+            // 先跟着输入框下沉，再向右上抬进气泡).
+            current.launchSource = rect
         }
         flight = current
         ClientDiagnosticsLog.shared.record(
@@ -238,7 +246,9 @@ final class SendFlightController {
             sessionID: current.sessionID,
             detail: ["pending": current.pendingID, "style": current.style.rawValue,
                      "rect": "\(Int(rect.minX)),\(Int(rect.minY)) \(Int(rect.width))x\(Int(rect.height))"])
-        if current.target != nil {
+        if current.launchTarget != nil {
+            scheduleSettleLanding()
+        } else if current.target != nil {
             settleTargetAfterQuiet()
         }
     }
@@ -274,17 +284,25 @@ final class SendFlightController {
             if Self.screenBounds?.intersects(finalFrame) ?? true {
                 current.target = finalFrame
                 current.launchTarget = finalFrame
-                current.launchSource = current.currentSource ?? current.source
+                // The ascent starts when the keyboard settles (pp 2026-11-29:
+                // the drawn course is the input box moving down, then the
+                // bubble lifting right and up — not a fall from the typed
+                // text). Normally `finishKeyboardRide` freezes the start; a
+                // keyboard that was already settled reaches here first.
+                if let post = current.postSource {
+                    current.launchSource = post
+                }
                 self.flight = current
                 ClientDiagnosticsLog.shared.record(
                     kind: "send.flight.target.final",
                     sessionID: current.sessionID,
                     detail: ["pending": current.pendingID,
                              "dst": "\(Int(finalFrame.minX)),\(Int(finalFrame.minY)) \(Int(finalFrame.width))x\(Int(finalFrame.height))",
-                             "src": current.launchSource.map { "\(Int($0.minX)),\(Int($0.minY))" } ?? "-",
                              "live": "\(Int(frame.minX)),\(Int(frame.minY))",
                              "dy": String(Int(finalFrame.minY - frame.minY))])
-                scheduleSettleLanding()
+                if current.launchSource != nil {
+                    scheduleSettleLanding()
+                }
                 return
             }
             // A bad prediction must never eat the flight: fall through to the

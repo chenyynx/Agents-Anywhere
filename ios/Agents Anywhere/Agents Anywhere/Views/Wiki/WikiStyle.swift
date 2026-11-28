@@ -95,15 +95,17 @@ enum WikiFolderStyle {
 struct WikiIconTile: View {
     let tone: WikiFolderTone
     var size: CGFloat = 30
+    /// Solid tiles are for hero/feature moments; lists stay on the soft tint.
+    var solid: Bool = false
 
     var body: some View {
         Image(systemName: tone.icon)
-            .font(.system(size: size * 0.5, weight: .medium))
-            .foregroundStyle(tone.color)
+            .font(.system(size: size * 0.48, weight: .semibold))
+            .foregroundStyle(solid ? Color.white : tone.color)
             .frame(width: size, height: size)
             .background(
                 RoundedRectangle(cornerRadius: size * 0.3, style: .continuous)
-                    .fill(tone.soft)
+                    .fill(solid ? tone.color : tone.soft)
             )
             .accessibilityHidden(true)
     }

@@ -107,9 +107,9 @@ private struct SendFlightAirborneBubble: View {
     @State private var endSize: CGSize = .zero
     /// The lab's course values, captured when the course is frozen. A
     /// mid-flight edit in the lab must not bend the running course.
-    @State private var duration: Double = 0.36
+    @State private var duration: Double = 0.30
     @State private var bounce: Double = 0.15
-    @State private var controlX: Double = 0.85
+    @State private var controlX: Double = 1.00
     @State private var controlY: Double = 0.10
 
     init(flight: SendFlightController.Flight, containerOrigin: CGPoint) {

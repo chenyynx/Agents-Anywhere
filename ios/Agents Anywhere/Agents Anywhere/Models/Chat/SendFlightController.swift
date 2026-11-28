@@ -383,10 +383,10 @@ final class SendFlightController {
         }
     }
 
-    /// Lands one spring window after the copy's course is frozen. The spring
-    /// is the official 0.36 s; 440 ms leaves a frame of margin and still
-    /// reveals the row before the reader notices the copy holding still. A
-    /// hard deadline in `begin` bounds a row that never reports.
+    /// Lands one spring window after the copy's course is frozen. The shipped
+    /// course is 0.30 s with a 0.40 s reveal (duration + a margin); the lab
+    /// can move both. A hard deadline in `begin` bounds a row that never
+    /// reports.
     private func scheduleSettleLanding() {
         settleTask?.cancel()
         let delay = flight?.tuning.landingDelay ?? SendFlightTuning().landingDelay

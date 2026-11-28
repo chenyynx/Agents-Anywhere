@@ -7,12 +7,14 @@ import Foundation
 /// like the hardcoded version. Values are clamped on read and save: a stale
 /// or hand-edited value must never make the animation degenerate.
 struct SendFlightTuning: Codable, Equatable {
-    /// Spring duration in seconds (the official 0.36).
-    var duration: Double = 0.36
+    /// Spring duration in seconds. Shipped 0.30 after device tuning
+    /// 2026-11-29 (the official 0.36 read too slow on the short distance).
+    var duration: Double = 0.30
     /// Spring bounce (the official 0.15).
     var bounce: Double = 0.15
     /// Quadratic control point, as a fraction of the horizontal distance.
-    var controlX: Double = 0.85
+    /// Shipped 1.00: slide sideways first, then lift (pp 2026-11-29).
+    var controlX: Double = 1.00
     /// Quadratic control point, as a fraction of the vertical distance.
     var controlY: Double = 0.10
     /// How long the copy's fill fades in (the official 0.1 s).
@@ -21,8 +23,8 @@ struct SendFlightTuning: Codable, Equatable {
     /// landing frame is known (the b1779 behaviour); a larger value lets the
     /// copy ride the input box deeper before it lifts.
     var launchY: Double = 0
-    /// Seconds from the frozen course to the row reveal.
-    var landingDelay: Double = 0.44
+    /// Seconds from the frozen course to the row reveal (duration + margin).
+    var landingDelay: Double = 0.40
     /// The pop style's spring (response/damping) and entrance transform.
     var popResponse: Double = 0.45
     var popDamping: Double = 0.72
@@ -53,13 +55,13 @@ struct SendFlightTuning: Codable, Equatable {
 
     var clamped: SendFlightTuning {
         var value = self
-        value.duration = clamp(duration, Limits.duration, 0.36)
+        value.duration = clamp(duration, Limits.duration, 0.30)
         value.bounce = clamp(bounce, Limits.bounce, 0.15)
-        value.controlX = clamp(controlX, Limits.control, 0.85)
+        value.controlX = clamp(controlX, Limits.control, 1.00)
         value.controlY = clamp(controlY, Limits.control, 0.10)
         value.fillDuration = clamp(fillDuration, Limits.fill, 0.10)
         value.launchY = clamp(launchY, Limits.launchY, 0)
-        value.landingDelay = clamp(landingDelay, Limits.landing, 0.44)
+        value.landingDelay = clamp(landingDelay, Limits.landing, 0.40)
         value.popResponse = clamp(popResponse, Limits.popResponse, 0.45)
         value.popDamping = clamp(popDamping, Limits.popDamping, 0.72)
         value.popScale = clamp(popScale, Limits.popScale, 0.80)

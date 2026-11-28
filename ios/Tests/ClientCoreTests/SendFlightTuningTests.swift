@@ -7,7 +7,7 @@ import Testing
         let tuning = SendFlightTuning()
         #expect(tuning == SendFlightTuning().clamped)
         #expect(tuning.launchY == 0)
-        #expect(tuning.duration == 0.36)
+        #expect(tuning.duration == 0.30)
     }
 
     @Test func valuesClampToTheirRanges() {
@@ -42,7 +42,7 @@ import Testing
         tuning.duration = .nan
         tuning.bounce = .infinity
         let clamped = tuning.clamped
-        #expect(clamped.duration == 0.36)
+        #expect(clamped.duration == 0.30)
         #expect(clamped.bounce == 0.15)
     }
 

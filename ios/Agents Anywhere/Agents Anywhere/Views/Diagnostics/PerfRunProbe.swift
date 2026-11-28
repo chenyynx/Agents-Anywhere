@@ -325,7 +325,7 @@ final class PerfRunProbe: NSObject {
                         "height": self.rounded(Double(frame?.height ?? 0)),
                     ])
                 }
-            }
+            })
         }
     }
 

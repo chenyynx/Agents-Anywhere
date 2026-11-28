@@ -1,7 +1,10 @@
 import SwiftUI
 
-/// Wiki 的视觉层：只使用 AA 现有 token（SettingsStyle / AppTheme /
-/// ConnectorStyle），在这一层组合出纸张、卡片和少量彩色标记。
+/// Wiki 的视觉层：纸、墨、一条陶土色。
+///
+/// 颜色只来自 AA 现有 token：纸张底、白卡、墨色文字、发丝线，唯一的
+/// accent 是 `AppTheme.claudeTerracotta`。不再用分类彩色块，质感来自
+/// 纸纹、层叠阴影和动效。
 enum WikiStyle {
     static func background(_ scheme: ColorScheme) -> Color { SettingsStyle.background(scheme) }
     static func card(_ scheme: ColorScheme) -> Color { SettingsStyle.card(scheme) }
@@ -11,7 +14,6 @@ enum WikiStyle {
     static func hairline(_ scheme: ColorScheme) -> Color { SettingsStyle.hairline(scheme) }
     static func chip(_ scheme: ColorScheme) -> Color { AppTheme.composerControlFill(scheme) }
     static func text300(_ scheme: ColorScheme) -> Color { AppTheme.text300(scheme) }
-    static func success(_ scheme: ColorScheme) -> Color { ConnectorStyle.successInk(scheme) }
     static func prominentFill(_ scheme: ColorScheme) -> Color { AppTheme.sidebarProminentFill(scheme) }
     static func prominentLabel(_ scheme: ColorScheme) -> Color { AppTheme.sidebarProminentLabel(scheme) }
 
@@ -19,22 +21,6 @@ enum WikiStyle {
 
     static func accentSoft(_ scheme: ColorScheme) -> Color {
         accent.opacity(scheme == .dark ? 0.22 : 0.10)
-    }
-
-    static func blue(_ scheme: ColorScheme) -> Color { AppTheme.pickerCheckmark(scheme) }
-
-    static func blueSoft(_ scheme: ColorScheme) -> Color {
-        blue(scheme).opacity(scheme == .dark ? 0.22 : 0.11)
-    }
-
-    static func greenSoft(_ scheme: ColorScheme) -> Color {
-        success(scheme).opacity(scheme == .dark ? 0.22 : 0.11)
-    }
-
-    static func amber(_ scheme: ColorScheme) -> Color { ConnectorStyle.warningInk(scheme) }
-
-    static func amberSoft(_ scheme: ColorScheme) -> Color {
-        amber(scheme).opacity(scheme == .dark ? 0.22 : 0.14)
     }
 
     static let cardRadius: CGFloat = SettingsStyle.cardRadius
@@ -45,9 +31,70 @@ enum WikiStyle {
     }
 }
 
+// MARK: - Paper
+
+/// 一张有纸纹的白卡：极淡的横线 + 双层阴影 + 发丝边。
+struct WikiPaperCard: View {
+    let scheme: ColorScheme
+    var ruled: Bool = true
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: WikiStyle.cardRadius, style: .continuous)
+        shape
+            .fill(WikiStyle.card(scheme))
+            .overlay {
+                if ruled {
+                    WikiRuledPaper(scheme: scheme)
+                        .clipShape(shape)
+                }
+            }
+            .overlay {
+                shape.strokeBorder(WikiStyle.hairline(scheme), lineWidth: 0.5)
+            }
+            .shadow(
+                color: Color.black.opacity(scheme == .dark ? 0.35 : 0.05),
+                radius: 18,
+                x: 0,
+                y: 10
+            )
+            .shadow(
+                color: Color.black.opacity(scheme == .dark ? 0.18 : 0.03),
+                radius: 1,
+                x: 0,
+                y: 1
+            )
+    }
+}
+
+/// 26pt 一行的极淡横线；用 Canvas 画，不增加视图层级。
+private struct WikiRuledPaper: View {
+    let scheme: ColorScheme
+
+    var body: some View {
+        Canvas { context, size in
+            var path = Path()
+            let spacing: CGFloat = 26
+            var y = spacing
+            while y < size.height {
+                path.move(to: CGPoint(x: 16, y: y))
+                path.addLine(to: CGPoint(x: size.width - 16, y: y))
+                y += spacing
+            }
+            context.stroke(
+                path,
+                with: .color(WikiStyle.ink(scheme).opacity(0.035)),
+                lineWidth: 0.5
+            )
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
 // MARK: - Folder tones
 
-/// 颜色只用来区分「这是什么区域」，不承载状态语义。
+/// 只有一个色相：墨色图标 + 中性浅底。形状（tray/doc/person/link）
+/// 负责区分，颜色不负责。
 struct WikiFolderTone {
     let icon: String
     let color: Color
@@ -58,54 +105,55 @@ enum WikiFolderStyle {
     static func tone(folder: String, scheme: ColorScheme) -> WikiFolderTone {
         let name = folder.lowercased()
         if folder.contains("收件箱") || name == "raw" || name == "inbox" {
-            return WikiFolderTone(icon: "tray", color: WikiStyle.accent, soft: WikiStyle.accentSoft(scheme))
+            return tone(icon: "tray", scheme: scheme)
         }
         if folder.contains("模板") || name == "templates" {
-            return WikiFolderTone(icon: "square.on.square", color: WikiStyle.success(scheme), soft: WikiStyle.greenSoft(scheme))
+            return tone(icon: "square.on.square", scheme: scheme)
         }
         if folder.contains("关于我") || folder.contains("persona") {
-            return WikiFolderTone(icon: "person.crop.circle", color: WikiStyle.blue(scheme), soft: WikiStyle.blueSoft(scheme))
-        }
-        if folder.contains("文献") || folder.contains("永久") || folder.contains("笔记") || name == "notes" {
-            return WikiFolderTone(icon: "doc.text", color: WikiStyle.blue(scheme), soft: WikiStyle.blueSoft(scheme))
+            return tone(icon: "person.crop.circle", scheme: scheme)
         }
         if folder.contains("随手") || folder.contains("fleeting") {
-            return WikiFolderTone(icon: "pencil.line", color: WikiStyle.amber(scheme), soft: WikiStyle.amberSoft(scheme))
+            return tone(icon: "pencil.line", scheme: scheme)
         }
-        return WikiFolderTone(icon: "folder", color: WikiStyle.secondary(scheme), soft: WikiStyle.chip(scheme))
+        if folder.contains("附件") || name == "files" || name == "assets" {
+            return tone(icon: "paperclip", scheme: scheme)
+        }
+        return tone(icon: "doc.text", scheme: scheme)
     }
 
     static func tone(template: WikiTemplate, scheme: ColorScheme) -> WikiFolderTone {
         switch template {
-        case .notes:
-            return WikiFolderTone(icon: "doc.text", color: WikiStyle.ink(scheme), soft: WikiStyle.chip(scheme))
-        case .notesPersona:
-            return WikiFolderTone(icon: "person.crop.circle", color: WikiStyle.accent, soft: WikiStyle.accentSoft(scheme))
-        case .knowledgeBase:
-            return WikiFolderTone(icon: "books.vertical", color: WikiStyle.blue(scheme), soft: WikiStyle.blueSoft(scheme))
-        case .empty:
-            return WikiFolderTone(icon: "square.dashed", color: WikiStyle.secondary(scheme), soft: WikiStyle.chip(scheme))
+        case .notes: return tone(icon: "doc.text", scheme: scheme)
+        case .notesPersona: return tone(icon: "person.crop.circle", scheme: scheme)
+        case .knowledgeBase: return tone(icon: "books.vertical", scheme: scheme)
+        case .empty: return tone(icon: "square.dashed", scheme: scheme)
         }
+    }
+
+    private static func tone(icon: String, scheme: ColorScheme) -> WikiFolderTone {
+        WikiFolderTone(
+            icon: icon,
+            color: WikiStyle.text300(scheme),
+            soft: WikiStyle.chip(scheme)
+        )
     }
 }
 
 // MARK: - Icon tile
 
-/// 设置页式的图标方：彩色底 + 同色图标，给列表一点颜色但不出格。
 struct WikiIconTile: View {
     let tone: WikiFolderTone
     var size: CGFloat = 30
-    /// Solid tiles are for hero/feature moments; lists stay on the soft tint.
-    var solid: Bool = false
 
     var body: some View {
         Image(systemName: tone.icon)
-            .font(.system(size: size * 0.48, weight: .semibold))
-            .foregroundStyle(solid ? Color.white : tone.color)
+            .font(.system(size: size * 0.46, weight: .medium))
+            .foregroundStyle(tone.color)
             .frame(width: size, height: size)
             .background(
                 RoundedRectangle(cornerRadius: size * 0.3, style: .continuous)
-                    .fill(solid ? tone.color : tone.soft)
+                    .fill(tone.soft)
             )
             .accessibilityHidden(true)
     }

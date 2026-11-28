@@ -272,46 +272,30 @@ struct WikiNoteListScreen: View {
 
     private var statChips: some View {
         HStack(spacing: 8) {
-            statChip(
-                text: "\(model.notes.count) 篇笔记",
-                icon: "doc.text",
-                color: WikiStyle.blue(scheme),
-                soft: WikiStyle.blueSoft(scheme)
-            )
-            statChip(
-                text: "\(model.sections.count) 个文件夹",
-                icon: "folder",
-                color: WikiStyle.accent,
-                soft: WikiStyle.accentSoft(scheme)
-            )
+            Text("\(model.notes.count) 篇笔记")
+            separatorDot
+            Text("\(model.sections.count) 个文件夹")
             if model.hasLoadedOnce && model.errorMessage == nil {
-                statChip(
-                    text: "已同步",
-                    icon: "checkmark",
-                    color: WikiStyle.success(scheme),
-                    soft: WikiStyle.greenSoft(scheme)
-                )
+                separatorDot
+                HStack(spacing: 4) {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 9, weight: .bold))
+                    Text("已同步")
+                }
             }
             Spacer(minLength: 0)
         }
+        .font(WikiStyle.font(12, weight: .medium))
+        .foregroundStyle(WikiStyle.secondary(scheme))
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+        .background(Capsule().fill(WikiStyle.chip(scheme)))
     }
 
-    private func statChip(
-        text: String,
-        icon: String,
-        color: Color,
-        soft: Color
-    ) -> some View {
-        HStack(spacing: 5) {
-            Image(systemName: icon)
-                .font(.system(size: 10, weight: .semibold))
-            Text(text)
-                .font(WikiStyle.font(12, weight: .medium))
-        }
-        .foregroundStyle(color)
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
-        .background(Capsule().fill(soft))
+    private var separatorDot: some View {
+        Circle()
+            .fill(WikiStyle.secondary(scheme).opacity(0.4))
+            .frame(width: 3, height: 3)
     }
 
     private func section(title: String, notes: [WikiNoteSummary]) -> some View {
@@ -342,15 +326,7 @@ struct WikiNoteListScreen: View {
                     }
                 }
             }
-            .background(
-                RoundedRectangle(cornerRadius: WikiStyle.cardRadius, style: .continuous)
-                    .fill(WikiStyle.card(scheme))
-                    .shadow(color: AppTheme.controlShadow(scheme), radius: 10, x: 0, y: 4)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: WikiStyle.cardRadius, style: .continuous)
-                    .strokeBorder(WikiStyle.hairline(scheme), lineWidth: 0.5)
-            )
+            .background { WikiPaperCard(scheme: scheme, ruled: false) }
         }
     }
 

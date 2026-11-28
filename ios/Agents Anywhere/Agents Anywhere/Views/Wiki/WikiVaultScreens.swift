@@ -49,15 +49,7 @@ struct WikiVaultListScreen: View {
                     }
                 }
             }
-            .background(
-                RoundedRectangle(cornerRadius: WikiStyle.cardRadius, style: .continuous)
-                    .fill(WikiStyle.card(scheme))
-                    .shadow(color: AppTheme.controlShadow(scheme), radius: 10, x: 0, y: 4)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: WikiStyle.cardRadius, style: .continuous)
-                    .strokeBorder(WikiStyle.hairline(scheme), lineWidth: 0.5)
-            )
+            .background { WikiPaperCard(scheme: scheme, ruled: false) }
         }
     }
 
@@ -130,22 +122,14 @@ struct WikiVaultListScreen: View {
                 action: onLearn
             )
         }
-        .background(
-            RoundedRectangle(cornerRadius: WikiStyle.cardRadius, style: .continuous)
-                .fill(WikiStyle.card(scheme))
-                .shadow(color: AppTheme.controlShadow(scheme), radius: 10, x: 0, y: 4)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: WikiStyle.cardRadius, style: .continuous)
-                .strokeBorder(WikiStyle.hairline(scheme), lineWidth: 0.5)
-        )
+        .background { WikiPaperCard(scheme: scheme, ruled: false) }
     }
 
     private func actionRow(title: String, systemImage: String, action: @escaping () -> Void) -> some View {
         let tone = WikiFolderTone(
             icon: systemImage,
-            color: systemImage == "plus" ? WikiStyle.accent : WikiStyle.blue(scheme),
-            soft: systemImage == "plus" ? WikiStyle.accentSoft(scheme) : WikiStyle.blueSoft(scheme)
+            color: systemImage == "plus" ? WikiStyle.accent : WikiStyle.text300(scheme),
+            soft: systemImage == "plus" ? WikiStyle.accentSoft(scheme) : WikiStyle.chip(scheme)
         )
         return Button(action: action) {
             HStack(spacing: 12) {
@@ -176,8 +160,8 @@ struct WikiVaultListScreen: View {
         let current = model.current?.id == vault.id
         return WikiFolderTone(
             icon: "book.closed",
-            color: current ? WikiStyle.accent : WikiStyle.blue(scheme),
-            soft: current ? WikiStyle.accentSoft(scheme) : WikiStyle.blueSoft(scheme)
+            color: WikiStyle.text300(scheme),
+            soft: WikiStyle.chip(scheme)
         )
     }
 

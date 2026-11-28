@@ -112,15 +112,7 @@ struct WikiNoteScreen: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(20)
-        .background(
-            RoundedRectangle(cornerRadius: WikiStyle.cardRadius, style: .continuous)
-                .fill(WikiStyle.card(scheme))
-                .shadow(color: AppTheme.controlShadow(scheme), radius: 12, x: 0, y: 5)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: WikiStyle.cardRadius, style: .continuous)
-                .strokeBorder(WikiStyle.hairline(scheme), lineWidth: 0.5)
-        )
+        .background { WikiPaperCard(scheme: scheme) }
     }
 
     private var toolbar: some ToolbarContent {
@@ -254,15 +246,7 @@ struct WikiEditorView: View {
                     .foregroundStyle(WikiStyle.ink(scheme))
                     .scrollContentBackground(.hidden)
                     .padding(16)
-                    .background(
-                        RoundedRectangle(cornerRadius: WikiStyle.cardRadius, style: .continuous)
-                            .fill(WikiStyle.card(scheme))
-                            .shadow(color: AppTheme.controlShadow(scheme), radius: 12, x: 0, y: 5)
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: WikiStyle.cardRadius, style: .continuous)
-                            .strokeBorder(WikiStyle.hairline(scheme), lineWidth: 0.5)
-                    )
+                    .background { WikiPaperCard(scheme: scheme, ruled: false) }
                     .padding(.horizontal, WikiStyle.inset)
                     .padding(.vertical, 12)
             }

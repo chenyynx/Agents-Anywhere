@@ -23,14 +23,16 @@ struct SendFlightHiddenRow<Content: View>: View {
         if let flight = controller.flight, flight.style == .popInList,
            flight.pendingID == pendingID {
             content
-                .scaleEffect(popShown ? 1 : 0.80, anchor: .bottomTrailing)
+                .scaleEffect(popShown ? 1 : CGFloat(flight.tuning.popScale),
+                             anchor: .bottomTrailing)
                 .opacity(popShown ? 1 : 0)
-                .offset(y: popShown ? 0 : 16)
+                .offset(y: popShown ? 0 : CGFloat(flight.tuning.popOffset))
                 .onAppear {
                     // Long enough that the part of the pop above the
                     // descending keyboard is still moving when the row
                     // emerges (~0.2 s after the tap).
-                    withAnimation(.spring(response: 0.45, dampingFraction: 0.72)) {
+                    withAnimation(.spring(response: flight.tuning.popResponse,
+                                          dampingFraction: flight.tuning.popDamping)) {
                         popShown = true
                     }
                 }
@@ -103,6 +105,12 @@ private struct SendFlightAirborneBubble: View {
     @State private var endPoint: CGPoint = .zero
     @State private var startSize: CGSize = .zero
     @State private var endSize: CGSize = .zero
+    /// The lab's course values, captured when the course is frozen. A
+    /// mid-flight edit in the lab must not bend the running course.
+    @State private var duration: Double = 0.36
+    @State private var bounce: Double = 0.15
+    @State private var controlX: Double = 0.85
+    @State private var controlY: Double = 0.10
 
     init(flight: SendFlightController.Flight, containerOrigin: CGPoint) {
         self.flight = flight
@@ -119,10 +127,11 @@ private struct SendFlightAirborneBubble: View {
                 // SwiftUI spring is retargeted while the row is still moving,
                 // which is what made the copy circle.
                 TimelineView(.animation(minimumInterval: 1.0 / 120.0)) { context in
-                    let progress = Self.spring(
+                    let progress = SendFlightCourse.spring(
                         context.date.timeIntervalSince(flightStart),
-                        duration: 0.36, bounce: 0.15)
-                    let point = Self.bezier(startPoint, controlPoint, endPoint, progress)
+                        duration: duration, bounce: bounce)
+                    let point = SendFlightCourse.bezier(
+                        startPoint, controlPoint, endPoint, progress)
                     let width = endSize.width
                     let height = endSize.height
                     SendFlightBubble(text: flight.text, fillOpacity: fillOpacity)
@@ -140,7 +149,9 @@ private struct SendFlightAirborneBubble: View {
         }
         .onAppear {
             if flight.style == .flyIn {
-                withAnimation(.easeOut(duration: 0.1)) { fillOpacity = 1 }
+                withAnimation(.easeOut(duration: flight.tuning.fillDuration)) {
+                    fillOpacity = 1
+                }
             }
             handlePostSource()
             // The landing frame can arrive before this view mounts; onChange
@@ -154,6 +165,7 @@ private struct SendFlightAirborneBubble: View {
         }
         .onChange(of: flight.postSource) { _, _ in handlePostSource() }
         .onChange(of: flight.launchTarget) { _, _ in beginFlightIfReady() }
+        .onChange(of: flight.launchSource) { _, _ in beginFlightIfReady() }
     }
 
     /// The fallback path's start: the composer's post-keyboard rect. The
@@ -176,14 +188,13 @@ private struct SendFlightAirborneBubble: View {
     /// settles when it could not (a reading page). Later row reports are
     /// ignored: chasing them was the loop.
     private func beginFlightIfReady() {
-        guard flightStart == nil, visible, let target = flight.launchTarget else { return }
-        // The controller froze the start alongside the target. A post_source
-        // that lands before this view processes the target must not move the
-        // copy to the settled composer (it made some flights start from the
-        // bottom and fly up).
-        let start = flight.launchSource.map {
-            $0.offsetBy(dx: -containerOrigin.x, dy: -containerOrigin.y)
-        } ?? current
+        guard flightStart == nil, visible, let target = flight.launchTarget,
+              let launchSource = flight.launchSource else { return }
+        // The controller froze the start alongside the target: the composer's
+        // live rect at the launch (or the `launchY` crossing). A post_source
+        // that lands first must not move it.
+        let start = launchSource.offsetBy(dx: -containerOrigin.x,
+                                          dy: -containerOrigin.y)
         let end = target.offsetBy(dx: -containerOrigin.x, dy: -containerOrigin.y)
         startPoint = start.origin
         endPoint = end.origin
@@ -193,40 +204,16 @@ private struct SendFlightAirborneBubble: View {
         // bubble (pp 2026-11-29: 有时候不是同一个样子).
         startSize = end.size
         endSize = end.size
+        duration = flight.tuning.duration
+        bounce = flight.tuning.bounce
+        controlX = flight.tuning.controlX
+        controlY = flight.tuning.controlY
         // The official path is horizontal-first: most of x early, little of y.
         controlPoint = CGPoint(
-            x: start.minX + (end.minX - start.minX) * 0.85,
-            y: start.minY + (end.minY - start.minY) * 0.10)
+            x: start.minX + (end.minX - start.minX) * CGFloat(controlX),
+            y: start.minY + (end.minY - start.minY) * CGFloat(controlY))
         current = start
         flightStart = Date()
-    }
-
-    /// Underdamped closed-form spring, the same duration/bounce the official
-    /// `SendFlightCourse.travel` uses (ω = 2π/duration, ζ = 1 − bounce).
-    private static func spring(_ time: TimeInterval, duration: Double,
-                               bounce: Double) -> CGFloat {
-        guard time > 0 else { return 0 }
-        let omega = 2 * Double.pi / duration
-        let zeta = max(0.01, 1 - bounce)
-        if zeta >= 1 {
-            return CGFloat(1 - exp(-omega * time) * (1 + omega * time))
-        }
-        let damped = omega * sqrt(1 - zeta * zeta)
-        let value = 1 - exp(-zeta * omega * time)
-            * (cos(damped * time) + (zeta * omega / damped) * sin(damped * time))
-        return CGFloat(min(1.02, value))
-    }
-
-    private static func bezier(_ start: CGPoint, _ control: CGPoint,
-                               _ end: CGPoint, _ t: CGFloat) -> CGPoint {
-        let oneMinus = 1 - t
-        let x = oneMinus * oneMinus * start.x
-            + 2 * oneMinus * t * control.x
-            + t * t * end.x
-        let y = oneMinus * oneMinus * start.y
-            + 2 * oneMinus * t * control.y
-            + t * t * end.y
-        return CGPoint(x: x, y: y)
     }
 }
 

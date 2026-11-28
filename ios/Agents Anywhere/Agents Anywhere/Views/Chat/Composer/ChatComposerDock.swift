@@ -45,6 +45,9 @@ struct ChatComposerDock: View {
     var queueEnqueueTick = 0
     var onQueueSend: () async -> Void = {}
     var onSteerSend: () async -> Void = {}
+    /// The hidden animation lab's entry (the `/1013` easter egg). The page is
+    /// presented by the hosting chat page; nil hides the feature.
+    var onOpenAnimationLab: (() -> Void)? = nil
     /// One persisted choice, shared with the settings row and the send key's
     /// long-press menu.
     @AppStorage(ComposerDeliverySetting.storageKey) private var deliveryRaw =
@@ -258,6 +261,17 @@ struct ChatComposerDock: View {
     /// straddling the boundary — whichever turn state the commit settled into
     /// decides the action.
     private func send() {
+        // The hidden animation lab: `/1013` (with no attachments) opens the
+        // page and is consumed here — it must never reach the agent.
+        if let onOpenAnimationLab, draft.attachments.isEmpty,
+           AnimationLabCommand.matches(draft.text) {
+            draft.text = ""
+            editor.finishEditing()
+            draft.isFocused = false
+            onDraftChange()
+            onOpenAnimationLab()
+            return
+        }
         let sessionID = sessionChat?.session.id
         guard !isSending, !isBusy, importCount == 0 else {
             ClientDiagnosticsLog.shared.record(

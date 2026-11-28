@@ -19,6 +19,7 @@ struct NewSessionView: View, Equatable {
     @State private var showsTarget = false
     @State private var showsWorkspace = false
     @State private var showsFiles = false
+    @State private var showsAnimationLab = false
     @Environment(AppState.self) private var appState
     /// The bottom-tab shell leaves an 8 pt gap between the composer and the
     /// Liquid Glass tab bar; the keyboard remains flush.
@@ -108,7 +109,8 @@ struct NewSessionView: View, Equatable {
                     isBusy: model.isCreating, isLoadingSettings: model.isPreparing,
                     onSend: { text in if let session = await model.create(text: text) { onCreated(session) } },
                     onApplySettings: { model.saveSelections(); return true },
-                    onDraftChange: { model.scheduleDraftSave() })
+                    onDraftChange: { model.scheduleDraftSave() },
+                    onOpenAnimationLab: { showsAnimationLab = true })
                 }
                 .frame(maxWidth: ChatControlMetrics.maximumContentWidth).frame(maxWidth: .infinity)
                 .padding(.bottom, composerTabBarGap)
@@ -133,6 +135,9 @@ struct NewSessionView: View, Equatable {
         }
         .sheet(isPresented: $showsWorkspace) {
             ProjectSelectionSheet(model: model, repository: repository, library: library)
+        }
+        .sheet(isPresented: $showsAnimationLab) {
+            AnimationLabView()
         }
         .sheet(isPresented: $showsFiles) {
             if let device = model.connector, let service = appState.workspaceFilesService {

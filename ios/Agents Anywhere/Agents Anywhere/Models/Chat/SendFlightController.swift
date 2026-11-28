@@ -52,6 +52,9 @@ final class SendFlightController {
         let pendingID: String
         let text: String
         let style: SendFlightMotionStyle
+        /// The lab's values at send time; a mid-flight change never alters a
+        /// course that is already frozen.
+        let tuning: SendFlightTuning
         /// Window coordinates: the composer text's used rect, expanded by the
         /// bubble's padding. The copy's text starts exactly where the field's
         /// text started, so the hand-off has no jump.
@@ -96,6 +99,11 @@ final class SendFlightController {
     /// The live flags; tests inject them instead of touching the system.
     @ObservationIgnored var environmentProvider: () -> Environment = {
         SendFlightController.currentEnvironment
+    }
+    /// The lab's values; tests inject them instead of writing UserDefaults,
+    /// so parallel suites cannot leak a tuned value into each other.
+    @ObservationIgnored var tuningProvider: () -> SendFlightTuning = {
+        SendFlightTuning.current
     }
 
     /// The official default for `SendFlight.skipsAnimation` (0x101e4984c):
@@ -147,7 +155,8 @@ final class SendFlightController {
             return
         }
         flight = Flight(id: UUID(), sessionID: sessionID, pendingID: pendingID, text: text,
-                        style: style, source: source, sourceProvider: sourceProvider,
+                        style: style, tuning: tuningProvider(),
+                        source: source, sourceProvider: sourceProvider,
                         currentSource: source, postSource: nil, target: nil,
                         lastLiveTarget: nil, launchTarget: nil, launchSource: nil)
         ClientDiagnosticsLog.shared.record(
@@ -196,6 +205,16 @@ final class SendFlightController {
                     current.currentSource = rect
                     self.flight = current
                 }
+                // `launchY`: start the ascent once the copy has ridden the
+                // input box down to the requested Y (0 = launch immediately
+                // when the landing frame arrived, handled in the report).
+                if current.launchTarget != nil, current.launchSource == nil,
+                   current.tuning.launchY > 0,
+                   rect.minY >= current.tuning.launchY {
+                    current.launchSource = rect
+                    self.flight = current
+                    self.scheduleSettleLanding()
+                }
                 if let last,
                    abs(last.minX - rect.minX) < 0.5, abs(last.minY - rect.minY) < 0.5,
                    abs(last.width - rect.width) < 0.5, abs(last.height - rect.height) < 0.5 {
@@ -231,6 +250,15 @@ final class SendFlightController {
         // frame instead.
         if let target = current.target, target.maxY > rect.minY + 12 {
             current.target = nil
+            current.launchTarget = nil
+        }
+        // The copy has ridden the input box to rest. If a frozen target is
+        // still waiting for its `launchY` threshold, start from here — the
+        // keyboard never reached the requested Y.
+        var startedHere = false
+        if current.launchTarget != nil, current.launchSource == nil {
+            current.launchSource = rect
+            startedHere = true
         }
         flight = current
         ClientDiagnosticsLog.shared.record(
@@ -238,7 +266,9 @@ final class SendFlightController {
             sessionID: current.sessionID,
             detail: ["pending": current.pendingID, "style": current.style.rawValue,
                      "rect": "\(Int(rect.minX)),\(Int(rect.minY)) \(Int(rect.width))x\(Int(rect.height))"])
-        if current.target != nil {
+        if startedHere {
+            scheduleSettleLanding()
+        } else if current.launchTarget == nil, current.target != nil {
             settleTargetAfterQuiet()
         }
     }
@@ -274,7 +304,12 @@ final class SendFlightController {
             if Self.screenBounds?.intersects(finalFrame) ?? true {
                 current.target = finalFrame
                 current.launchTarget = finalFrame
-                current.launchSource = current.currentSource ?? current.source
+                // 0 = launch now, from the composer's live rect (b1779). A
+                // larger `launchY` lets the copy ride the keyboard deeper;
+                // the ride tick freezes the start when it crosses.
+                if current.tuning.launchY <= 0 {
+                    current.launchSource = current.currentSource ?? current.source
+                }
                 self.flight = current
                 ClientDiagnosticsLog.shared.record(
                     kind: "send.flight.target.final",
@@ -284,7 +319,9 @@ final class SendFlightController {
                              "src": current.launchSource.map { "\(Int($0.minX)),\(Int($0.minY))" } ?? "-",
                              "live": "\(Int(frame.minX)),\(Int(frame.minY))",
                              "dy": String(Int(finalFrame.minY - frame.minY))])
-                scheduleSettleLanding()
+                if current.launchSource != nil {
+                    scheduleSettleLanding()
+                }
                 return
             }
             // A bad prediction must never eat the flight: fall through to the
@@ -352,8 +389,9 @@ final class SendFlightController {
     /// hard deadline in `begin` bounds a row that never reports.
     private func scheduleSettleLanding() {
         settleTask?.cancel()
+        let delay = flight?.tuning.landingDelay ?? SendFlightTuning().landingDelay
         settleTask = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(440))
+            try? await Task.sleep(for: .milliseconds(Int(delay * 1000)))
             guard !Task.isCancelled, let self else { return }
             // The row must have arrived before its hidden copy is swapped for
             // it: revealing mid-follow would show the row at the intermediate

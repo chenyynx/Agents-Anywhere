@@ -111,6 +111,30 @@ import Testing
         #expect(controller.hiddenPendingID == nil)
     }
 
+    @Test func aLaunchYDefersTheStartUntilTheComposerCrossesIt() async throws {
+        var tuning = SendFlightTuning()
+        tuning.launchY = 650
+        var composer = CGRect(x: 20, y: 600, width: 120, height: 45)
+        let controller = liveController()
+        controller.tuningProvider = { tuning }
+        controller.begin(sessionID: "s", pendingID: "p1", text: "你好",
+                         source: composer, style: .flyIn,
+                         sourceProvider: { composer })
+        let live = CGRect(x: 200, y: 520, width: 120, height: 45)
+        let final = CGRect(x: 200, y: 430, width: 120, height: 45)
+        controller.bubbleFrameDidChange(pendingID: "p1", frame: live, finalFrame: final)
+        #expect(controller.flight?.launchTarget == .some(final))
+        // Below the requested Y the ascent must wait.
+        #expect(controller.flight?.launchSource == nil)
+
+        composer = composer.offsetBy(dx: 0, dy: 60)
+        try await eventually { controller.flight?.launchSource != nil }
+        #expect(controller.flight?.launchSource?.minY == 660)
+
+        controller.land()
+        try await eventually { controller.flight == nil }
+    }
+
     @Test func anEmptyMessageOrRectNeverStarts() {
         let controller = liveController()
         controller.begin(sessionID: "s", pendingID: "p1", text: "",

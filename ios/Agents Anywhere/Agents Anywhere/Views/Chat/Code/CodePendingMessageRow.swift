@@ -83,12 +83,12 @@ struct PendingMessageRow: View {
             // bubble's copy/select menu would shadow it.
             showsBubbleActions: steerStatus != .heldForNextTurn,
             onDeliveryIssue: deliveryIssue == nil ? nil : { confirmsDismiss = true },
+            onBubbleFrame: onBubbleFrame,
             attachmentState: { content in
                 pending.codeAttachmentState(for: content)
             },
             onAttachment: onAttachment,
-            loadThumbnail: chat.thumbnail,
-            onBubbleFrame: onBubbleFrame)
+            loadThumbnail: chat.thumbnail)
     }
 
     private var steerStatus: SteerPendingStatus? {

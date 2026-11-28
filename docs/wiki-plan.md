@@ -154,6 +154,12 @@ Views/Wiki/         WikiRootView、WikiVaultList、WikiNoteList、WikiNoteView�
   （介绍/演示 → 模板+位置，进度点、返回、Reduce Motion）；
 - 本地化：新增的 `String(localized:)` 键都有 zh-Hans；
 - `aa-ios-check`：23 个变更文件通过。
+- UI 第七版（2026-11-29，按 Claude 官方插画参考重做）：新增
+  `Views/Wiki/WikiIllustrations.swift`——带标签页的文件夹轮廓、折角纸页、
+  陶土封蜡；模板卡改成文件夹本身（标签页放序号，卡内是真目录清单），
+  首次引导改成「文件夹托着一张纸」的实物演示（我写/Agent 写、光标、
+  封蜡盖章），空状态改成文件夹插画 + 居中标题 + 编号步骤卡 + 蓝色
+  下划线链接；位置表单去掉图标块，路径用等宽字体。
 
 未完成（按后续里程碑）：
 

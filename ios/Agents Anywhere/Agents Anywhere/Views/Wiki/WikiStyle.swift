@@ -35,66 +35,40 @@ enum WikiStyle {
     static func font(_ size: CGFloat, weight: Font.Weight = .regular) -> Font {
         SettingsStyle.text(size, weight: weight)
     }
+
+    /// 路径、序号、计数用等宽字体：它们本来就是文件系统里的字。
+    static func mono(_ size: CGFloat, weight: Font.Weight = .regular) -> Font {
+        .system(size: size, weight: weight, design: .monospaced)
+    }
+
+    /// 文件夹插画的纸色：比卡片底暖一点，和白色纸页分开。
+    static func folderPaper(_ scheme: ColorScheme) -> Color {
+        scheme == .dark
+            ? Color.white.opacity(0.07)
+            : Color(red: 0.968, green: 0.949, blue: 0.914)
+    }
+
+    /// 文件夹前片的深一号纸色。
+    static func folderPaperDeep(_ scheme: ColorScheme) -> Color {
+        scheme == .dark
+            ? Color.white.opacity(0.11)
+            : Color(red: 0.949, green: 0.925, blue: 0.878)
+    }
+
+    /// 纸页折角的背面。
+    static func foldPaper(_ scheme: ColorScheme) -> Color {
+        scheme == .dark
+            ? Color.white.opacity(0.05)
+            : Color(red: 0.965, green: 0.957, blue: 0.941)
+    }
+
+    /// 插画线条：比正文淡，像铅笔稿。
+    static func inkLine(_ scheme: ColorScheme) -> Color {
+        ink(scheme).opacity(scheme == .dark ? 0.5 : 0.32)
+    }
 }
 
 // MARK: - Paper
-
-/// 毛玻璃卡：系统材质 + 顶缘高光 + 发丝边。用于演示卡和模板卡，
-/// 与纸卡形成两种材质，而不是所有卡片都一样。
-struct WikiGlassCard: View {
-    let scheme: ColorScheme
-
-    var body: some View {
-        let shape = RoundedRectangle(cornerRadius: WikiStyle.cardRadius, style: .continuous)
-        shape
-            .fill(.ultraThinMaterial)
-            .overlay {
-                shape
-                    .fill(
-                        LinearGradient(
-                            colors: [
-                                Color.white.opacity(scheme == .dark ? 0.10 : 0.45),
-                                Color.white.opacity(0.02),
-                            ],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                    )
-                    .allowsHitTesting(false)
-            }
-            .overlay {
-                shape.strokeBorder(WikiStyle.hairline(scheme), lineWidth: 0.6)
-            }
-            .shadow(
-                color: Color.black.opacity(scheme == .dark ? 0.38 : 0.08),
-                radius: 22,
-                x: 0,
-                y: 12
-            )
-    }
-}
-
-/// 玻璃后面的两团极淡色光；玻璃需要一点颜色可折射。
-struct WikiColorWash: View {
-    let scheme: ColorScheme
-
-    var body: some View {
-        ZStack {
-            Circle()
-                .fill(WikiStyle.accent.opacity(scheme == .dark ? 0.28 : 0.20))
-                .frame(width: 190, height: 190)
-                .blur(radius: 46)
-                .offset(x: -84, y: -34)
-            Circle()
-                .fill(WikiStyle.blue(scheme).opacity(scheme == .dark ? 0.24 : 0.16))
-                .frame(width: 160, height: 160)
-                .blur(radius: 44)
-                .offset(x: 88, y: 34)
-        }
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
-    }
-}
 
 /// 一张有纸纹的白卡：极淡的横线 + 双层阴影 + 发丝边。
 struct WikiPaperCard: View {

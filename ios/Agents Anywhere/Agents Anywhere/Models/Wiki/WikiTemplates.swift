@@ -19,7 +19,7 @@ nonisolated enum WikiTemplate: String, CaseIterable, Identifiable, Sendable {
         case .notes: return "收件箱 / 笔记 / 附件"
         case .notesPersona: return "收件箱 / 笔记 / 附件 / 关于我"
         case .knowledgeBase: return "raw / 三类笔记 / Index / Log"
-        case .empty: return "不生成模板，创建空库"
+        case .empty: return "空库 / 已有文件夹"
         }
     }
 
@@ -28,7 +28,17 @@ nonisolated enum WikiTemplate: String, CaseIterable, Identifiable, Sendable {
         case .notes: return "附使用说明和 3 个笔记模板"
         case .notesPersona: return "你的自我档案：性格、价值观、表达习惯，供 Agent 参考"
         case .knowledgeBase: return "资料整理成笔记，适合长期积累"
-        case .empty: return "只创建目录"
+        case .empty: return "不生成任何文件；已有库直接挂载"
+        }
+    }
+
+    /// 模板卡上露出的四个文件夹；persona 把「关于我」放到第一格。
+    var highlightFolders: [String] {
+        switch self {
+        case .notes: return ["收件箱", "笔记", "附件", "模板"]
+        case .notesPersona: return ["关于我", "收件箱", "笔记", "附件"]
+        case .knowledgeBase: return ["raw", "随手记", "文献笔记", "永久笔记"]
+        case .empty: return []
         }
     }
 

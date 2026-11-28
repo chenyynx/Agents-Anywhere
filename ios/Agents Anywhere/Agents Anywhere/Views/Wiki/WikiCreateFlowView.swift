@@ -763,7 +763,24 @@ struct WikiCreateFlowView: View {
                 }
             } label: {
                 HStack(alignment: .center, spacing: 8) {
-                    locationLabel("设备", value: connectorName ?? "选择设备")
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("设备")
+                            .font(WikiStyle.font(12))
+                            .foregroundStyle(WikiStyle.header(scheme))
+                        HStack(spacing: 6) {
+                            Circle()
+                                .fill(
+                                    deviceOnline
+                                        ? WikiStyle.green(scheme)
+                                        : WikiStyle.secondary(scheme).opacity(0.45)
+                                )
+                                .frame(width: 5, height: 5)
+                            Text(connectorName ?? "选择设备")
+                                .font(WikiStyle.font(15.5))
+                                .foregroundStyle(WikiStyle.ink(scheme))
+                                .lineLimit(1)
+                        }
+                    }
                     Spacer(minLength: 8)
                     Image(systemName: "chevron.up.chevron.down")
                         .font(.system(size: 11, weight: .medium))
@@ -781,7 +798,7 @@ struct WikiCreateFlowView: View {
             HStack(alignment: .center, spacing: 8) {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("文件夹")
-                        .font(WikiStyle.font(11.5))
+                        .font(WikiStyle.font(12))
                         .foregroundStyle(WikiStyle.header(scheme))
                     TextField("~/AgentsAnywhere/wiki", text: $root)
                         .font(WikiStyle.mono(13.5))
@@ -800,7 +817,7 @@ struct WikiCreateFlowView: View {
             HStack(alignment: .center, spacing: 8) {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("名称")
-                        .font(WikiStyle.font(11.5))
+                        .font(WikiStyle.font(12))
                         .foregroundStyle(WikiStyle.header(scheme))
                     TextField("我的 Wiki", text: $name)
                         .font(WikiStyle.font(15.5))
@@ -823,18 +840,6 @@ struct WikiCreateFlowView: View {
         )
     }
 
-    private func locationLabel(_ label: String, value: String) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(label)
-                .font(WikiStyle.font(11.5))
-                .foregroundStyle(WikiStyle.header(scheme))
-            Text(value)
-                .font(WikiStyle.font(15.5))
-                .foregroundStyle(WikiStyle.ink(scheme))
-                .lineLimit(1)
-        }
-    }
-
     private var hairline: some View {
         Rectangle()
             .fill(WikiStyle.hairline(scheme))
@@ -844,6 +849,10 @@ struct WikiCreateFlowView: View {
 
     private var connectorName: String? {
         connectors.first { $0.id == connectorId }?.name
+    }
+
+    private var deviceOnline: Bool {
+        connectors.first { $0.id == connectorId }?.status == .online
     }
 
     private var canCreate: Bool {
@@ -1005,6 +1014,11 @@ private struct WikiOnboardingDemo: View {
 
             Spacer(minLength: 10)
 
+            Rectangle()
+                .fill(WikiStyle.hairline(scheme))
+                .frame(height: 0.5)
+                .padding(.bottom, 8)
+
             footer
         }
         .padding(.horizontal, 20)
@@ -1035,7 +1049,7 @@ private struct WikiOnboardingDemo: View {
         .overlay(alignment: .topTrailing) {
             if showsSync {
                 WikiSeal(size: 18)
-                    .offset(y: 8)
+                    .offset(x: -8, y: 8)
                     .transition(.scale(scale: 1.55).combined(with: .opacity))
             }
         }

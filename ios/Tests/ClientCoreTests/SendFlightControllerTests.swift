@@ -75,22 +75,19 @@ import Testing
         #expect(controller.hiddenPendingID == "p2")
     }
 
-    @Test func aLayoutFinalFrameFreezesTheCourseAndStartsAtTheSettledComposer() async throws {
+    @Test func aLayoutFinalFrameFreezesTheCourseWithoutTheKeyboard() async throws {
         let controller = liveController()
         let source = CGRect(x: 20, y: 600, width: 120, height: 45)
-        let settled = source.offsetBy(dx: 0, dy: 40)
         controller.begin(sessionID: "s", pendingID: "p1", text: "你好",
-                         source: source, style: .flyIn,
-                         sourceProvider: { settled })
+                         source: source, style: .flyIn)
         let live = CGRect(x: 200, y: 520, width: 120, height: 45)
         let final = CGRect(x: 200, y: 430, width: 120, height: 45)
         controller.bubbleFrameDidChange(pendingID: "p1", frame: live, finalFrame: final)
         #expect(controller.flight?.target == .some(final))
         #expect(controller.flight?.launchTarget == .some(final))
-        // The copy rides the input box down; the ascent starts from the
-        // composer's resting rect, not from the typed text.
-        try await eventually { controller.flight?.launchSource != nil }
-        #expect(controller.flight?.launchSource == .some(settled))
+        // The start is frozen with the target: a late post_source must not
+        // move it to the settled composer.
+        #expect(controller.flight?.launchSource == .some(source))
 
         // A later live frame is the row still moving along its follow; it
         // must not retarget the frozen course.

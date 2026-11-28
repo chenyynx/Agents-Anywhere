@@ -221,7 +221,7 @@ struct WikiNoteListScreen: View {
 
     var body: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 22) {
+            LazyVStack(alignment: .leading, spacing: 24) {
                 if model.isLoading && model.notes.isEmpty {
                     ProgressView()
                         .frame(maxWidth: .infinity)
@@ -375,7 +375,7 @@ struct WikiNoteListScreen: View {
                     .foregroundStyle(WikiStyle.secondary(scheme).opacity(0.5))
             }
             .padding(.horizontal, WikiStyle.inset)
-            .frame(minHeight: 52)
+            .frame(minHeight: 56)
             .contentShape(.rect)
         }
         .buttonStyle(WikiPressStyle())

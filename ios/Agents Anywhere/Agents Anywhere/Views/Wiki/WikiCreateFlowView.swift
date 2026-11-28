@@ -92,6 +92,7 @@ struct WikiCreateFlowView: View {
     @State private var errorText: String?
     @State private var selectionTrigger = 0
     @State private var createdTrigger = 0
+    @State private var appeared = false
 
     init(
         model: WikiModel,
@@ -113,7 +114,9 @@ struct WikiCreateFlowView: View {
             WikiStyle.background(scheme).ignoresSafeArea()
 
             VStack(spacing: 0) {
-                topBar
+                if canClose || stage == .setup {
+                    topBar
+                }
 
                 Group {
                     if stage == .intro {
@@ -123,11 +126,12 @@ struct WikiCreateFlowView: View {
                     }
                 }
                 .id(stage)
-                .opacity(contentVisible ? 1 : 0)
-                .offset(y: contentVisible || reduceMotion ? 0 : 10)
+                .opacity(contentVisible && appeared ? 1 : 0)
+                .offset(y: (contentVisible && appeared) || reduceMotion ? 0 : 10)
                 .allowsHitTesting(!creating)
 
                 footer
+                    .opacity(appeared ? 1 : 0)
             }
             .padding(.top, 8)
             .padding(.bottom, 8)
@@ -136,6 +140,11 @@ struct WikiCreateFlowView: View {
         .sensoryFeedback(.success, trigger: createdTrigger)
         .onAppear {
             if connectorId == nil { connectorId = connectors.first?.id }
+            if reduceMotion {
+                appeared = true
+            } else {
+                withAnimation(.easeOut(duration: 0.45)) { appeared = true }
+            }
         }
         .interactiveDismissDisabled(creating)
     }
@@ -259,11 +268,10 @@ struct WikiCreateFlowView: View {
             .padding(.horizontal, 20)
             .padding(.top, 8)
 
-            Spacer(minLength: 24)
-
             WikiOnboardingDemo()
+                .padding(.top, 34)
 
-            Spacer(minLength: 14)
+            Spacer(minLength: 16)
         }
     }
 
@@ -271,15 +279,17 @@ struct WikiCreateFlowView: View {
 
     private var setup: some View {
         VStack(spacing: 0) {
-            VStack(spacing: 6) {
+            VStack(alignment: .leading, spacing: 6) {
                 Text("创建 Wiki")
-                    .font(WikiStyle.font(24, weight: .semibold))
-                    .tracking(-0.3)
+                    .font(WikiStyle.font(28, weight: .semibold))
+                    .tracking(-0.4)
                     .foregroundStyle(WikiStyle.ink(scheme))
                 Text("选择模板和位置")
                     .font(WikiStyle.font(15))
                     .foregroundStyle(WikiStyle.secondary(scheme))
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 20)
             .padding(.top, 4)
 
             ScrollView {
@@ -321,7 +331,14 @@ struct WikiCreateFlowView: View {
         } label: {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(alignment: .top) {
-                    WikiIconTile(tone: tone, size: 38)
+                    WikiIconTile(
+                        tone: WikiFolderTone(
+                            icon: tone.icon,
+                            color: tone.color,
+                            soft: WikiStyle.card(scheme)
+                        ),
+                        size: 38
+                    )
                     Spacer(minLength: 8)
                     selectionMark(selected)
                 }
@@ -575,6 +592,7 @@ private struct WikiOnboardingDemo: View {
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Namespace private var chipNamespace
     @State private var writer: Writer = .me
     @State private var typed = ""
     @State private var showsLink = false
@@ -588,12 +606,8 @@ private struct WikiOnboardingDemo: View {
 
     var body: some View {
         VStack(spacing: 14) {
-            layeredCard
-
-            HStack(spacing: 8) {
-                chip("我写", selected: writer == .me) { choose(.me) }
-                chip("Agent 写", selected: writer == .agent) { choose(.agent) }
-            }
+            stackedCard
+            chipBar
 
             Text("点「Agent 写」看看")
                 .font(WikiStyle.font(12))
@@ -608,18 +622,23 @@ private struct WikiOnboardingDemo: View {
         .onDisappear { typingTask?.cancel() }
     }
 
-    /// 一张纸压在另一张纸上的静止帧：后面那张用 accent 的浅色，给整页一点颜色。
-    private var layeredCard: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: WikiStyle.cardRadius, style: .continuous)
-                .fill(WikiStyle.accentSoft(scheme))
-                .frame(width: 300, height: 164)
-                .rotationEffect(.degrees(-3))
-                .offset(x: -10, y: 10)
+    /// 三张纸的层级：卡片随内容长高，后面两张浅色纸跟着一起长。
+    private var stackedCard: some View {
+        card
+            .background {
+                backPaper(fill: WikiStyle.blueSoft(scheme), rotation: 3, x: 10, y: 10)
+            }
+            .background {
+                backPaper(fill: WikiStyle.accentSoft(scheme), rotation: -2.5, x: -8, y: 8)
+            }
+            .padding(.horizontal, 12)
+    }
 
-            card
-        }
-        .frame(height: 186)
+    private func backPaper(fill: Color, rotation: Double, x: CGFloat, y: CGFloat) -> some View {
+        RoundedRectangle(cornerRadius: WikiStyle.cardRadius, style: .continuous)
+            .fill(fill)
+            .rotationEffect(.degrees(rotation))
+            .offset(x: x, y: y)
     }
 
     private var card: some View {
@@ -639,42 +658,39 @@ private struct WikiOnboardingDemo: View {
                 .font(WikiStyle.font(15))
                 .foregroundStyle(WikiStyle.ink(scheme))
 
-            agentLineRow
+            ZStack(alignment: .topLeading) {
+                if typed.isEmpty {
+                    Text("Agent 会接着写在这里…")
+                        .font(WikiStyle.font(13))
+                        .foregroundStyle(WikiStyle.secondary(scheme).opacity(0.7))
+                        .transition(.opacity)
+                } else {
+                    Text(typed)
+                        .font(WikiStyle.font(15))
+                        .foregroundStyle(WikiStyle.accent)
+                        .transition(.opacity)
+                }
+            }
+            .frame(minHeight: 21, alignment: .topLeading)
+            .frame(maxWidth: .infinity, alignment: .leading)
 
             if showsLink {
                 linkChip
                     .transition(.scale(scale: 0.85).combined(with: .opacity))
             }
-
-            Spacer(minLength: 0)
         }
         .padding(18)
         .frame(width: 300, alignment: .topLeading)
-        .frame(minHeight: 164, alignment: .topLeading)
         .background(
             RoundedRectangle(cornerRadius: WikiStyle.cardRadius, style: .continuous)
                 .fill(WikiStyle.card(scheme))
-                .shadow(color: AppTheme.controlShadow(scheme), radius: 12, x: 0, y: 5)
+                .shadow(color: AppTheme.controlShadow(scheme), radius: 14, x: 0, y: 6)
         )
         .overlay(
             RoundedRectangle(cornerRadius: WikiStyle.cardRadius, style: .continuous)
                 .strokeBorder(WikiStyle.hairline(scheme), lineWidth: 0.5)
         )
-    }
-
-    private var agentLineRow: some View {
-        ZStack(alignment: .topLeading) {
-            Text(agentLine)
-                .font(WikiStyle.font(15))
-                .opacity(0)
-                .accessibilityHidden(true)
-
-            Text(typed.isEmpty ? " " : typed)
-                .font(WikiStyle.font(15))
-                .foregroundStyle(WikiStyle.accent)
-        }
-        .frame(height: 21, alignment: .topLeading)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .animation(.spring(response: 0.45, dampingFraction: 0.82), value: showsLink)
     }
 
     @ViewBuilder private var syncBadge: some View {
@@ -702,21 +718,40 @@ private struct WikiOnboardingDemo: View {
             .background(Capsule().fill(WikiStyle.accentSoft(scheme)))
     }
 
-    private func chip(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+    /// 一个带滑动黑色药丸的分段控件；不用两个独立胶囊，切换时药丸会滑过去。
+    private var chipBar: some View {
+        HStack(spacing: 4) {
+            chipButton("我写", value: .me)
+            chipButton("Agent 写", value: .agent)
+        }
+        .padding(3)
+        .background(Capsule().fill(WikiStyle.chip(scheme)))
+        .animation(.spring(response: 0.35, dampingFraction: 0.8), value: writer)
+    }
+
+    private func chipButton(_ title: String, value: Writer) -> some View {
+        Button {
+            choose(value)
+        } label: {
             Text(title)
                 .font(WikiStyle.font(13, weight: .medium))
-                .foregroundStyle(selected ? WikiStyle.prominentLabel(scheme) : WikiStyle.text300(scheme))
-                .padding(.horizontal, 14)
-                .frame(minHeight: 32)
-                .background(
-                    Capsule().fill(selected ? WikiStyle.prominentFill(scheme) : WikiStyle.chip(scheme))
+                .foregroundStyle(
+                    writer == value ? WikiStyle.prominentLabel(scheme) : WikiStyle.text300(scheme)
                 )
+                .padding(.horizontal, 16)
+                .frame(minHeight: 32)
+                .background {
+                    if writer == value {
+                        Capsule()
+                            .fill(WikiStyle.prominentFill(scheme))
+                            .matchedGeometryEffect(id: "writerPill", in: chipNamespace)
+                    }
+                }
                 .contentShape(.capsule)
         }
-        .buttonStyle(WikiPressStyle())
+        .buttonStyle(.plain)
         .frame(minHeight: 44)
-        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityAddTraits(writer == value ? .isSelected : [])
     }
 
     private func choose(_ next: Writer) {
@@ -725,15 +760,19 @@ private struct WikiOnboardingDemo: View {
         typingTask?.cancel()
 
         if next == .agent {
-            writer = .agent
+            withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
+                writer = .agent
+            }
             withAnimation(.easeOut(duration: 0.2)) {
                 showsLink = false
                 showsSync = false
             }
             runAgent()
         } else {
-            withAnimation(.easeOut(duration: 0.2)) {
+            withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
                 writer = .me
+            }
+            withAnimation(.easeOut(duration: 0.2)) {
                 typed = ""
                 showsLink = false
                 showsSync = false
@@ -757,7 +796,9 @@ private struct WikiOnboardingDemo: View {
             for character in agentLine {
                 try? await Task.sleep(for: .milliseconds(70))
                 guard !Task.isCancelled else { return }
-                typed.append(character)
+                withAnimation(.easeOut(duration: 0.08)) {
+                    typed.append(character)
+                }
             }
 
             withAnimation(.spring(response: 0.38, dampingFraction: 0.86)) {
@@ -784,61 +825,148 @@ struct WikiEmptyStateView: View {
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
-        ZStack {
-            WikiStyle.background(scheme).ignoresSafeArea()
-
-            VStack(spacing: 14) {
-                cardStack
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                heroPreview
 
                 Text("还没有 Wiki")
-                    .font(WikiStyle.font(26, weight: .semibold))
-                    .tracking(-0.4)
+                    .font(WikiStyle.font(28, weight: .semibold))
+                    .tracking(-0.5)
                     .foregroundStyle(WikiStyle.ink(scheme))
+                    .padding(.top, 26)
 
-                Text("写下想法和资料，Agent 也能读写")
+                Text("把想法、会议和资料放进一个 markdown 库；\nAgent 也能读写。")
                     .font(WikiStyle.font(15))
                     .foregroundStyle(WikiStyle.secondary(scheme))
-
-                WikiPrimaryButton(title: "创建 Wiki", action: onCreate)
+                    .lineSpacing(3)
                     .padding(.top, 8)
 
+                VStack(spacing: 14) {
+                    feature(
+                        icon: "doc.text",
+                        color: WikiStyle.blue(scheme),
+                        soft: WikiStyle.blueSoft(scheme),
+                        title: "Markdown 文件",
+                        detail: "保存在 45 服务器，随时带走"
+                    )
+                    feature(
+                        icon: "sparkles",
+                        color: WikiStyle.accent,
+                        soft: WikiStyle.accentSoft(scheme),
+                        title: "Agent 可以读写",
+                        detail: "在对话里说「记到 Wiki」"
+                    )
+                    feature(
+                        icon: "link",
+                        color: WikiStyle.success(scheme),
+                        soft: WikiStyle.greenSoft(scheme),
+                        title: "双链与反向链接",
+                        detail: "[[笔记]] 之间互相连接"
+                    )
+                }
+                .padding(.top, 24)
+
+                WikiPrimaryButton(title: "创建 Wiki", action: onCreate)
+                    .padding(.top, 28)
+
                 WikiLearnLink(action: onLearn)
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 6)
             }
-            .padding(.horizontal, WikiStyle.inset)
-            .frame(maxWidth: 430)
+            .padding(.horizontal, 20)
+            .padding(.top, 14)
+            .padding(.bottom, 28)
         }
+        .background(WikiStyle.background(scheme).ignoresSafeArea())
     }
 
-    /// 三张纸的静止叠放：整页唯一的手工细节，替代插画。
-    private var cardStack: some View {
+    /// 一张真实的笔记预览，比空插画更能说明「这里会有什么」。
+    private var heroPreview: some View {
         ZStack {
-            paper(width: 118, height: 82, fill: WikiStyle.blueSoft(scheme))
-                .rotationEffect(.degrees(-7))
-                .offset(x: -18, y: 7)
-            paper(width: 118, height: 82, fill: WikiStyle.accentSoft(scheme))
-                .rotationEffect(.degrees(5))
-                .offset(x: 16, y: 3)
-            paper(width: 118, height: 82, fill: WikiStyle.card(scheme))
-                .overlay {
-                    Image(systemName: "book.closed")
-                        .font(.system(size: 22, weight: .regular))
+            previewPaper(fill: WikiStyle.blueSoft(scheme), rotation: -7, x: -16, y: 9)
+            previewPaper(fill: WikiStyle.accentSoft(scheme), rotation: 5, x: 16, y: 5)
+
+            VStack(alignment: .leading, spacing: 9) {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(WikiStyle.accent)
+                        .frame(width: 5, height: 5)
+                    Text("项目 A 周会")
+                        .font(WikiStyle.font(13, weight: .medium))
+                        .foregroundStyle(WikiStyle.header(scheme))
+                    Spacer(minLength: 8)
+                    Text("已同步")
+                        .font(WikiStyle.font(11, weight: .medium))
+                        .foregroundStyle(WikiStyle.success(scheme))
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(Capsule().fill(WikiStyle.greenSoft(scheme)))
+                }
+
+                Text("周三前把方案发出去")
+                    .font(WikiStyle.font(15))
+                    .foregroundStyle(WikiStyle.ink(scheme))
+
+                HStack(spacing: 6) {
+                    Text("[[项目 A]]")
+                        .font(WikiStyle.font(12, weight: .medium))
+                        .foregroundStyle(WikiStyle.accent)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Capsule().fill(WikiStyle.accentSoft(scheme)))
+                    Spacer(minLength: 0)
+                    Image(systemName: "link")
+                        .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(WikiStyle.accent)
                 }
-                .offset(y: -4)
+            }
+            .padding(16)
+            .frame(width: 260, height: 118, alignment: .topLeading)
+            .background(
+                RoundedRectangle(cornerRadius: WikiStyle.cardRadius, style: .continuous)
+                    .fill(WikiStyle.card(scheme))
+                    .shadow(color: AppTheme.controlShadow(scheme), radius: 14, x: 0, y: 6)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: WikiStyle.cardRadius, style: .continuous)
+                    .strokeBorder(WikiStyle.hairline(scheme), lineWidth: 0.5)
+            )
         }
-        .frame(height: 112)
+        .frame(maxWidth: .infinity)
+        .frame(height: 152)
         .accessibilityHidden(true)
     }
 
-    private func paper(width: CGFloat, height: CGFloat, fill: Color) -> some View {
-        RoundedRectangle(cornerRadius: 14, style: .continuous)
+    private func previewPaper(fill: Color, rotation: Double, x: CGFloat, y: CGFloat) -> some View {
+        RoundedRectangle(cornerRadius: WikiStyle.cardRadius, style: .continuous)
             .fill(fill)
-            .frame(width: width, height: height)
-            .overlay(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .strokeBorder(WikiStyle.hairline(scheme), lineWidth: 0.5)
+            .frame(width: 260, height: 118)
+            .rotationEffect(.degrees(rotation))
+            .offset(x: x, y: y)
+    }
+
+    private func feature(
+        icon: String,
+        color: Color,
+        soft: Color,
+        title: String,
+        detail: String
+    ) -> some View {
+        HStack(spacing: 12) {
+            WikiIconTile(
+                tone: WikiFolderTone(icon: icon, color: color, soft: soft),
+                size: 30
             )
-            .shadow(color: AppTheme.controlShadow(scheme), radius: 8, x: 0, y: 3)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(WikiStyle.font(15, weight: .medium))
+                    .foregroundStyle(WikiStyle.ink(scheme))
+                Text(detail)
+                    .font(WikiStyle.font(13))
+                    .foregroundStyle(WikiStyle.secondary(scheme))
+            }
+            Spacer(minLength: 0)
+        }
     }
 }
 

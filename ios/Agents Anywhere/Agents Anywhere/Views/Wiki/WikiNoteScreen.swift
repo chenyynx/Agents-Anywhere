@@ -89,8 +89,12 @@ struct WikiNoteScreen: View {
     private func noteCard(_ note: WikiNote) -> some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 8) {
+                WikiIconTile(
+                    tone: WikiFolderStyle.tone(folder: note.folder, scheme: scheme),
+                    size: 24
+                )
                 Text(note.folder.isEmpty ? String(localized: "Notes") : note.folder)
-                    .font(WikiStyle.font(13))
+                    .font(WikiStyle.font(13, weight: .medium))
                     .foregroundStyle(WikiStyle.header(scheme))
                 Spacer(minLength: 8)
                 Text(note.modified.formatted(.relative(presentation: .named)))

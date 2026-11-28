@@ -86,7 +86,9 @@ Views/Wiki/         WikiRootView、WikiVaultList、WikiNoteList、WikiNoteView�
 
 - 纸张底 `SettingsStyle.background`；白卡 `SettingsStyle.card`；发丝线
   `SettingsStyle.hairline`；文字 ink/secondary/header 同 SettingsStyle；
-- 唯一 accent = `AppTheme.claudeTerracotta`（双链、选中、进度点、当前库勾）；
+- 主 accent = `AppTheme.claudeTerracotta`（双链、选中、进度、当前库）；
+  分类色只用于图标方和浅色底：蓝 = 笔记/关于我、绿 = 模板/已同步、
+  琥珀 = 随手记；不做大面积填充，也不用紫色渐变；
 - 字体 = `SettingsStyle.text`（Anthropic Sans），标题 24–28pt semibold，
   列表 17pt、副标题 13pt、正文 15pt；
 - 卡片圆角 `SettingsStyle.cardRadius`（28），页面 inset 16，行高 ≥52pt；

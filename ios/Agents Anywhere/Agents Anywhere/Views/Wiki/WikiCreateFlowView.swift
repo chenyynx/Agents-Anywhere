@@ -1,31 +1,8 @@
 import SwiftUI
 import UIKit
 
-// Wiki 的视觉层：全部来自 AA 现有 token（SettingsStyle / AppTheme），
-// 不引入另一套色板和字体。纸张底、白卡、发丝线、唯一暖色 accent（Claude 陶土）。
-// 交互：引导与创建是一条两步流；模板是一排可滑动的卡片，选中时抬起。
-
-enum WikiStyle {
-    static func background(_ scheme: ColorScheme) -> Color { SettingsStyle.background(scheme) }
-    static func card(_ scheme: ColorScheme) -> Color { SettingsStyle.card(scheme) }
-    static func ink(_ scheme: ColorScheme) -> Color { SettingsStyle.ink(scheme) }
-    static func secondary(_ scheme: ColorScheme) -> Color { SettingsStyle.secondary(scheme) }
-    static func header(_ scheme: ColorScheme) -> Color { SettingsStyle.header(scheme) }
-    static func hairline(_ scheme: ColorScheme) -> Color { SettingsStyle.hairline(scheme) }
-    static func chip(_ scheme: ColorScheme) -> Color { AppTheme.composerControlFill(scheme) }
-    static func text300(_ scheme: ColorScheme) -> Color { AppTheme.text300(scheme) }
-    static func success(_ scheme: ColorScheme) -> Color { ConnectorStyle.successInk(scheme) }
-    static func prominentFill(_ scheme: ColorScheme) -> Color { AppTheme.sidebarProminentFill(scheme) }
-    static func prominentLabel(_ scheme: ColorScheme) -> Color { AppTheme.sidebarProminentLabel(scheme) }
-
-    static let accent = AppTheme.claudeTerracotta
-    static let cardRadius: CGFloat = SettingsStyle.cardRadius
-    static let inset: CGFloat = SettingsStyle.inset
-
-    static func font(_ size: CGFloat, weight: Font.Weight = .regular) -> Font {
-        SettingsStyle.text(size, weight: weight)
-    }
-}
+// 引导 + 创建：一条两步流。纸张底、白卡、发丝线，颜色来自 WikiStyle。
+// 第 2 步的模板是一排可滑动的彩色卡片，选中时抬起。
 
 // MARK: - Controls
 
@@ -247,11 +224,11 @@ struct WikiCreateFlowView: View {
     }
 
     private var progress: some View {
-        HStack(spacing: 7) {
+        HStack(spacing: 6) {
             ForEach(0..<2, id: \.self) { index in
-                Circle()
-                    .fill(index <= stageIndex ? WikiStyle.accent : WikiStyle.ink(scheme).opacity(0.14))
-                    .frame(width: 6, height: 6)
+                Capsule()
+                    .fill(index <= stageIndex ? WikiStyle.accent : WikiStyle.ink(scheme).opacity(0.12))
+                    .frame(width: 28, height: 3)
             }
         }
         .animation(.easeOut(duration: 0.25), value: stage)
@@ -268,19 +245,19 @@ struct WikiCreateFlowView: View {
 
     private var intro: some View {
         VStack(spacing: 0) {
-            VStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 10) {
                 Text("你的 Wiki")
-                    .font(WikiStyle.font(28, weight: .semibold))
-                    .tracking(-0.4)
+                    .font(WikiStyle.font(30, weight: .semibold))
+                    .tracking(-0.5)
                     .foregroundStyle(WikiStyle.ink(scheme))
-                Text("写下想法和资料，Agent 也能读懂、接着写。")
+                Text("写下想法和资料，\nAgent 也能读懂、接着写。")
                     .font(WikiStyle.font(15))
                     .foregroundStyle(WikiStyle.secondary(scheme))
-                    .lineSpacing(2)
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, 18)
+                    .lineSpacing(3)
             }
-            .padding(.top, 4)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 20)
+            .padding(.top, 8)
 
             Spacer(minLength: 24)
 
@@ -335,23 +312,22 @@ struct WikiCreateFlowView: View {
 
     private func templateCard(_ option: WikiTemplate) -> some View {
         let selected = template == option
+        let tone = WikiFolderStyle.tone(template: option, scheme: scheme)
         return Button {
             withAnimation(.spring(response: 0.4, dampingFraction: 0.78)) {
                 template = option
             }
             selectionTrigger += 1
         } label: {
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 10) {
                 HStack(alignment: .top) {
-                    Image(systemName: iconName(option))
-                        .font(.system(size: 18, weight: .medium))
-                        .foregroundStyle(selected ? WikiStyle.accent : WikiStyle.ink(scheme))
+                    WikiIconTile(tone: tone, size: 38)
                     Spacer(minLength: 8)
                     selectionMark(selected)
                 }
 
                 Text(option.structure)
-                    .font(WikiStyle.font(15, weight: .semibold))
+                    .font(WikiStyle.font(16, weight: .semibold))
                     .foregroundStyle(WikiStyle.ink(scheme))
                     .lineLimit(2)
 
@@ -364,11 +340,10 @@ struct WikiCreateFlowView: View {
                 Spacer(minLength: 0)
             }
             .padding(18)
-            .frame(width: 300, height: 164, alignment: .topLeading)
+            .frame(width: 280, height: 176, alignment: .topLeading)
             .background(
                 RoundedRectangle(cornerRadius: WikiStyle.cardRadius, style: .continuous)
-                    .fill(WikiStyle.card(scheme))
-                    .shadow(color: AppTheme.controlShadow(scheme), radius: 12, x: 0, y: 5)
+                    .fill(tone.soft)
             )
             .overlay(
                 RoundedRectangle(cornerRadius: WikiStyle.cardRadius, style: .continuous)
@@ -386,15 +361,6 @@ struct WikiCreateFlowView: View {
                 .opacity(phase.isIdentity ? 1 : 0.6)
         }
         .accessibilityAddTraits(selected ? .isSelected : [])
-    }
-
-    private func iconName(_ option: WikiTemplate) -> String {
-        switch option {
-        case .notes: return "tray"
-        case .notesPersona: return "person.crop.circle"
-        case .knowledgeBase: return "books.vertical"
-        case .empty: return "square.dashed"
-        }
     }
 
     private func selectionMark(_ selected: Bool) -> some View {
@@ -434,6 +400,7 @@ struct WikiCreateFlowView: View {
                 locationRow(
                     label: "设备",
                     value: connectorName ?? "选择设备",
+                    tone: deviceTone,
                     showsChevron: true
                 )
             }
@@ -441,15 +408,18 @@ struct WikiCreateFlowView: View {
 
             hairline
 
-            VStack(alignment: .leading, spacing: 4) {
-                Text("文件夹")
-                    .font(WikiStyle.font(13))
-                    .foregroundStyle(WikiStyle.header(scheme))
-                TextField("~/AgentsAnywhere/wiki", text: $root)
-                    .font(WikiStyle.font(15))
-                    .foregroundStyle(WikiStyle.ink(scheme))
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
+            HStack(spacing: 12) {
+                WikiIconTile(tone: folderTone, size: 30)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("文件夹")
+                        .font(WikiStyle.font(13))
+                        .foregroundStyle(WikiStyle.header(scheme))
+                    TextField("~/AgentsAnywhere/wiki", text: $root)
+                        .font(WikiStyle.font(15))
+                        .foregroundStyle(WikiStyle.ink(scheme))
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                }
             }
             .padding(.horizontal, WikiStyle.inset)
             .padding(.vertical, 12)
@@ -457,13 +427,16 @@ struct WikiCreateFlowView: View {
 
             hairline
 
-            VStack(alignment: .leading, spacing: 4) {
-                Text("名称")
-                    .font(WikiStyle.font(13))
-                    .foregroundStyle(WikiStyle.header(scheme))
-                TextField("我的 Wiki", text: $name)
-                    .font(WikiStyle.font(15))
-                    .foregroundStyle(WikiStyle.ink(scheme))
+            HStack(spacing: 12) {
+                WikiIconTile(tone: nameTone, size: 30)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("名称")
+                        .font(WikiStyle.font(13))
+                        .foregroundStyle(WikiStyle.header(scheme))
+                    TextField("我的 Wiki", text: $name)
+                        .font(WikiStyle.font(15))
+                        .foregroundStyle(WikiStyle.ink(scheme))
+                }
             }
             .padding(.horizontal, WikiStyle.inset)
             .padding(.vertical, 12)
@@ -481,8 +454,14 @@ struct WikiCreateFlowView: View {
         .padding(.horizontal, WikiStyle.inset)
     }
 
-    private func locationRow(label: String, value: String, showsChevron: Bool) -> some View {
-        HStack(spacing: 8) {
+    private func locationRow(
+        label: String,
+        value: String,
+        tone: WikiFolderTone,
+        showsChevron: Bool
+    ) -> some View {
+        HStack(spacing: 12) {
+            WikiIconTile(tone: tone, size: 30)
             VStack(alignment: .leading, spacing: 4) {
                 Text(label)
                     .font(WikiStyle.font(13))
@@ -499,8 +478,25 @@ struct WikiCreateFlowView: View {
             }
         }
         .padding(.horizontal, WikiStyle.inset)
-        .frame(minHeight: 56)
+        .frame(minHeight: 60)
         .contentShape(.rect)
+    }
+
+    private var deviceTone: WikiFolderTone {
+        let online = connectors.first { $0.id == connectorId }?.status == .online
+        return WikiFolderTone(
+            icon: "desktopcomputer",
+            color: online ? WikiStyle.success(scheme) : WikiStyle.secondary(scheme),
+            soft: online ? WikiStyle.greenSoft(scheme) : WikiStyle.chip(scheme)
+        )
+    }
+
+    private var folderTone: WikiFolderTone {
+        WikiFolderTone(icon: "folder", color: WikiStyle.blue(scheme), soft: WikiStyle.blueSoft(scheme))
+    }
+
+    private var nameTone: WikiFolderTone {
+        WikiFolderTone(icon: "textformat", color: WikiStyle.secondary(scheme), soft: WikiStyle.chip(scheme))
     }
 
     private var hairline: some View {
@@ -592,7 +588,7 @@ private struct WikiOnboardingDemo: View {
 
     var body: some View {
         VStack(spacing: 14) {
-            card
+            layeredCard
 
             HStack(spacing: 8) {
                 chip("我写", selected: writer == .me) { choose(.me) }
@@ -612,9 +608,26 @@ private struct WikiOnboardingDemo: View {
         .onDisappear { typingTask?.cancel() }
     }
 
+    /// 一张纸压在另一张纸上的静止帧：后面那张用 accent 的浅色，给整页一点颜色。
+    private var layeredCard: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: WikiStyle.cardRadius, style: .continuous)
+                .fill(WikiStyle.accentSoft(scheme))
+                .frame(width: 300, height: 164)
+                .rotationEffect(.degrees(-3))
+                .offset(x: -10, y: 10)
+
+            card
+        }
+        .frame(height: 186)
+    }
+
     private var card: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .center, spacing: 8) {
+                Circle()
+                    .fill(WikiStyle.accent)
+                    .frame(width: 6, height: 6)
                 Text("笔记")
                     .font(WikiStyle.font(13))
                     .foregroundStyle(WikiStyle.header(scheme))
@@ -682,11 +695,11 @@ private struct WikiOnboardingDemo: View {
 
     private var linkChip: some View {
         Text("[[项目 A]]")
-            .font(WikiStyle.font(13))
-            .foregroundStyle(WikiStyle.ink(scheme))
+            .font(WikiStyle.font(13, weight: .medium))
+            .foregroundStyle(WikiStyle.accent)
             .padding(.horizontal, 10)
             .padding(.vertical, 5)
-            .background(Capsule().fill(WikiStyle.chip(scheme)))
+            .background(Capsule().fill(WikiStyle.accentSoft(scheme)))
     }
 
     private func chip(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
@@ -778,8 +791,8 @@ struct WikiEmptyStateView: View {
                 cardStack
 
                 Text("还没有 Wiki")
-                    .font(WikiStyle.font(24, weight: .semibold))
-                    .tracking(-0.3)
+                    .font(WikiStyle.font(26, weight: .semibold))
+                    .tracking(-0.4)
                     .foregroundStyle(WikiStyle.ink(scheme))
 
                 Text("写下想法和资料，Agent 也能读写")
@@ -799,17 +812,17 @@ struct WikiEmptyStateView: View {
     /// 三张纸的静止叠放：整页唯一的手工细节，替代插画。
     private var cardStack: some View {
         ZStack {
-            paper(width: 118, height: 82)
+            paper(width: 118, height: 82, fill: WikiStyle.blueSoft(scheme))
                 .rotationEffect(.degrees(-7))
                 .offset(x: -18, y: 7)
-            paper(width: 118, height: 82)
+            paper(width: 118, height: 82, fill: WikiStyle.accentSoft(scheme))
                 .rotationEffect(.degrees(5))
                 .offset(x: 16, y: 3)
-            paper(width: 118, height: 82)
+            paper(width: 118, height: 82, fill: WikiStyle.card(scheme))
                 .overlay {
                     Image(systemName: "book.closed")
                         .font(.system(size: 22, weight: .regular))
-                        .foregroundStyle(WikiStyle.ink(scheme))
+                        .foregroundStyle(WikiStyle.accent)
                 }
                 .offset(y: -4)
         }
@@ -817,9 +830,9 @@ struct WikiEmptyStateView: View {
         .accessibilityHidden(true)
     }
 
-    private func paper(width: CGFloat, height: CGFloat) -> some View {
+    private func paper(width: CGFloat, height: CGFloat, fill: Color) -> some View {
         RoundedRectangle(cornerRadius: 14, style: .continuous)
-            .fill(WikiStyle.card(scheme))
+            .fill(fill)
             .frame(width: width, height: height)
             .overlay(
                 RoundedRectangle(cornerRadius: 14, style: .continuous)

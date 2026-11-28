@@ -231,6 +231,7 @@ struct WikiNoteListScreen: View {
                 } else if searching {
                     section(title: String(localized: "Search results"), notes: model.search(query))
                 } else {
+                    statChips
                     ForEach(model.sections) { section in
                         self.section(title: section.title, notes: section.notes)
                     }
@@ -269,12 +270,66 @@ struct WikiNoteListScreen: View {
         }
     }
 
+    private var statChips: some View {
+        HStack(spacing: 8) {
+            statChip(
+                text: "\(model.notes.count) 篇笔记",
+                icon: "doc.text",
+                color: WikiStyle.blue(scheme),
+                soft: WikiStyle.blueSoft(scheme)
+            )
+            statChip(
+                text: "\(model.sections.count) 个文件夹",
+                icon: "folder",
+                color: WikiStyle.accent,
+                soft: WikiStyle.accentSoft(scheme)
+            )
+            if model.hasLoadedOnce && model.errorMessage == nil {
+                statChip(
+                    text: "已同步",
+                    icon: "checkmark",
+                    color: WikiStyle.success(scheme),
+                    soft: WikiStyle.greenSoft(scheme)
+                )
+            }
+            Spacer(minLength: 0)
+        }
+    }
+
+    private func statChip(
+        text: String,
+        icon: String,
+        color: Color,
+        soft: Color
+    ) -> some View {
+        HStack(spacing: 5) {
+            Image(systemName: icon)
+                .font(.system(size: 10, weight: .semibold))
+            Text(text)
+                .font(WikiStyle.font(12, weight: .medium))
+        }
+        .foregroundStyle(color)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(Capsule().fill(soft))
+    }
+
     private func section(title: String, notes: [WikiNoteSummary]) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(title)
-                .font(WikiStyle.font(13))
-                .foregroundStyle(WikiStyle.header(scheme))
-                .padding(.leading, 4)
+            HStack(spacing: 8) {
+                WikiIconTile(
+                    tone: WikiFolderStyle.tone(folder: title, scheme: scheme),
+                    size: 24
+                )
+                Text(title)
+                    .font(WikiStyle.font(13, weight: .medium))
+                    .foregroundStyle(WikiStyle.header(scheme))
+                Spacer(minLength: 8)
+                Text("\(notes.count)")
+                    .font(WikiStyle.font(12))
+                    .foregroundStyle(WikiStyle.secondary(scheme))
+            }
+            .padding(.leading, 2)
 
             VStack(spacing: 0) {
                 ForEach(Array(notes.enumerated()), id: \.element.id) { index, note in
@@ -328,9 +383,14 @@ struct WikiNoteListScreen: View {
 
     private var emptyState: some View {
         VStack(spacing: 10) {
-            Image(systemName: "doc.text")
-                .font(.system(size: 26, weight: .regular))
-                .foregroundStyle(WikiStyle.secondary(scheme))
+            WikiIconTile(
+                tone: WikiFolderTone(
+                    icon: "doc.text",
+                    color: WikiStyle.accent,
+                    soft: WikiStyle.accentSoft(scheme)
+                ),
+                size: 46
+            )
             Text(String(localized: "No notes yet"))
                 .font(WikiStyle.font(17, weight: .medium))
                 .foregroundStyle(WikiStyle.ink(scheme))

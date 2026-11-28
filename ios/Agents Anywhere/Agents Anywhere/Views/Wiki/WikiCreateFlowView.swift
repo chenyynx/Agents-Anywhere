@@ -819,24 +819,31 @@ struct WikiCreateFlowView: View {
             }
         } label: {
             HStack(spacing: 8) {
-                Circle()
-                    .fill(
-                        deviceOnline
-                            ? WikiStyle.green(scheme)
-                            : WikiStyle.secondary(scheme).opacity(0.45)
-                    )
-                    .frame(width: 6, height: 6)
-                Text(connectorName ?? "选择设备")
-                    .font(WikiStyle.font(15, weight: .medium))
-                    .foregroundStyle(WikiStyle.ink(scheme))
-                    .lineLimit(1)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("设备")
+                        .font(WikiStyle.font(12))
+                        .foregroundStyle(WikiStyle.header(scheme))
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(
+                                deviceOnline
+                                    ? WikiStyle.green(scheme)
+                                    : WikiStyle.secondary(scheme).opacity(0.45)
+                            )
+                            .frame(width: 6, height: 6)
+                        Text(connectorName ?? "选择设备")
+                            .font(WikiStyle.font(15, weight: .medium))
+                            .foregroundStyle(WikiStyle.ink(scheme))
+                            .lineLimit(1)
+                    }
+                }
                 Spacer(minLength: 8)
                 Image(systemName: "chevron.up.chevron.down")
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(WikiStyle.secondary(scheme))
             }
             .padding(.horizontal, 16)
-            .frame(height: 46)
+            .frame(height: 52)
             .background {
                 WikiStyle.folderGradient(scheme)
                     .clipShape(

@@ -344,8 +344,18 @@ final class SendFlightController {
         settleTask?.cancel()
         settleTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(440))
-            guard !Task.isCancelled else { return }
-            self?.land()
+            guard !Task.isCancelled, let self else { return }
+            // The row must have arrived before its hidden copy is swapped for
+            // it: revealing mid-follow would show the row at the intermediate
+            // frame. A late follow gets up to 0.32 s more.
+            for _ in 0..<8 {
+                guard let flight = self.flight, let target = flight.launchTarget,
+                      let live = flight.lastLiveTarget else { break }
+                if abs(live.minY - target.minY) <= 2.5 { break }
+                try? await Task.sleep(for: .milliseconds(40))
+                if Task.isCancelled { return }
+            }
+            self.land()
         }
     }
 

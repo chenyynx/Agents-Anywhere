@@ -16,10 +16,16 @@ struct NewSessionView: View, Equatable {
     let onOpenDevice: (V2ConnectorID) -> Void
     let onCreated: (V2SessionMeta) -> Void
     let onRefresh: () async -> [V2Connector]
-    @State private var showsTarget = false
-    @State private var showsWorkspace = false
-    @State private var showsFiles = false
-    @State private var showsAnimationLab = false
+    /// One sheet slot for the whole page. Four independent `.sheet`
+    /// modifiers on the same view left the fourth (the animation lab)
+    /// presented but inert — pp 2026-11-29: opening `/1013` here froze the
+    /// page while the same page opened fine from a session.
+    @State private var sheet: NewSessionSheet?
+
+    private enum NewSessionSheet: String, Identifiable {
+        case target, workspace, files, animationLab
+        var id: String { rawValue }
+    }
     @Environment(AppState.self) private var appState
     /// The bottom-tab shell leaves an 8 pt gap between the composer and the
     /// Liquid Glass tab bar; the keyboard remains flush.
@@ -78,7 +84,7 @@ struct NewSessionView: View, Equatable {
                         NewSessionWelcomeView(displayName: appState.me?.displayName,
                                               runtime: model.runtime,
                                               workspaceName: workspaceName,
-                                              onChooseWorkspace: { showsWorkspace = true })
+                                              onChooseWorkspace: { sheet = .workspace })
                         statusContent
                     }
                         .padding(24)
@@ -110,7 +116,7 @@ struct NewSessionView: View, Equatable {
                     onSend: { text in if let session = await model.create(text: text) { onCreated(session) } },
                     onApplySettings: { model.saveSelections(); return true },
                     onDraftChange: { model.scheduleDraftSave() },
-                    onOpenAnimationLab: { showsAnimationLab = true })
+                    onOpenAnimationLab: { sheet = .animationLab })
                 }
                 .frame(maxWidth: ChatControlMetrics.maximumContentWidth).frame(maxWidth: .infinity)
                 .padding(.bottom, composerTabBarGap)
@@ -123,28 +129,28 @@ struct NewSessionView: View, Equatable {
         .modifier(ChatPageToolbar(title: "", onMenu: onMenu, showsMenuButton: showsMenuButton))
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                Button { showsFiles = true } label: { AppSymbol("folder") }
+                Button { sheet = .files } label: { AppSymbol("folder") }
                     .disabled(!canBrowse)
                     .accessibilityLabel(String(localized: "浏览文件"))
                     .accessibilityIdentifier("chat.new.files")
             }
             ToolbarItem(placement: .topBarTrailing) { deviceMenu }
         }
-        .sheet(isPresented: $showsTarget) {
-            SessionTargetSheet(model: model)
-        }
-        .sheet(isPresented: $showsWorkspace) {
-            ProjectSelectionSheet(model: model, repository: repository, library: library)
-        }
-        .sheet(isPresented: $showsAnimationLab) {
-            AnimationLabView()
-        }
-        .sheet(isPresented: $showsFiles) {
-            if let device = model.connector, let service = appState.workspaceFilesService {
-                WorkspaceFilesSheet(connectorId: device.id, deviceName: device.name,
-                    workspace: .init(path: model.workspace.isEmpty ? "~" : model.workspace,
-                                     name: workspaceName, sessionCount: 0, lastActiveAt: nil),
-                    service: service)
+        .sheet(item: $sheet) { destination in
+            switch destination {
+            case .target:
+                SessionTargetSheet(model: model)
+            case .workspace:
+                ProjectSelectionSheet(model: model, repository: repository, library: library)
+            case .files:
+                if let device = model.connector, let service = appState.workspaceFilesService {
+                    WorkspaceFilesSheet(connectorId: device.id, deviceName: device.name,
+                        workspace: .init(path: model.workspace.isEmpty ? "~" : model.workspace,
+                                         name: workspaceName, sessionCount: 0, lastActiveAt: nil),
+                        service: service)
+                }
+            case .animationLab:
+                AnimationLabView()
             }
         }
         .confirmationDialog(String(localized: "创建结果仍未确认，再次创建可能产生重复会话。"), isPresented: $confirmsRetry, titleVisibility: .visible) {
@@ -206,7 +212,7 @@ struct NewSessionView: View, Equatable {
             Button(action: chooseTarget) {
                 Label(String(localized: "选择设备和 Agent"), menuSymbol: "anthropicon.computer")
             }
-            Button { showsWorkspace = true } label: {
+            Button { sheet = .workspace } label: {
                 Label(String(localized: "选择工作目录"), menuSymbol: "anthropicon.folder")
             }
             .disabled(model.connector == nil)
@@ -234,7 +240,7 @@ struct NewSessionView: View, Equatable {
 
     private func chooseTarget() {
         model.draft.isFocused = false
-        showsTarget = true
+        sheet = .target
     }
 
     @ViewBuilder private var connectionStatus: some View {
@@ -247,16 +253,16 @@ struct NewSessionView: View, Equatable {
             Button(String(localized: "打开侧栏"), action: onMenu)
         } else if model.connector?.status != .online {
             status(String(localized: "目标设备离线"), detail: String(localized: "等待它重新连接，或选择其他在线设备。草稿会继续保留。"), icon: "bolt.horizontal.circle")
-            Button(String(localized: "选择其他设备")) { showsTarget = true }
+            Button(String(localized: "选择其他设备")) { sheet = .target }
         } else if model.workspace.isEmpty, let error = model.homeErrors[model.connectorID] {
             status(String(localized: "无法解析设备家目录"), detail: error, icon: "folder")
-            Button(String(localized: "选择工作目录")) { showsWorkspace = true }
+            Button(String(localized: "选择工作目录")) { sheet = .workspace }
         } else if !model.isPreparing && !model.loadingDevices.contains(model.connectorID)
                     && (model.inventories[model.connectorID] != nil || model.inventoryErrors[model.connectorID] != nil)
                     && model.runtime?.isReadyForSession != true {
             status(String(localized: "选择一个已就绪的 Agent"),
                 detail: model.inventoryErrors[model.connectorID] ?? String(localized: "可在设备管理中配置或启动实例。"), icon: "sparkle")
-            Button(String(localized: "选择 Agent")) { showsTarget = true }
+            Button(String(localized: "选择 Agent")) { sheet = .target }
         }
     }
 

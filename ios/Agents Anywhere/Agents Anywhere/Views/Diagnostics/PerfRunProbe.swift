@@ -311,11 +311,11 @@ final class PerfRunProbe: NSObject {
                 MainActor.assumeIsolated {
                     guard let self else { return }
                     let userInfo = note.userInfo
-                    let duration = (userInfo?[UIKeyboardAnimationDurationUserInfoKey] as? NSNumber)?
+                    let duration = (userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? NSNumber)?
                         .doubleValue ?? 0
-                    let curve = (userInfo?[UIKeyboardAnimationCurveUserInfoKey] as? NSNumber)?
+                    let curve = (userInfo?[UIResponder.keyboardAnimationCurveUserInfoKey] as? NSNumber)?
                         .intValue ?? 0
-                    let frame = (userInfo?[UIKeyboardFrameEndUserInfoKey] as? NSValue)?.cgRectValue
+                    let frame = (userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue)?.cgRectValue
                     self.write([
                         "kind": "perf.keyboard",
                         "runId": self.runId ?? "",

@@ -41,17 +41,6 @@ struct SessionChatView: View, Equatable {
     @Environment(\.shellTabVisible) private var shellTabVisible
     /// The last visibility this page acted on; nil until the first onAppear.
     @State private var pageVisibility: Bool?
-    /// TEMPORARY (2026-11-29): which B motion style the send flight uses.
-    /// The overflow menu exposes it so pp can compare on device; remove the
-    /// menu and this storage once he picks one.
-    @AppStorage(SendFlightMotionStyle.storageKey)
-    private var sendFlightMotionRaw = SendFlightMotionStyle.flyIn.rawValue
-    /// The effective style: a stored value from an older build (the removed
-    /// `rideKeyboard` / `waitKeyboard` cases) resolves to the default so the
-    /// menu still shows which motion is live.
-    private var sendFlightMotion: SendFlightMotionStyle {
-        SendFlightMotionStyle(rawValue: sendFlightMotionRaw) ?? .flyIn
-    }
     @State private var sheet: SessionSheet?
     @State private var expandedNoticeID: String?
     /// Whether the transcript must ignore keyboard-driven bottom insets. The
@@ -1034,23 +1023,6 @@ struct SessionChatView: View, Equatable {
                 Button { UIPasteboard.general.string = session.id } label: {
                     Self.menuLabel(String(localized: "复制会话 ID"),
                                    icon: "anthropicon.copy")
-                }
-                // TEMPORARY (2026-11-29): send-flight motion picker for device
-                // tuning. Remove with `SendFlightMotionStyle` after merge.
-                Divider()
-                Button {
-                    sendFlightMotionRaw = SendFlightMotionStyle.flyIn.rawValue
-                } label: {
-                    Text(sendFlightMotion == .flyIn
-                         ? "✓ " + String(localized: "发送动画：飞入列表")
-                         : String(localized: "发送动画：飞入列表"))
-                }
-                Button {
-                    sendFlightMotionRaw = SendFlightMotionStyle.popInList.rawValue
-                } label: {
-                    Text(sendFlightMotion == .popInList
-                         ? "✓ " + String(localized: "发送动画：列表内弹入")
-                         : String(localized: "发送动画：列表内弹入"))
                 }
 #if AA_TIMELINE_PROBE
                 Divider()

@@ -993,9 +993,9 @@ private struct WikiOnboardingDemo: View {
     private let noteTags = ["#村上春树", "#夏天"]
     private let noteLink = "[[读书笔记]]"
 
-    private let sheetWidth: CGFloat = 300
-    private let sheetHeight: CGFloat = 186
-    private let sheetOffset: CGFloat = 56
+    private let sheetWidth: CGFloat = 264
+    private let sheetHeight: CGFloat = 174
+    private let sheetOffset: CGFloat = 48
 
     var body: some View {
         VStack(spacing: 16) {
@@ -1020,7 +1020,7 @@ private struct WikiOnboardingDemo: View {
             noteSheet
                 .offset(y: sheetOffset)
         }
-        .frame(width: 316, height: sheetOffset + sheetHeight, alignment: .topLeading)
+        .frame(width: 280, height: sheetOffset + sheetHeight, alignment: .topLeading)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("示例笔记：你写下「海边的卡夫卡」，Agent 补充「记下了，也连到了读书笔记」，纸上盖一枚已同步的封蜡。")
     }
@@ -1039,7 +1039,7 @@ private struct WikiOnboardingDemo: View {
                     .padding(.leading, 15)
                     .frame(height: 24)
             }
-            .frame(width: 300, height: 190)
+            .frame(width: 264, height: 178)
             .offset(x: 16)
             .shadow(color: Color.black.opacity(0.05), radius: 12, x: 0, y: 6)
     }
@@ -1146,7 +1146,7 @@ private struct WikiOnboardingDemo: View {
     }
 
     private var footer: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 6) {
             ForEach(noteTags, id: \.self) { tag in
                 Text(tag)
             }
@@ -1158,7 +1158,7 @@ private struct WikiOnboardingDemo: View {
             }
             statusView
         }
-        .font(WikiStyle.font(10.5, weight: .medium))
+        .font(WikiStyle.font(10, weight: .medium))
         .foregroundStyle(WikiStyle.secondary(scheme))
     }
 

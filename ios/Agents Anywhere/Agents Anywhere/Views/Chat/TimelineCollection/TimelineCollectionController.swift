@@ -3772,14 +3772,18 @@ final class TimelineCollectionController: UIViewController {
               let target = driver.endTargetOffset,
               let attributes = layout.attributes(for: id),
               let view = collectionView else { return nil }
-        // `convert(.zero)` is the visible top-left's window position (the
-        // bounds origin is the current contentOffset). Do NOT convert a
-        // content point and subtract the target from it: `convert` already
-        // removes the current offset, and the first b1773 attempt landed at
-        // y = −61659 by subtracting it twice.
-        let origin = view.convert(CGPoint.zero, to: nil)
-        let finalTop = origin.y + attributes.frame.minY
-            + CodePageTheme.rowMarginTop - target
+        // A scroll view's coordinate system is its content space: `convert`
+        // maps a content point to the window at the *current* offset. Add that
+        // offset back and subtract the `.end` target to get the same point's
+        // window position after the follow:
+        //   window(p, target) = convert(p, current) + current − target.
+        // (b1773 subtracted the offset twice; b1774 used `convert(.zero)`,
+        // which is content (0,0), not the viewport — both landed at y ≈ −61k.)
+        let bubbleContent = CGPoint(
+            x: attributes.frame.minX,
+            y: attributes.frame.minY + CodePageTheme.rowMarginTop)
+        let atCurrentOffset = view.convert(bubbleContent, to: nil)
+        let finalTop = atCurrentOffset.y + view.contentOffset.y - target
         return CGRect(origin: CGPoint(x: liveFrame.minX, y: finalTop),
                       size: liveFrame.size)
     }

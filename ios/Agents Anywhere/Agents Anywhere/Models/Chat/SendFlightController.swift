@@ -200,6 +200,13 @@ final class SendFlightController {
             return
         }
         current.postSource = rect
+        // A pre-keyboard target can still sit at/below the composer (log
+        // 2026-11-29: y=836 before the list scrolled to 603). Flying there
+        // first made the copy dive; drop it and wait for the post-keyboard
+        // frame instead.
+        if let target = current.target, target.maxY > rect.minY + 12 {
+            current.target = nil
+        }
         flight = current
         ClientDiagnosticsLog.shared.record(
             kind: "send.flight.post_source",
@@ -225,6 +232,18 @@ final class SendFlightController {
                 detail: ["pending": current.pendingID,
                          "dst": "\(Int(frame.minX)),\(Int(frame.minY)) \(Int(frame.width))x\(Int(frame.height))",
                          "screen": "\(Int(bounds.width))x\(Int(bounds.height))"])
+            return
+        }
+        // The pending bubble must rest above the composer's text line. A row
+        // still below it is mid-scroll; accepting it sends the copy into the
+        // composer and back.
+        if let post = current.postSource, frame.maxY > post.minY + 12 {
+            ClientDiagnosticsLog.shared.record(
+                kind: "send.flight.target.below_composer",
+                sessionID: current.sessionID,
+                detail: ["pending": current.pendingID,
+                         "dst": "\(Int(frame.minX)),\(Int(frame.minY)) \(Int(frame.width))x\(Int(frame.height))",
+                         "post": "\(Int(post.minX)),\(Int(post.minY)) \(Int(post.width))x\(Int(post.height))"])
             return
         }
         let firstTarget = current.target == nil

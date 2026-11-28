@@ -1,0 +1,153 @@
+# AA 内置 Wiki —— 实施方案（v1）
+
+> 状态：设计定稿，按 M1 → M3 实现。默认开发线 `core`；本文件随实现更新。
+>
+> 记录日期：2026-11-29
+
+## 1. 目标
+
+AA 内置一个 Obsidian 风格的知识库：
+
+- 库是 **connector 主机上的普通 markdown 文件夹**，agent 直接读写文件；
+- iOS 端原生浏览、编辑、搜索、双链、反向链接；
+- 手机保留本地镜像，可离线阅读；
+- 二期通过 MCP / REST 向其他 AI 开放同一个库。
+
+## 2. 权威模型
+
+```
+connector 主机上的库目录  = 唯一真源（agent 直接读写）
+server                    = 事件与内容缓存，负责转发（M2）
+iOS                       = 本地镜像 + 编辑器（GRDB）
+```
+
+- 双向写、单向判：手机写入带 `ifMatch`（sha256），文件被改过则返回 `stale`，客户端提示冲突；
+- 手机不产生第二份正本；离线时一期只读；
+- 模板由 connector 确定性写入，不依赖 agent。
+
+## 3. 复用的现有能力
+
+`connector/connector/local/file_ops.py` 已有：
+
+- `fs.readDir`：列目录（500 条上限）
+- `fs.readText`：读文本，返回 `sha256`
+- `fs.writeFile`：写文本，`ifMatch` 冲突检测（`StaleFileError` → `stale`）
+
+新增（M1）：
+
+- `fs.walk`：递归扫描，返回 md 文件清单（相对路径、size、mtime）；跳过隐藏目录与 `.trash`；
+- `fs.move`：重命名/移动，不覆盖；
+- `fs.trash`：移入库内 `.trash/`，不物理删除。
+
+Server 新增对应薄接口：
+
+- `POST /connectors/{id}/fs/walk?root=`
+- `POST /connectors/{id}/fs/move?root=`
+- `POST /connectors/{id}/fs/trash?root=`
+
+## 4. 分期
+
+### M1：可用的本机 Wiki（iOS + connector/server 文件接口）
+
+- iOS 库注册表（本地 UserDefaults）：设备、路径、名称、模板；
+- 新增库：远程目录浏览器选设备与路径 → connector 写模板 → 跳转新会话 + 预填；
+- 笔记列表：`fs.walk` + 本地 GRDB 镜像；
+- 笔记页：阅读（Textual）、编辑（保存走 `fs.writeFile` + `ifMatch`）；
+- 新建笔记；重命名/删除（`fs.move` / `fs.trash`）；
+- 首次引导 + 「了解 Wiki」入口。
+
+### M2：实时与多端
+
+- connector 目录监听（独立线程、200ms 防抖、hash 去重）；
+- server 事件日志 + WebSocket 推送（事件只带元数据，正文走 HTTP）；
+- 手机增量同步、离线只读状态、冲突三选一；
+- 服务端库注册表（跨设备可见）、离线编辑队列。
+
+### M3：对外开放
+
+- 远端 MCP（Streamable HTTP）+ stdio 包；
+- REST + OpenAPI 兜底；
+- token scope（read / write / persona）、审计日志。
+
+## 5. iOS 结构
+
+```
+Models/Wiki/        WikiLinkParser、WikiVault、WikiNote、WikiModel
+Repositories/Wiki/  WikiDatabase（GRDB 镜像）、WikiClient（connector fs API）
+Views/Wiki/         WikiRootView、WikiVaultList、WikiNoteList、WikiNoteView、
+                    WikiEditor、WikiMarkdownView、WikiOnboardingView
+```
+
+改 `ShellTabsView.swift` 的 `.wiki` 分支；不动聊天/时间线。
+
+## 6. UI 规格
+
+- 落地页 = 当前库的笔记列表；点标题栏库名进入库列表（管理页）；
+- 三个页面：笔记列表 → 笔记页（阅读 ⇄ 编辑同页）→ 库列表；
+- 全列表、系统组件、无手绘玻璃；
+- 字号用 AA 规格：`AnthropicSansMobileVariable-TextRegular`，列表标题 15pt、副标题 13pt、行高 ≥50pt、分组头 15pt `#7A7973`；正文沿用 `ChatTypeScheme`（默认 13pt，11–20 可调；标题 18/16/14）；
+- 引导页可用 editorial 风格（serif 26、单一 accent），见 `WikiOnboardingView.swift`；
+- 渲染复用 Textual + `MarkdownBlockSnapshot.split`；Wiki 只加 wikilink 预处理、链接路由、图片 loader、整篇缓存。
+
+## 7. 创建流程
+
+0. 首次打开 Wiki tab = 引导与创建合为一条两步流：第 1 步介绍 + 交互演示，
+   第 2 步选模板和位置；进度点在底部，第 2 步可返回第 1 步。
+1. 模板选择（无名称、无推荐、无默认）：
+   - 收件箱 / 笔记 / 附件（附使用说明与 3 个模板）
+   - 收件箱 / 笔记 / 附件 / 关于我（自我档案）
+   - raw / 三类笔记 / Index / Log
+   - 不生成模板，创建空库
+2. 选择位置（默认 `~/AgentsAnywhere/wiki`，可远程浏览更改）；
+3. connector 建目录、写模板（幂等，不覆盖）；
+4. 成功后切 Chat tab 新会话页，输入框预填（可编辑、不自动发送；已有草稿不覆盖）；
+5. 重复创建按 device+path 幂等。
+
+## 8. 模板
+
+- 简单结构：`使用说明.md`、`AGENTS.md`、`收件箱/`、`笔记/`、`附件/`、`模板/`、`Index.md`；
+- 「关于我」：00-索引、01-我是谁、02-时间线、03-性格与价值观、04-思维与决策、05-表达风格、06-品味与偏好、07-关系、08-问答、09-目标、素材/；
+- 参考 `baobach/llm-wiki-vault`（MIT，可改写并保留声明）；`jason-effi-lab/karpathy-llm-wiki-vault` 只参考结构。
+
+## 9. 访谈文案规则
+
+- 朋友口吻、陈述句、不用问号、不用「吗」「呢」「咱们」；
+- 已有称呼 →「重新认识一下。我知道你叫 X，这次想多了解一些」；无称呼 →「认识一下，从「01 我是谁」开始」；
+- 每轮 ≤3 问；先事实后偏好观点；可跳过；不评价不诊断；每篇完成复述并更新 00-索引。
+
+## 10. 性能与验收
+
+- 首屏列表 <2s；1000 篇清单 <10s；后台索引 <60s；
+- 首次同步不阻塞会话：连接器扫描/哈希不在事件循环；server 独立队列；iOS 独立 GRDB；
+- 会话消息 p95 不比基线差 10%；tab 切换中位 ≤120ms；
+- 全流程：新建库 → agent 写一篇 → app 看到 → app 改一篇 → 文件内容一致；杀 app 重开仍在。
+
+## 11. 风险与回滚
+
+- 目录失效：库列表标红，提示重新选择；
+- 冲突：`ifMatch` 失败返回 stale，客户端三选一（服务器版 / 我的 / 都留）；
+- 回滚：`.wiki` 分支恢复 `PlaceholderTabPage`；新增接口无调用方即无影响。
+
+## 12. 实施状态（2026-11-29）
+
+已完成：
+
+- connector：`fs.walk` / `fs.mkdir` / `fs.move` / `fs.trash`，`fs.writeFile` 的
+  `ifMatch=""` 改为 create-only；`tests/test_file_ops.py` 10 passed；
+- server：四个薄接口 + 请求模型 + 转发测试（passed）；
+- iOS：文件接口 DTO/API/service；`Models/Wiki`、`Repositories/Wiki`、
+  `Views/Wiki`；三个页面（笔记列表 / 笔记页 / 库列表）、编辑器、模板、
+  创建后跳新会话并在输入框预填；首次引导与创建合并为同一条两步流
+  （介绍/演示 → 模板+位置，进度点、返回、Reduce Motion）；
+- 本地化：新增的 `String(localized:)` 键都有 zh-Hans；
+- `aa-ios-check`：23 个变更文件通过。
+
+未完成（按后续里程碑）：
+
+- GRDB 离线镜像与离线只读；
+- 反向链接索引、全文搜索；
+- connector watcher + server 事件推送 + 手机增量同步（当前靠切回 tab 时重扫）；
+- 远端目录浏览器（当前创建页手填路径）；
+- 纯手机本地库；
+- MCP / REST。
+- iOS 尚未编译：本机没有 Swift/Xcode 工具链，需 CI 或真机验证。

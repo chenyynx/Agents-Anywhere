@@ -449,6 +449,27 @@ final class AppState {
         if cachedServices === services { lastDashboardRefreshAt = Date() }
     }
 
+    /// Wiki uses the same account-scoped services as chat; nil while signed
+    /// out or before the server/account are configured.
+    func makeWikiClient() -> WikiClient? {
+        guard let services = makeV2Services() else { return nil }
+        return WikiClient(files: services.workspaceFiles)
+    }
+
+    /// Fills the new-session composer with the Wiki kickoff message. Returns
+    /// false when the composer already holds text or attachments: the user's
+    /// draft always wins over the template.
+    @discardableResult
+    func prefillNewSessionDraft(_ text: String) -> Bool {
+        guard let services = makeV2Services() else { return false }
+        let draft = services.newSession.draft
+        guard draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              draft.attachments.isEmpty
+        else { return false }
+        draft.text = text
+        return true
+    }
+
     private func syncDashboard(_ services: V2ClientServices) {
         guard cachedServices === services else { return }
         // With the local library on, list data belongs to it: the in-memory

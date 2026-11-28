@@ -1384,10 +1384,30 @@ class FsWriteRequest(BaseModel):
     path: str = Field(min_length=1)
     content: str
     encoding: Literal["utf8", "utf-8"] = "utf8"
-    # Optional optimistic-concurrency token. When provided, the connector
-    # checks that the on-disk file still hashes to this value before writing.
-    # Mismatch → HTTP 412.
-    ifMatch: str | None = Field(default=None, min_length=64, max_length=64)
+    # Optional optimistic-concurrency token. A 64-char sha256 requires the
+    # on-disk file to still hash to that value; the empty string is a
+    # create-only write (the file must not exist yet). Mismatch → 412.
+    ifMatch: str | None = Field(default=None, min_length=0, max_length=64)
+
+
+class FsWalkRequest(BaseModel):
+    path: str = "."
+    extensions: list[str] | None = None
+    maxFiles: int = Field(default=20_000, ge=1, le=20_000)
+    skipHidden: bool = True
+
+
+class FsMkdirRequest(BaseModel):
+    path: str = Field(min_length=1)
+
+
+class FsMoveRequest(BaseModel):
+    path: str = Field(min_length=1)
+    destination: str = Field(min_length=1)
+
+
+class FsTrashRequest(BaseModel):
+    path: str = Field(min_length=1)
 
 
 class FsListRequest(BaseModel):

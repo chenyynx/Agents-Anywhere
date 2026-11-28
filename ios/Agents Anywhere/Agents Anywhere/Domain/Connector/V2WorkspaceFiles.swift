@@ -69,3 +69,78 @@ nonisolated struct V2WorkspaceTextResponse: Decodable, Hashable {
     let binary: Bool
     let serverTime: String
 }
+
+// MARK: - Wiki scan / write
+
+nonisolated struct V2WorkspaceWalkRequest: Encodable, Hashable {
+    let path: String
+    let extensions: [String]?
+    let maxFiles: Int
+    let skipHidden: Bool
+}
+
+nonisolated struct V2WorkspaceWalkResponse: Decodable, Hashable {
+    let ok: Bool
+    let result: V2WorkspaceWalkResult?
+    let error: V2RuntimeError?
+}
+
+nonisolated struct V2WorkspaceWalkResult: Decodable, Hashable {
+    let path: String
+    let files: [V2WorkspaceWalkFile]
+    let truncated: Bool
+}
+
+nonisolated struct V2WorkspaceWalkFile: Decodable, Identifiable, Hashable {
+    let path: String
+    let relativePath: String
+    let name: String
+    let size: Int
+    let modifiedMs: Int64
+
+    var id: String { relativePath }
+}
+
+nonisolated struct V2WorkspaceWriteRequest: Encodable, Hashable {
+    let path: String
+    let content: String
+    var encoding: String = "utf8"
+    let ifMatch: String?
+}
+
+nonisolated struct V2WorkspaceWriteResponse: Decodable, Hashable {
+    let ok: Bool
+    let result: V2WorkspaceWriteResult?
+    let error: V2RuntimeError?
+}
+
+nonisolated struct V2WorkspaceWriteResult: Decodable, Hashable {
+    let path: String
+    let encoding: String
+    let bytesWritten: Int
+    let sha256: String
+}
+
+nonisolated struct V2WorkspaceMkdirRequest: Encodable, Hashable {
+    let path: String
+}
+
+nonisolated struct V2WorkspaceMoveRequest: Encodable, Hashable {
+    let path: String
+    let destination: String
+}
+
+nonisolated struct V2WorkspaceTrashRequest: Encodable, Hashable {
+    let path: String
+}
+
+nonisolated struct V2WorkspacePathResponse: Decodable, Hashable {
+    let ok: Bool
+    let result: V2WorkspacePathResult?
+    let error: V2RuntimeError?
+}
+
+nonisolated struct V2WorkspacePathResult: Decodable, Hashable {
+    let path: String?
+    let previousPath: String?
+}

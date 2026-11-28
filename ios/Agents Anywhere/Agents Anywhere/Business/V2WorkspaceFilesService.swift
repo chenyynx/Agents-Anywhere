@@ -31,6 +31,112 @@ struct V2WorkspaceFilesService {
         )
     }
 
+    // MARK: - Wiki
+
+    func walk(
+        connectorId: V2ConnectorID,
+        root: String,
+        path: String = ".",
+        extensions: [String]? = ["md"]
+    ) async throws -> V2WorkspaceWalkResult {
+        let response = try await connectorAPI.walkWorkspaceFiles(
+            connectorId: connectorId,
+            root: ProjectWorkspacePath.requestRoot(root, path: path),
+            request: V2WorkspaceWalkRequest(
+                path: path,
+                extensions: extensions,
+                maxFiles: 20_000,
+                skipHidden: true
+            )
+        )
+        if let error = response.error, !response.ok { throw error }
+        guard response.ok, let result = response.result else {
+            throw V2BusinessError.workspaceFilesUnavailable(
+                message: String(localized: "The workspace directory is unavailable.")
+            )
+        }
+        return result
+    }
+
+    func writeText(
+        connectorId: V2ConnectorID,
+        root: String,
+        path: String,
+        content: String,
+        ifMatch: String?
+    ) async throws -> V2WorkspaceWriteResult {
+        let response = try await connectorAPI.writeWorkspaceText(
+            connectorId: connectorId,
+            root: ProjectWorkspacePath.requestRoot(root, path: path),
+            request: V2WorkspaceWriteRequest(path: path, content: content, ifMatch: ifMatch)
+        )
+        if let error = response.error, !response.ok { throw error }
+        guard response.ok, let result = response.result else {
+            throw V2BusinessError.workspaceFilesUnavailable(
+                message: String(localized: "The file could not be written.")
+            )
+        }
+        return result
+    }
+
+    func makeDirectory(
+        connectorId: V2ConnectorID,
+        root: String,
+        path: String
+    ) async throws -> V2WorkspacePathResult {
+        let response = try await connectorAPI.makeWorkspaceDirectory(
+            connectorId: connectorId,
+            root: ProjectWorkspacePath.requestRoot(root, path: path),
+            request: V2WorkspaceMkdirRequest(path: path)
+        )
+        if let error = response.error, !response.ok { throw error }
+        guard response.ok, let result = response.result else {
+            throw V2BusinessError.workspaceFilesUnavailable(
+                message: String(localized: "The directory could not be created.")
+            )
+        }
+        return result
+    }
+
+    func move(
+        connectorId: V2ConnectorID,
+        root: String,
+        path: String,
+        destination: String
+    ) async throws -> V2WorkspacePathResult {
+        let response = try await connectorAPI.moveWorkspaceFile(
+            connectorId: connectorId,
+            root: ProjectWorkspacePath.requestRoot(root, path: path),
+            request: V2WorkspaceMoveRequest(path: path, destination: destination)
+        )
+        if let error = response.error, !response.ok { throw error }
+        guard response.ok, let result = response.result else {
+            throw V2BusinessError.workspaceFilesUnavailable(
+                message: String(localized: "The file could not be moved.")
+            )
+        }
+        return result
+    }
+
+    func trash(
+        connectorId: V2ConnectorID,
+        root: String,
+        path: String
+    ) async throws -> V2WorkspacePathResult {
+        let response = try await connectorAPI.trashWorkspaceFile(
+            connectorId: connectorId,
+            root: ProjectWorkspacePath.requestRoot(root, path: path),
+            request: V2WorkspaceTrashRequest(path: path)
+        )
+        if let error = response.error, !response.ok { throw error }
+        guard response.ok, let result = response.result else {
+            throw V2BusinessError.workspaceFilesUnavailable(
+                message: String(localized: "The file could not be moved to the trash.")
+            )
+        }
+        return result
+    }
+
     /// Explicit export/open-in action uses the full binary transfer, including for
     /// text files. The size-limited Web text preview is never used as a download.
     func download(connectorId: V2ConnectorID, root: String, entry: V2WorkspaceEntry) async throws -> WorkspaceDownloadedFile {

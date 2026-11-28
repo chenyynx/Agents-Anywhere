@@ -25,9 +25,13 @@ from agent_server.core.models import (
     FsPreviewSessionRequest,
     FsPreviewSessionResponse,
     FsPreviewTokenCreateResponse,
+    FsMkdirRequest,
+    FsMoveRequest,
     FsReadRequest,
     FsReadTextRequest,
     FsReadTextResponse,
+    FsTrashRequest,
+    FsWalkRequest,
     FsWriteRequest,
     RpcResponsePayload,
 )
@@ -381,6 +385,99 @@ async def connector_fs_write(
         params["ifMatch"] = payload.ifMatch
     result = await request_connector(
         manager, connector_id, "fs.writeFile", params, timeout=30
+    )
+    return RpcResponsePayload(ok=True, result=result)
+
+
+@router.post("/{connector_id}/fs/walk", response_model=RpcResponsePayload)
+async def connector_fs_walk(
+    connector_id: str,
+    payload: FsWalkRequest,
+    root: str = Query(..., min_length=1),
+    user_id: str = Depends(current_user_id),
+    store: Store = Depends(get_store),
+    manager: ConnectorRpcManager = Depends(get_rpc),
+) -> RpcResponsePayload:
+    """Recursive file listing for the Wiki scan (one round trip per vault)."""
+    await require_owned_online_connector(connector_id, user_id, store, manager)
+    path = resolve_workspace_path(root, payload.path)
+    params: dict[str, Any] = {
+        "sessionId": connector_scope_id(connector_id),
+        "root": root,
+        "path": path,
+        "maxFiles": payload.maxFiles,
+        "skipHidden": payload.skipHidden,
+    }
+    if payload.extensions is not None:
+        params["extensions"] = payload.extensions
+    result = await request_connector(
+        manager, connector_id, "fs.walk", params, timeout=60
+    )
+    return RpcResponsePayload(ok=True, result=result)
+
+
+@router.post("/{connector_id}/fs/mkdir", response_model=RpcResponsePayload)
+async def connector_fs_mkdir(
+    connector_id: str,
+    payload: FsMkdirRequest,
+    root: str = Query(..., min_length=1),
+    user_id: str = Depends(current_user_id),
+    store: Store = Depends(get_store),
+    manager: ConnectorRpcManager = Depends(get_rpc),
+) -> RpcResponsePayload:
+    """Create one directory (parents included) for the Wiki vault scaffold."""
+    await require_owned_online_connector(connector_id, user_id, store, manager)
+    params: dict[str, Any] = {
+        "sessionId": connector_scope_id(connector_id),
+        "root": root,
+        "path": resolve_workspace_path(root, payload.path),
+    }
+    result = await request_connector(
+        manager, connector_id, "fs.mkdir", params, timeout=30
+    )
+    return RpcResponsePayload(ok=True, result=result)
+
+
+@router.post("/{connector_id}/fs/move", response_model=RpcResponsePayload)
+async def connector_fs_move(
+    connector_id: str,
+    payload: FsMoveRequest,
+    root: str = Query(..., min_length=1),
+    user_id: str = Depends(current_user_id),
+    store: Store = Depends(get_store),
+    manager: ConnectorRpcManager = Depends(get_rpc),
+) -> RpcResponsePayload:
+    await require_owned_online_connector(connector_id, user_id, store, manager)
+    params: dict[str, Any] = {
+        "sessionId": connector_scope_id(connector_id),
+        "root": root,
+        "path": resolve_workspace_path(root, payload.path),
+        "destination": resolve_workspace_path(root, payload.destination),
+    }
+    result = await request_connector(
+        manager, connector_id, "fs.move", params, timeout=30
+    )
+    return RpcResponsePayload(ok=True, result=result)
+
+
+@router.post("/{connector_id}/fs/trash", response_model=RpcResponsePayload)
+async def connector_fs_trash(
+    connector_id: str,
+    payload: FsTrashRequest,
+    root: str = Query(..., min_length=1),
+    user_id: str = Depends(current_user_id),
+    store: Store = Depends(get_store),
+    manager: ConnectorRpcManager = Depends(get_rpc),
+) -> RpcResponsePayload:
+    """Move one file into `<root>/.trash/` (the Wiki's delete path)."""
+    await require_owned_online_connector(connector_id, user_id, store, manager)
+    params: dict[str, Any] = {
+        "sessionId": connector_scope_id(connector_id),
+        "root": root,
+        "path": resolve_workspace_path(root, payload.path),
+    }
+    result = await request_connector(
+        manager, connector_id, "fs.trash", params, timeout=30
     )
     return RpcResponsePayload(ok=True, result=result)
 

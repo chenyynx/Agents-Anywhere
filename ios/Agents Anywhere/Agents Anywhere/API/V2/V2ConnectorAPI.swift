@@ -19,6 +19,11 @@ protocol V2ConnectorAPIProtocol {
     func commands(connectorId: V2ConnectorID, runtimeId: V2RuntimeID) async throws -> V2RuntimeCommandListResponse
     func preferences(connectorId: V2ConnectorID) async throws -> V2ConnectorPreferencesResponse
     func readWorkspaceText(connectorId: V2ConnectorID, root: String, request: V2WorkspaceTextRequest) async throws -> V2WorkspaceTextResponse
+    func walkWorkspaceFiles(connectorId: V2ConnectorID, root: String, request: V2WorkspaceWalkRequest) async throws -> V2WorkspaceWalkResponse
+    func writeWorkspaceText(connectorId: V2ConnectorID, root: String, request: V2WorkspaceWriteRequest) async throws -> V2WorkspaceWriteResponse
+    func makeWorkspaceDirectory(connectorId: V2ConnectorID, root: String, request: V2WorkspaceMkdirRequest) async throws -> V2WorkspacePathResponse
+    func moveWorkspaceFile(connectorId: V2ConnectorID, root: String, request: V2WorkspaceMoveRequest) async throws -> V2WorkspacePathResponse
+    func trashWorkspaceFile(connectorId: V2ConnectorID, root: String, request: V2WorkspaceTrashRequest) async throws -> V2WorkspacePathResponse
     func listRuntimes(connectorId: V2ConnectorID) async throws -> V2DeviceRuntimeListResponse
     func discoverRuntimes(connectorId: V2ConnectorID) async throws -> V2DeviceRuntimeListResponse
     func updateRuntimeConfig(
@@ -256,6 +261,51 @@ struct V2ConnectorAPI: V2ConnectorAPIProtocol {
         try await transport.send(HTTPRequest<V2WorkspaceTextRequest, V2WorkspaceTextResponse>(
             method: .post,
             path: "\(connectorPath(connectorId))/fs/readText",
+            queryItems: [URLQueryItem(name: "root", value: root)],
+            body: request
+        ))
+    }
+
+    func walkWorkspaceFiles(connectorId: V2ConnectorID, root: String, request: V2WorkspaceWalkRequest) async throws -> V2WorkspaceWalkResponse {
+        try await transport.send(HTTPRequest<V2WorkspaceWalkRequest, V2WorkspaceWalkResponse>(
+            method: .post,
+            path: "\(connectorPath(connectorId))/fs/walk",
+            queryItems: [URLQueryItem(name: "root", value: root)],
+            body: request
+        ))
+    }
+
+    func writeWorkspaceText(connectorId: V2ConnectorID, root: String, request: V2WorkspaceWriteRequest) async throws -> V2WorkspaceWriteResponse {
+        try await transport.send(HTTPRequest<V2WorkspaceWriteRequest, V2WorkspaceWriteResponse>(
+            method: .post,
+            path: "\(connectorPath(connectorId))/fs/write",
+            queryItems: [URLQueryItem(name: "root", value: root)],
+            body: request
+        ))
+    }
+
+    func makeWorkspaceDirectory(connectorId: V2ConnectorID, root: String, request: V2WorkspaceMkdirRequest) async throws -> V2WorkspacePathResponse {
+        try await transport.send(HTTPRequest<V2WorkspaceMkdirRequest, V2WorkspacePathResponse>(
+            method: .post,
+            path: "\(connectorPath(connectorId))/fs/mkdir",
+            queryItems: [URLQueryItem(name: "root", value: root)],
+            body: request
+        ))
+    }
+
+    func moveWorkspaceFile(connectorId: V2ConnectorID, root: String, request: V2WorkspaceMoveRequest) async throws -> V2WorkspacePathResponse {
+        try await transport.send(HTTPRequest<V2WorkspaceMoveRequest, V2WorkspacePathResponse>(
+            method: .post,
+            path: "\(connectorPath(connectorId))/fs/move",
+            queryItems: [URLQueryItem(name: "root", value: root)],
+            body: request
+        ))
+    }
+
+    func trashWorkspaceFile(connectorId: V2ConnectorID, root: String, request: V2WorkspaceTrashRequest) async throws -> V2WorkspacePathResponse {
+        try await transport.send(HTTPRequest<V2WorkspaceTrashRequest, V2WorkspacePathResponse>(
+            method: .post,
+            path: "\(connectorPath(connectorId))/fs/trash",
             queryItems: [URLQueryItem(name: "root", value: root)],
             body: request
         ))

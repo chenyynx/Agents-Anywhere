@@ -45,6 +45,18 @@ class LocalOps:
     async def read_dir(self, params: dict[str, Any]) -> dict[str, Any]:
         return await self.files.read_dir(params)
 
+    async def walk(self, params: dict[str, Any]) -> dict[str, Any]:
+        return await self.files.walk(params)
+
+    async def mkdir(self, params: dict[str, Any]) -> dict[str, Any]:
+        return await self.files.mkdir(params)
+
+    async def move(self, params: dict[str, Any]) -> dict[str, Any]:
+        return await self.files.move(params)
+
+    async def trash(self, params: dict[str, Any]) -> dict[str, Any]:
+        return await self.files.trash(params)
+
     async def shell_exec(self, params: dict[str, Any]) -> dict[str, Any]:
         return await self.shell.exec(params)
 

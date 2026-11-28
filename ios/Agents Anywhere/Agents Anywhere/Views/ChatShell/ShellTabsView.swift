@@ -129,13 +129,16 @@ struct ShellTabsView<ChatRoot: View>: View {
             chatRoot
                 .tint(contentTint)
         case .wiki:
-            NavigationStack {
-                PlaceholderTabPage(
-                    title: String(localized: "Wiki"),
-                    icon: "anthropicon.library",
-                    onMenu: onMenu
-                )
-            }
+            WikiRootView(
+                onMenu: onMenu,
+                onStartSession: { draft in
+                    guard appState.prefillNewSessionDraft(draft) else { return false }
+                    panes.chatRoot = .newSession
+                    panes.selectedTab = .chat
+                    return true
+                }
+            )
+            .tint(contentTint)
         case .files:
             NavigationStack {
                 PlaceholderTabPage(

@@ -11580,6 +11580,92 @@ def test_fs_and_shell_rpc_forward_validated_workspace_params(tmp_path):
     ]
 
 
+def test_wiki_fs_rpc_forwards_walk_move_and_trash(tmp_path):
+    client = make_client(tmp_path)
+    connector_id, _, _, headers = create_connector_and_session(client)
+    fake_rpc = FakeLocalRpc()
+    client.app.state.rpc = fake_rpc
+    asyncio.run(client.app.state.store.set_connector_status(connector_id, "online"))
+
+    walk_response = client.post(
+        f"/connectors/{connector_id}/fs/walk?root=/vault",
+        headers=headers,
+        json={"path": ".", "extensions": ["md"], "maxFiles": 100, "skipHidden": True},
+    )
+    mkdir_response = client.post(
+        f"/connectors/{connector_id}/fs/mkdir?root=/vault",
+        headers=headers,
+        json={"path": "notes"},
+    )
+    move_response = client.post(
+        f"/connectors/{connector_id}/fs/move?root=/vault",
+        headers=headers,
+        json={"path": "A.md", "destination": "notes/A.md"},
+    )
+    trash_response = client.post(
+        f"/connectors/{connector_id}/fs/trash?root=/vault",
+        headers=headers,
+        json={"path": "A.md"},
+    )
+
+    assert walk_response.status_code == 200
+    assert mkdir_response.status_code == 200
+    assert move_response.status_code == 200
+    assert trash_response.status_code == 200
+
+    requests = [
+        request
+        for request in fake_rpc.requests
+        if request[1] in {"fs.walk", "fs.mkdir", "fs.move", "fs.trash"}
+    ]
+    assert requests == [
+        (
+            connector_id,
+            "fs.walk",
+            {
+                "sessionId": f"browse_{connector_id}",
+                "root": "/vault",
+                "path": "/vault",
+                "maxFiles": 100,
+                "skipHidden": True,
+                "extensions": ["md"],
+            },
+            60,
+        ),
+        (
+            connector_id,
+            "fs.mkdir",
+            {
+                "sessionId": f"browse_{connector_id}",
+                "root": "/vault",
+                "path": "/vault/notes",
+            },
+            30,
+        ),
+        (
+            connector_id,
+            "fs.move",
+            {
+                "sessionId": f"browse_{connector_id}",
+                "root": "/vault",
+                "path": "/vault/A.md",
+                "destination": "/vault/notes/A.md",
+            },
+            30,
+        ),
+        (
+            connector_id,
+            "fs.trash",
+            {
+                "sessionId": f"browse_{connector_id}",
+                "root": "/vault",
+                "path": "/vault/A.md",
+            },
+            30,
+        ),
+    ]
+
+
 def test_fs_and_shell_rpc_forward_windows_workspace_params(tmp_path):
     client = make_client(tmp_path)
     connector_id, _, _, headers = create_connector_and_session(client)

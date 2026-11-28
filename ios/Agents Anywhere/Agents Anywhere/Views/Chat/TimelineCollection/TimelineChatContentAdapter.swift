@@ -1804,8 +1804,16 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
                             Task { await self.model.retryPendingMessage(pending) }
                         },
                         onBubbleFrame: { [weak self] frame in
-                            self?.model.sendFlight.bubbleFrameDidChange(
-                                pendingID: id, frame: frame)
+                            guard let self else { return }
+                            // The timeline can name the row's final frame
+                            // before its bottom follow finishes; the flight
+                            // then launches at the tap instead of waiting out
+                            // the keyboard (pp 2026-11-29).
+                            let final = self.controller?.sendFlightFinalWindowFrame(
+                                forItemID: TimelineListItem.pending(id).itemID,
+                                liveFrame: frame)
+                            self.model.sendFlight.bubbleFrameDidChange(
+                                pendingID: id, frame: frame, finalFrame: final)
                         })
                     .padding(.vertical, CodePageTheme.rowMarginTop)
                 }

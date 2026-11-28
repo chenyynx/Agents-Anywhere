@@ -8,6 +8,9 @@ struct SendFlightHiddenRow<Content: View>: View {
     let controller: SendFlightController
     let pendingID: String
     let content: Content
+    /// The pop style's entrance: the row springs into place instead of the
+    /// copy flying there. Starts once, when the row first appears.
+    @State private var popShown = false
 
     init(controller: SendFlightController, pendingID: String,
          @ViewBuilder content: () -> Content) {
@@ -17,7 +20,23 @@ struct SendFlightHiddenRow<Content: View>: View {
     }
 
     var body: some View {
-        content.opacity(controller.hiddenPendingID == pendingID ? 0 : 1)
+        if let flight = controller.flight, flight.style == .popInList,
+           flight.pendingID == pendingID {
+            content
+                .scaleEffect(popShown ? 1 : 0.80, anchor: .bottomTrailing)
+                .opacity(popShown ? 1 : 0)
+                .offset(y: popShown ? 0 : 16)
+                .onAppear {
+                    // Long enough that the part of the pop above the
+                    // descending keyboard is still moving when the row
+                    // emerges (~0.2 s after the tap).
+                    withAnimation(.spring(response: 0.45, dampingFraction: 0.72)) {
+                        popShown = true
+                    }
+                }
+        } else {
+            content.opacity(controller.hiddenPendingID == pendingID ? 0 : 1)
+        }
     }
 }
 
@@ -47,7 +66,9 @@ struct SendFlightOverlay: View {
 
     var body: some View {
         GeometryReader { proxy in
-            if let flight = controller.flight {
+            // The pop style lives in the row itself; only the flight draws a
+            // copy here.
+            if let flight = controller.flight, flight.style != .popInList {
                 SendFlightAirborneBubble(flight: flight,
                                          containerOrigin: proxy.frame(in: .global).origin)
                     .id(flight.id)
@@ -66,9 +87,9 @@ private struct SendFlightAirborneBubble: View {
     /// already where the copy's text is, so only the background fades in
     /// (official fill, 0.1 s easeOut).
     @State private var fillOpacity: Double = 0
-    /// `waitKeyboard`: the copy stays hidden until the keyboard settles.
-    /// `rideKeyboard`: it is visible from the send tap and rides the field
-    /// down with the keyboard.
+    /// `flyIn`: the copy is visible from the send tap and rides the field
+    /// down with the keyboard until its course is frozen. (`popInList` never
+    /// draws this view.)
     @State private var visible: Bool
     /// The rect the copy occupies before the upward flight (the ride ticks
     /// update it; a wait copy starts here).
@@ -88,7 +109,7 @@ private struct SendFlightAirborneBubble: View {
         self.containerOrigin = containerOrigin
         let source = flight.source.offsetBy(dx: -containerOrigin.x, dy: -containerOrigin.y)
         _current = State(initialValue: source)
-        _visible = State(initialValue: flight.style == .rideKeyboard)
+        _visible = State(initialValue: flight.style == .flyIn)
     }
 
     var body: some View {
@@ -118,40 +139,42 @@ private struct SendFlightAirborneBubble: View {
             }
         }
         .onAppear {
-            if flight.style == .rideKeyboard {
+            if flight.style == .flyIn {
                 withAnimation(.easeOut(duration: 0.1)) { fillOpacity = 1 }
             }
             handlePostSource()
+            // The landing frame can arrive before this view mounts; onChange
+            // only sees later changes.
+            beginFlightIfReady()
         }
         .onChange(of: flight.currentSource) { _, source in
             guard flightStart == nil, flight.postSource == nil,
-                  flight.style == .rideKeyboard, let source else { return }
+                  flight.style == .flyIn, let source else { return }
             current = source.offsetBy(dx: -containerOrigin.x, dy: -containerOrigin.y)
         }
         .onChange(of: flight.postSource) { _, _ in handlePostSource() }
         .onChange(of: flight.launchTarget) { _, _ in beginFlightIfReady() }
     }
 
-    /// Both styles start their upward flight at the composer's post-keyboard
-    /// rect. `ride` has already carried the copy there; `wait` pops it in.
+    /// The fallback path's start: the composer's post-keyboard rect. The
+    /// normal path has already frozen its course from the layout final frame
+    /// by the time this arrives, so this only moves the pre-launch `current`.
     private func handlePostSource() {
         guard let post = flight.postSource else { return }
-        let local = post.offsetBy(dx: -containerOrigin.x, dy: -containerOrigin.y)
-        current = local
-        if flight.style == .waitKeyboard, flightStart == nil {
-            visible = true
-            withAnimation(.easeOut(duration: 0.1)) { fillOpacity = 1 }
-        }
+        current = post.offsetBy(dx: -containerOrigin.x, dy: -containerOrigin.y)
         beginFlightIfReady()
     }
 
-    /// Freezes the target once the keyboard has settled and a valid frame is
-    /// known, then flies one quadratic path. Later row reports are ignored:
-    /// chasing them was the loop.
+    /// Freezes the course once a landing frame is known, then flies one
+    /// quadratic path. The frame arrives early when the adapter could read the
+    /// row's final layout position (the normal path) and after the keyboard
+    /// settles when it could not (a reading page). Later row reports are
+    /// ignored: chasing them was the loop.
     private func beginFlightIfReady() {
-        guard flightStart == nil, visible,
-              let post = flight.postSource, let target = flight.launchTarget else { return }
-        let start = post.offsetBy(dx: -containerOrigin.x, dy: -containerOrigin.y)
+        guard flightStart == nil, visible, let target = flight.launchTarget else { return }
+        // `current` is the live composer rect while the copy rides the
+        // keyboard, or the post-keyboard rect the fallback sets first.
+        let start = current
         let end = target.offsetBy(dx: -containerOrigin.x, dy: -containerOrigin.y)
         startPoint = start.origin
         endPoint = end.origin

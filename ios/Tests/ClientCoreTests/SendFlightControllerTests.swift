@@ -54,6 +54,9 @@ import Testing
         let target = CGRect(x: 200, y: 300, width: 120, height: 45)
         controller.bubbleFrameDidChange(pendingID: "p1", frame: target)
         #expect(controller.flight?.target == .some(target))
+        // A live frame alone must not freeze the course: the row is still
+        // moving with the keyboard and the bottom follow.
+        #expect(controller.flight?.launchTarget == nil)
 
         controller.land()
         // The row is revealed first; the copy leaves one frame later so the
@@ -70,6 +73,39 @@ import Testing
                          source: CGRect(x: 20, y: 600, width: 140, height: 45))
         #expect(controller.flight?.pendingID == "p2")
         #expect(controller.hiddenPendingID == "p2")
+    }
+
+    @Test func aLayoutFinalFrameFreezesTheCourseWithoutTheKeyboard() async throws {
+        let controller = liveController()
+        let source = CGRect(x: 20, y: 600, width: 120, height: 45)
+        controller.begin(sessionID: "s", pendingID: "p1", text: "你好",
+                         source: source, style: .flyIn)
+        let live = CGRect(x: 200, y: 520, width: 120, height: 45)
+        let final = CGRect(x: 200, y: 430, width: 120, height: 45)
+        controller.bubbleFrameDidChange(pendingID: "p1", frame: live, finalFrame: final)
+        #expect(controller.flight?.target == .some(final))
+        #expect(controller.flight?.launchTarget == .some(final))
+
+        // A later live frame is the row still moving along its follow; it
+        // must not retarget the frozen course.
+        controller.bubbleFrameDidChange(pendingID: "p1",
+                                        frame: live.offsetBy(dx: 0, dy: -20))
+        #expect(controller.flight?.target == .some(final))
+        #expect(controller.flight?.launchTarget == .some(final))
+
+        try await eventually { controller.flight == nil }
+        #expect(controller.hiddenPendingID == nil)
+    }
+
+    @Test func aPopStyleRevealsOnItsOwnTimer() async throws {
+        let controller = liveController()
+        controller.begin(sessionID: "s", pendingID: "p1", text: "你好",
+                         source: CGRect(x: 20, y: 600, width: 120, height: 45),
+                         style: .popInList)
+        #expect(controller.flight?.style == .popInList)
+        #expect(controller.hiddenPendingID == "p1")
+        try await eventually { controller.flight == nil }
+        #expect(controller.hiddenPendingID == nil)
     }
 
     @Test func anEmptyMessageOrRectNeverStarts() {

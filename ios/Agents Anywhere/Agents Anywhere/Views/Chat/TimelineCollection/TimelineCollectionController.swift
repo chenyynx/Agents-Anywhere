@@ -3754,6 +3754,31 @@ final class TimelineCollectionController: UIViewController {
         // this second call free.
         publishScrollDownIndicator()
     }
+
+    /// Where the pending row's bubble will rest once the send's bottom follow
+    /// finishes. The send appends the pending bubble and the working row, and
+    /// the list follows to the new bottom; while that follow is still
+    /// animating, the bubble's reported frame is an intermediate position
+    /// (log 2026-11-29: 694 → 603). The final frame comes from the row's
+    /// layout frame under the `.end` placement's target offset, so the send
+    /// flight can launch at the tap instead of waiting out the keyboard.
+    ///
+    /// Only the bubble's vertical position is taken from the layout: its x
+    /// and size stay the reported ones (the row's frame spans the page, the
+    /// bubble is right-aligned inside it). Text-only sends put the bubble at
+    /// the row's top + `rowMarginTop`; attachment sends never fly.
+    func sendFlightFinalWindowFrame(forItemID id: String, liveFrame: CGRect) -> CGRect? {
+        guard let driver = anchorDriver,
+              let target = driver.endTargetOffset,
+              let attributes = layout.attributes(for: id),
+              let view = collectionView else { return nil }
+        let rowOrigin = view.convert(
+            CGPoint(x: attributes.frame.minX, y: attributes.frame.minY - target),
+            to: nil)
+        return CGRect(x: liveFrame.minX,
+                      y: rowOrigin.y + CodePageTheme.rowMarginTop,
+                      size: liveFrame.size)
+    }
 }
 
 extension TimelineCollectionController: TimelineListLayoutHost {

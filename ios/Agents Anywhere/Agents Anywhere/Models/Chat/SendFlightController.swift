@@ -18,19 +18,22 @@ import UIKit
 /// custom collection layout has no seat/anchor API. The row is hidden but
 /// still participates in layout, so the send's single bottom follow is
 /// unchanged.
-/// How the copy handles the keyboard's dismissal. Temporary A/B styles while
-/// the send flight is tuned on device; the chat page's overflow menu selects
-/// them and the enum goes away once pp picks one.
+/// How the copy enters the list. Temporary A/B styles while the send flight
+/// is tuned on device; the chat page's overflow menu selects them and the
+/// enum goes away once pp picks one.
 enum SendFlightMotionStyle: String, CaseIterable {
-    /// The copy rides the composer down with the keyboard, then flies up.
-    case rideKeyboard
-    /// The copy stays hidden until the keyboard settles, then flies up.
-    case waitKeyboard
+    /// The copy leaves the typed text at the send tap and flies one course to
+    /// the pending bubble's final frame (the official shape, no keyboard
+    /// wait).
+    case flyIn
+    /// No copy: the pending bubble springs into place inside the list while
+    /// the keyboard drops.
+    case popInList
 
     static let storageKey = "send.flight.motion"
 
     static var current: SendFlightMotionStyle {
-        Self(rawValue: UserDefaults.standard.string(forKey: storageKey) ?? "") ?? .rideKeyboard
+        Self(rawValue: UserDefaults.standard.string(forKey: storageKey) ?? "") ?? .flyIn
     }
 }
 
@@ -56,18 +59,22 @@ final class SendFlightController {
         /// Re-reads the composer text rect while the keyboard dismisses.
         let sourceProvider: (() -> CGRect?)?
         /// The composer text rect re-read on every tick while the keyboard
-        /// dismisses. `rideKeyboard` draws the copy here; `waitKeyboard`
-        /// stays hidden.
+        /// dismisses; the copy rides it until its course is frozen.
         var currentSource: CGRect?
-        /// The composer text rect after the keyboard settled; the flight
-        /// starts from here.
+        /// The composer text rect after the keyboard settled. The fallback
+        /// path starts from here; the normal path has already launched.
         var postSource: CGRect?
         /// Window coordinates reported by the pending row's bubble.
         var target: CGRect?
-        /// The target frozen for the flight, once the row's frame has been
-        /// quiet for a few frames. The row keeps moving up during the send's
-        /// bottom follow; launching at the first valid frame landed ~30 pt
-        /// short (log 2026-11-29: 634 vs final 603).
+        /// The last live report, kept only to compare the predicted landing
+        /// frame against where the row actually rested (`send.flight.land`).
+        var lastLiveTarget: CGRect?
+        /// The target frozen for the flight. Normally the layout-final frame
+        /// the adapter reports at the first bubble frame (launch at the tap);
+        /// on a reading page, the frame after it has been quiet for a few
+        /// frames (the row keeps moving during the send's bottom follow, and
+        /// launching at the first live frame landed ~30 pt short — log
+        /// 2026-11-29: 634 vs final 603).
         var launchTarget: CGRect?
     }
 
@@ -136,17 +143,22 @@ final class SendFlightController {
         flight = Flight(id: UUID(), sessionID: sessionID, pendingID: pendingID, text: text,
                         style: style, source: source, sourceProvider: sourceProvider,
                         currentSource: source, postSource: nil, target: nil,
-                        launchTarget: nil)
+                        lastLiveTarget: nil, launchTarget: nil)
         ClientDiagnosticsLog.shared.record(
             kind: "send.flight.begin",
             sessionID: sessionID,
             detail: ["pending": pendingID, "style": style.rawValue,
                      "src": "\(Int(source.minX)),\(Int(source.minY)) \(Int(source.width))x\(Int(source.height))"])
         hiddenPendingID = pendingID
-        // The keyboard's hide is ~0.38 s. Follow the composer's text rect
-        // while it moves; both styles start their upward flight at the rect
-        // it rests on.
-        if let flightID = flight?.id {
+        if style == .popInList {
+            // The pop lives in the row itself; the controller only times the
+            // working row's reveal so it does not appear under a bubble that
+            // is still springing in.
+            scheduleSettleLanding()
+        } else if let flightID = flight?.id {
+            // The keyboard's hide is ~0.38 s. Follow the composer's text rect
+            // while it moves; the copy rides it until the landing frame is
+            // known (a reading page falls back to the keyboard-settled path).
             trackKeyboardRide(flightID: flightID)
         }
         // The row normally reports within a frame or two. The deadline keeps a
@@ -225,10 +237,14 @@ final class SendFlightController {
         }
     }
 
-    /// The pending row's bubble reported its frame (window coordinates). The
-    /// first report starts the spring; later reports follow the row while the
-    /// send's bottom follow is still moving it.
-    func bubbleFrameDidChange(pendingID: String, frame: CGRect) {
+    /// The pending row's bubble reported its frame (window coordinates).
+    /// `finalFrame` is where the adapter expects the bubble to rest once the
+    /// send's bottom follow finishes; it launches the copy at the tap instead
+    /// of waiting for the keyboard. A live frame (no `finalFrame`) follows the
+    /// row while the follow is still moving it — the fallback path for a page
+    /// that is not following the bottom.
+    func bubbleFrameDidChange(pendingID: String, frame: CGRect,
+                              finalFrame: CGRect? = nil) {
         guard var current = flight, current.pendingID == pendingID, !frame.isEmpty else {
             return
         }
@@ -241,6 +257,39 @@ final class SendFlightController {
                          "screen": "\(Int(bounds.width))x\(Int(bounds.height))"])
             return
         }
+        current.lastLiveTarget = frame
+        self.flight = current
+        // The adapter read the row's final frame out of the layout: freeze the
+        // course and launch at the tap. Waiting for the keyboard and for the
+        // row's bottom follow was the ~0.36 s takeoff delay pp reported on
+        // b1769 ("就是从输入框飞出去的时候").
+        if let finalFrame, !finalFrame.isEmpty, current.style == .flyIn,
+           current.launchTarget == nil {
+            if let bounds = Self.screenBounds, !bounds.intersects(finalFrame) {
+                ClientDiagnosticsLog.shared.record(
+                    kind: "send.flight.target.offscreen",
+                    sessionID: current.sessionID,
+                    detail: ["pending": current.pendingID,
+                             "dst": "\(Int(finalFrame.minX)),\(Int(finalFrame.minY)) \(Int(finalFrame.width))x\(Int(finalFrame.height))",
+                             "screen": "\(Int(bounds.width))x\(Int(bounds.height))"])
+                return
+            }
+            current.target = finalFrame
+            current.launchTarget = finalFrame
+            self.flight = current
+            ClientDiagnosticsLog.shared.record(
+                kind: "send.flight.target.final",
+                sessionID: current.sessionID,
+                detail: ["pending": current.pendingID,
+                         "dst": "\(Int(finalFrame.minX)),\(Int(finalFrame.minY)) \(Int(finalFrame.width))x\(Int(finalFrame.height))",
+                         "live": "\(Int(frame.minX)),\(Int(frame.minY))",
+                         "dy": String(Int(finalFrame.minY - frame.minY))])
+            scheduleSettleLanding()
+            return
+        }
+        // A frozen course ignores later live frames; they only feed the
+        // landing diagnostic (the row keeps moving during its follow).
+        guard current.launchTarget == nil else { return }
         // The pending bubble must rest above the composer's text line. A row
         // still below it is mid-scroll; accepting it sends the copy into the
         // composer and back.
@@ -256,7 +305,7 @@ final class SendFlightController {
         let firstTarget = current.target == nil
         guard current.target != frame else { return }
         current.target = frame
-        flight = current
+        self.flight = current
         if current.postSource != nil {
             settleTargetAfterQuiet()
         }
@@ -287,17 +336,14 @@ final class SendFlightController {
         }
     }
 
-    /// Lands one spring window after the copy's last input (the target row's
-    /// frame, after the keyboard has settled). A hard deadline in `begin`
-    /// bounds a row that never reports.
+    /// Lands one spring window after the copy's course is frozen. The spring
+    /// is the official 0.36 s; 440 ms leaves a frame of margin and still
+    /// reveals the row before the reader notices the copy holding still. A
+    /// hard deadline in `begin` bounds a row that never reports.
     private func scheduleSettleLanding() {
         settleTask?.cancel()
-        // Both styles start the upward springs at `postSource`; the x spring
-        // settles in ~0.45 s and the delayed y spring in ~0.58 s. 650 ms
-        // covers both; the keyboard-ride time happened before this, so adding
-        // it again held the landed copy still for ~0.5 s (pp 2026-11-29).
         settleTask = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(550))
+            try? await Task.sleep(for: .milliseconds(440))
             guard !Task.isCancelled else { return }
             self?.land()
         }
@@ -321,7 +367,10 @@ final class SendFlightController {
             sessionID: current.sessionID,
             detail: ["pending": current.pendingID,
                      "target": current.target == nil ? "0" : "1",
-                     "dst": current.target.map { "\(Int($0.minX)),\(Int($0.minY)) \(Int($0.width))x\(Int($0.height))" } ?? "-"],
+                     "dst": current.target.map { "\(Int($0.minX)),\(Int($0.minY)) \(Int($0.width))x\(Int($0.height))" } ?? "-",
+                     // Where the row was actually last seen: a predicted
+                     // landing is only correct when this matches `dst`.
+                     "live": current.lastLiveTarget.map { "\(Int($0.minX)),\(Int($0.minY))" } ?? "-"],
             dedupe: false)
         settleTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(24))

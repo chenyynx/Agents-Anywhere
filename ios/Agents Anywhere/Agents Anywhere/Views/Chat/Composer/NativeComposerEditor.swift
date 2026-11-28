@@ -60,6 +60,25 @@ final class ComposerEditorController {
                                   dy: -CodePageTheme.userBubbleVerticalPadding)
     }
 
+    /// Re-reads the bubble-sized text rect while the keyboard dismisses. The
+    /// typed text is cleared at send, so the probe keeps the measured box and
+    /// only follows the text view's frame down.
+    func makeSendFlightSourceProvider() -> (() -> CGRect?)? {
+        guard let textView, let window = textView.window,
+              let source = sendFlightSourceRect() else { return nil }
+        let originInView = textView.convert(source, from: window).origin
+        let size = source.size
+        return { [weak textView] in
+            guard let textView, let window = textView.window else { return nil }
+            // The empty composer re-lays its field after the clear (the draft
+            // card collapses), which moved x by ~57 pt and made the copy jump
+            // sideways mid-ride (log 2026-11-29: src x=2, post x=59). Keep the
+            // typed text's x and follow only the keyboard's vertical move.
+            let current = textView.convert(originInView, to: window)
+            return CGRect(x: source.minX, y: current.y, width: size.width, height: size.height)
+        }
+    }
+
     /// Canonical plain text for persistence and sending: command tokens are
     /// inline attachments in the native view, so U+FFFC must be expanded back
     /// to `/name`. The draft and every consumer keep seeing plain text.

@@ -76,6 +76,8 @@ struct SessionChatView: View, Equatable {
     private let detailService: V2SessionDetailService
     private enum SessionSheet: Identifiable {
         case notices, details, files, contextUsage, outline
+        /// The hidden animation lab, opened by the composer's `/1013`.
+        case animationLab
         /// The SubAgent panel: the anchor card id plus its entry point. The
         /// capsule (entry A) lists every active card; a timeline card (entry B)
         /// shows that one card's detail alone (pp 2026-10-08).
@@ -94,6 +96,7 @@ struct SessionChatView: View, Equatable {
             case .files: "files"
             case .contextUsage: "contextUsage"
             case .outline: "outline"
+            case .animationLab: "animationLab"
             case .subagents(let cardID, let fromCapsule): "subagents:\(fromCapsule ? "capsule" : "card"):\(cardID)"
             case .preview(let reference, let root): "file:\(root ?? ""):\(reference.id)"
             case .attachmentImage(let file, _, _, _): "attachment:\(file.fileId ?? file.cacheKey)"
@@ -551,7 +554,8 @@ struct SessionChatView: View, Equatable {
                 canQueueSend: model.canQueueSend, canSteerSend: model.canSteerSend,
                 queueEnqueueTick: model.queueEnqueueTick,
                 onQueueSend: { await model.enqueueComposer() },
-                onSteerSend: { await model.steerComposer() })
+                onSteerSend: { await model.steerComposer() },
+                onOpenAnimationLab: { sheet = .animationLab })
                 .traceChatLayout("composer-dock")
                 // The official question card replaces the composer while it
                 // is up (pp 2026-11-20); the card slides in from below.
@@ -581,6 +585,7 @@ struct SessionChatView: View, Equatable {
         case .details: SessionDetailsSheet(chat: model, service: detailService)
         case .contextUsage: ContextUsageSheet(chat: model, sessionID: session.id)
         case .outline: ConversationOutlineSheet(chat: model, jump: outlineJump)
+        case .animationLab: AnimationLabView()
         case .subagents(let cardID, let fromCapsule):
             SubAgentPanelSheet(chat: model, deviceName: deviceName, fallbackRuntimeName: fallbackRuntimeName,
                 initialCardID: cardID, opensFromCapsule: fromCapsule, onFile: openFile,

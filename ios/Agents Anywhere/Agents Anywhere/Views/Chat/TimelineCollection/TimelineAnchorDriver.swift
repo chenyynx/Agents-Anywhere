@@ -131,6 +131,17 @@ final class TimelineAnchorDriver {
     /// `content` spring).
     func resetOpeningArrival() { didReportOpeningArrival = false }
 
+    /// The offset the `.end` placement resolves to right now, without writing
+    /// anything. Nil while the reader owns the position: the send flight uses
+    /// this to predict where a just-appended row will rest before the bottom
+    /// follow finishes, and must not predict against a target the driver is
+    /// not following (pp 2026-11-29: 从输入框飞出去的时候还是有延迟).
+    var endTargetOffset: CGFloat? {
+        guard state.placement == .end,
+              state.motion != .dragging, state.motion != .coasting else { return nil }
+        return state.placement.target(in: geometry())
+    }
+
     private func geometry(titleTop: CGFloat? = nil, bottom: CGFloat? = nil) -> TimelineAnchorGeometry {
         let view = scrollView
         return TimelineAnchorGeometry(

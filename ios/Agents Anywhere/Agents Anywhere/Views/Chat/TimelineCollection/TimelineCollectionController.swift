@@ -3754,6 +3754,39 @@ final class TimelineCollectionController: UIViewController {
         // this second call free.
         publishScrollDownIndicator()
     }
+
+    /// Where the pending row's bubble will rest once the send's bottom follow
+    /// finishes. The send appends the pending bubble and the working row, and
+    /// the list follows to the new bottom; while that follow is still
+    /// animating, the bubble's reported frame is an intermediate position
+    /// (log 2026-11-29: 694 → 603). The final frame comes from the row's
+    /// layout frame under the `.end` placement's target offset, so the send
+    /// flight can launch at the tap instead of waiting out the keyboard.
+    ///
+    /// Only the bubble's vertical position is taken from the layout: its x
+    /// and size stay the reported ones (the row's frame spans the page, the
+    /// bubble is right-aligned inside it). Text-only sends put the bubble at
+    /// the row's top + `rowMarginTop`; attachment sends never fly.
+    func sendFlightFinalWindowFrame(forItemID id: String, liveFrame: CGRect) -> CGRect? {
+        guard let driver = anchorDriver,
+              let target = driver.endTargetOffset,
+              let attributes = layout.attributes(for: id),
+              let view = collectionView else { return nil }
+        // A scroll view's coordinate system is its content space: `convert`
+        // maps a content point to the window at the *current* offset. Add that
+        // offset back and subtract the `.end` target to get the same point's
+        // window position after the follow:
+        //   window(p, target) = convert(p, current) + current − target.
+        // (b1773 subtracted the offset twice; b1774 used `convert(.zero)`,
+        // which is content (0,0), not the viewport — both landed at y ≈ −61k.)
+        let bubbleContent = CGPoint(
+            x: attributes.frame.minX,
+            y: attributes.frame.minY + CodePageTheme.rowMarginTop)
+        let atCurrentOffset = view.convert(bubbleContent, to: nil)
+        let finalTop = atCurrentOffset.y + view.contentOffset.y - target
+        return CGRect(origin: CGPoint(x: liveFrame.minX, y: finalTop),
+                      size: liveFrame.size)
+    }
 }
 
 extension TimelineCollectionController: TimelineListLayoutHost {

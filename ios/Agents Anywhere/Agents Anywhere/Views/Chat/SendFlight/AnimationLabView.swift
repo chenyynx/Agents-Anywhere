@@ -34,40 +34,40 @@ struct AnimationLabView: View {
                 Section("飞入列表") {
                     slider("时长", $tuning.duration,
                            SendFlightTuning.Limits.duration, step: 0.01,
-                           format: "%.2f s")
+                           format: { String(format: "%.2f s", $0) })
                     slider("回弹", $tuning.bounce,
                            SendFlightTuning.Limits.bounce, step: 0.01,
-                           format: "%.2f")
+                           format: { String(format: "%.2f", $0) })
                     slider("曲线横向", $tuning.controlX,
                            SendFlightTuning.Limits.control, step: 0.01,
-                           format: "%.2f")
+                           format: { String(format: "%.2f", $0) })
                     slider("曲线纵向", $tuning.controlY,
                            SendFlightTuning.Limits.control, step: 0.01,
-                           format: "%.2f")
+                           format: { String(format: "%.2f", $0) })
                     slider("气泡淡入", $tuning.fillDuration,
                            SendFlightTuning.Limits.fill, step: 0.01,
-                           format: "%.2f s")
+                           format: { String(format: "%.2f s", $0) })
                     slider("起抬位置", $tuning.launchY,
                            SendFlightTuning.Limits.launchY, step: 1,
                            format: { $0 <= 0 ? "立即" : "y=\(Int($0))" })
                     slider("落地等待", $tuning.landingDelay,
                            SendFlightTuning.Limits.landing, step: 0.01,
-                           format: "%.2f s")
+                           format: { String(format: "%.2f s", $0) })
                 }
 
                 Section("列表内弹出") {
                     slider("时长", $tuning.popResponse,
                            SendFlightTuning.Limits.popResponse, step: 0.01,
-                           format: "%.2f s")
+                           format: { String(format: "%.2f s", $0) })
                     slider("阻尼", $tuning.popDamping,
                            SendFlightTuning.Limits.popDamping, step: 0.01,
-                           format: "%.2f")
+                           format: { String(format: "%.2f", $0) })
                     slider("起始缩放", $tuning.popScale,
                            SendFlightTuning.Limits.popScale, step: 0.01,
-                           format: "%.2f")
+                           format: { String(format: "%.2f", $0) })
                     slider("起始位移", $tuning.popOffset,
                            SendFlightTuning.Limits.popOffset, step: 1,
-                           format: "%.0f pt")
+                           format: { String(format: "%.0f pt", $0) })
                 }
 
                 Section("预览") {

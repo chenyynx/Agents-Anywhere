@@ -133,8 +133,7 @@ struct ShellTabsView<ChatRoot: View>: View {
                 onMenu: onMenu,
                 onStartSession: { draft in
                     guard appState.prefillNewSessionDraft(draft) else { return false }
-                    panes.chatRoot = .newSession
-                    panes.selectedTab = .chat
+                    panes.startNewChat()
                     return true
                 }
             )

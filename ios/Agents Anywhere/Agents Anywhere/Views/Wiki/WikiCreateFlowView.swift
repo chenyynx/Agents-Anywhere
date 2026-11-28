@@ -769,101 +769,112 @@ struct WikiCreateFlowView: View {
 
     private var locationCard: some View {
         VStack(spacing: 0) {
-            Rectangle()
-                .fill(WikiStyle.hairline(scheme))
-                .frame(height: 0.5)
+            deviceMenu
 
-            Menu {
-                ForEach(connectors) { connector in
-                    Button {
-                        connectorId = connector.id
-                        selectionTrigger += 1
-                    } label: {
-                        if connectorId == connector.id {
-                            Label(connector.name, systemImage: "checkmark")
-                        } else {
-                            Text(connector.name)
-                        }
-                    }
-                }
-            } label: {
-                HStack(alignment: .center, spacing: 8) {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("设备")
-                            .font(WikiStyle.font(12))
-                            .foregroundStyle(WikiStyle.header(scheme))
-                        HStack(spacing: 6) {
-                            Circle()
-                                .fill(
-                                    deviceOnline
-                                        ? WikiStyle.green(scheme)
-                                        : WikiStyle.secondary(scheme).opacity(0.45)
-                                )
-                                .frame(width: 5, height: 5)
-                            Text(connectorName ?? "选择设备")
-                                .font(WikiStyle.font(15.5))
-                                .foregroundStyle(WikiStyle.ink(scheme))
-                                .lineLimit(1)
-                        }
-                    }
-                    Spacer(minLength: 8)
-                    Image(systemName: "chevron.up.chevron.down")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(WikiStyle.secondary(scheme))
-                }
-                .padding(.horizontal, 0)
-                .padding(.vertical, 12)
-                .frame(minHeight: 62, alignment: .leading)
-                .contentShape(.rect)
+            locationField("文件夹") {
+                TextField("~/AgentsAnywhere/wiki", text: $root)
+                    .font(WikiStyle.mono(13.5))
+                    .foregroundStyle(WikiStyle.ink(scheme))
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
             }
-            .buttonStyle(.plain)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
 
             hairline
 
-            HStack(alignment: .center, spacing: 8) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("文件夹")
-                        .font(WikiStyle.font(12))
-                        .foregroundStyle(WikiStyle.header(scheme))
-                    TextField("~/AgentsAnywhere/wiki", text: $root)
-                        .font(WikiStyle.mono(13.5))
-                        .foregroundStyle(WikiStyle.ink(scheme))
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                }
-                Spacer(minLength: 0)
+            locationField("名称") {
+                TextField("我的 Wiki", text: $name)
+                    .font(WikiStyle.font(15.5))
+                    .foregroundStyle(WikiStyle.ink(scheme))
             }
-            .padding(.horizontal, 0)
+            .padding(.horizontal, 16)
             .padding(.vertical, 12)
-            .frame(minHeight: 62, alignment: .leading)
+        }
+        .background {
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .fill(WikiStyle.card(scheme))
+                .shadow(color: AppTheme.controlShadow(scheme), radius: 12, x: 0, y: 5)
+        }
+        .overlay {
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .strokeBorder(WikiStyle.cardBorder(scheme), lineWidth: 1 / UIScreen.main.scale)
+        }
+    }
 
-            hairline
-
-            HStack(alignment: .center, spacing: 8) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("名称")
-                        .font(WikiStyle.font(12))
-                        .foregroundStyle(WikiStyle.header(scheme))
-                    TextField("我的 Wiki", text: $name)
-                        .font(WikiStyle.font(15.5))
-                        .foregroundStyle(WikiStyle.ink(scheme))
+    /// 设备条：一条米色标签带，像文件夹正面贴的目的地标签。
+    private var deviceMenu: some View {
+        Menu {
+            ForEach(connectors) { connector in
+                Button {
+                    connectorId = connector.id
+                    selectionTrigger += 1
+                } label: {
+                    if connectorId == connector.id {
+                        Label(connector.name, systemImage: "checkmark")
+                    } else {
+                        Text(connector.name)
+                    }
                 }
-                Spacer(minLength: 0)
             }
-            .padding(.horizontal, 0)
-            .padding(.vertical, 12)
-            .frame(minHeight: 62, alignment: .leading)
-
+        } label: {
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(
+                        deviceOnline
+                            ? WikiStyle.green(scheme)
+                            : WikiStyle.secondary(scheme).opacity(0.45)
+                    )
+                    .frame(width: 6, height: 6)
+                Text(connectorName ?? "选择设备")
+                    .font(WikiStyle.font(15, weight: .medium))
+                    .foregroundStyle(WikiStyle.ink(scheme))
+                    .lineLimit(1)
+                Spacer(minLength: 8)
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(WikiStyle.secondary(scheme))
+            }
+            .padding(.horizontal, 16)
+            .frame(height: 46)
+            .background {
+                WikiStyle.folderGradient(scheme)
+                    .clipShape(
+                        UnevenRoundedRectangle(
+                            topLeadingRadius: 20,
+                            topTrailingRadius: 20,
+                            style: .continuous
+                        )
+                    )
+            }
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .overlay(alignment: .bottom) {
             Rectangle()
                 .fill(WikiStyle.hairline(scheme))
                 .frame(height: 0.5)
         }
     }
 
+    private func locationField<Content: View>(
+        _ label: String,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(label)
+                .font(WikiStyle.font(12))
+                .foregroundStyle(WikiStyle.header(scheme))
+            content()
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
     private var hairline: some View {
         Rectangle()
             .fill(WikiStyle.hairline(scheme))
             .frame(height: 0.5)
+            .padding(.leading, 16)
     }
 
     private var connectorName: String? {

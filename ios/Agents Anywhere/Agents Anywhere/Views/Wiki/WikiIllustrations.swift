@@ -226,7 +226,7 @@ struct WikiFolderIllustration: View {
 
     private var backPanel: some View {
         WikiFolderIllustrationBack()
-            .fill(WikiStyle.folderPaper(scheme))
+            .fill(WikiStyle.folderGradient(scheme))
             .overlay {
                 WikiFolderIllustrationBack()
                     .stroke(WikiStyle.inkLine(scheme), lineWidth: 1.5)
@@ -270,13 +270,14 @@ struct WikiFolderIllustration: View {
             .padding(18)
         }
         .frame(width: width, height: height)
+        .shadow(color: .black.opacity(0.05), radius: 4, x: 0, y: 1)
         .rotationEffect(.degrees(rotation))
         .offset(x: x, y: y)
     }
 
     private var frontPanel: some View {
         WikiFolderIllustrationFront()
-            .fill(WikiStyle.folderPaperDeep(scheme))
+            .fill(WikiStyle.folderFrontGradient(scheme))
             .overlay {
                 WikiFolderIllustrationFront()
                     .stroke(WikiStyle.inkLine(scheme), lineWidth: 1.5)

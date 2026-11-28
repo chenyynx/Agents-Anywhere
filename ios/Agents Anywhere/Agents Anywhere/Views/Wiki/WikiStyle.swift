@@ -66,6 +66,24 @@ enum WikiStyle {
     static func inkLine(_ scheme: ColorScheme) -> Color {
         ink(scheme).opacity(scheme == .dark ? 0.5 : 0.32)
     }
+
+    /// 文件夹后片的纸面：左上受光，右下略深。
+    static func folderGradient(_ scheme: ColorScheme) -> LinearGradient {
+        LinearGradient(
+            colors: [folderPaper(scheme), folderPaperDeep(scheme)],
+            startPoint: .topLeading,
+            endPoint: .bottomTrailing
+        )
+    }
+
+    /// 文件夹前片：上沿略深，向下变浅，像纸片弯过去。
+    static func folderFrontGradient(_ scheme: ColorScheme) -> LinearGradient {
+        LinearGradient(
+            colors: [folderPaperDeep(scheme), folderPaper(scheme)],
+            startPoint: .top,
+            endPoint: .bottom
+        )
+    }
 }
 
 // MARK: - Paper

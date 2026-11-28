@@ -969,7 +969,7 @@ private struct WikiOnboardingDemo: View {
     private var folderBack: some View {
         let shape = WikiFolderShape()
         return shape
-            .fill(WikiStyle.folderPaper(scheme))
+            .fill(WikiStyle.folderGradient(scheme))
             .overlay {
                 shape.stroke(WikiStyle.inkLine(scheme), lineWidth: 1.5)
             }

@@ -14,7 +14,7 @@ import UIKit
 //   topics breathing, coherent currents and depth.
 // - Welcome on first appearance: the hub wakes, lights come on along the links, then links and gas fade in
 //   and the graph swirls into place. A touch skips it.
-// - Interaction: pinch zoom 0.12–8× around the graph centre, unbounded pan at any zoom,
+// - Interaction: pinch zoom 0.12–8× around the pinch midpoint, unbounded pan at any zoom,
 //   double-tap empty space to reset, tap a note to focus (tiers 1 / 1 / 0.6 / 0.2),
 //   tap empty space to release the selection.
 // - Dark mode, "星云效果" switch: on = nebulae, dust lanes, motes and starlight; off = clear sky (galactic band,
@@ -793,7 +793,7 @@ final class WikiGraphSim: ObservableObject {
     enum Drag { case node(i: Int, x: Double, y: Double), pan(px: Double, py: Double) }
     var drag: Drag?
     var pointers: [ObjectIdentifier: CGPoint] = [:], pointerOrder: [ObjectIdentifier] = []
-    var pinch: (d0: Double, z0: Double, mx: Double, my: Double, px: Double, py: Double)?
+    var pinch: (d0: Double, z0: Double, wx: Double, wy: Double)?
     var pending: (p: CGPoint, time: Date, hit: Int?)?
     var pinched = false, lastTap: Date?
     /// 选中标签在屏幕上的命中矩形（由画布每帧写入），以及点标签的回调。
@@ -827,7 +827,11 @@ final class WikiGraphSim: ObservableObject {
         if let pr = pinchState() {
             let (a, b) = pr
             let mx = (Double(a.x) + Double(b.x)) / 2, my = (Double(a.y) + Double(b.y)) / 2
-            pinch = (max(1, hypot(Double(b.x - a.x), Double(b.y - a.y))), Z, mx, my, panX, panY)
+            // Remember the world point under the fingers: the pinch keeps it
+            // there, so the graph grows around the pinch, not the screen.
+            let wx = (mx - Double(size.width) / 2 - panX) / Z
+            let wy = (my - Double(size.height) / 2 - panY) / Z
+            pinch = (max(1, hypot(Double(b.x - a.x), Double(b.y - a.y))), Z, wx, wy)
             pending = nil; drag = nil; pinched = true
             return
         }
@@ -853,11 +857,12 @@ final class WikiGraphSim: ObservableObject {
         if let pc = pinch, let pr = pinchState() {
             let (a, b) = pr
             let mx = (Double(a.x) + Double(b.x)) / 2, my = (Double(a.y) + Double(b.y)) / 2
-            // Scale around the graph centre, but let the centroid move the
-            // graph: two fingers moving together pan 1:1.
-            Z = min(8, max(0.12, pc.z0 * hypot(Double(b.x - a.x), Double(b.y - a.y)) / pc.d0))
-            panX = pc.px + (mx - pc.mx)
-            panY = pc.py + (my - pc.my)
+            let z = min(8, max(0.12, pc.z0 * hypot(Double(b.x - a.x), Double(b.y - a.y)) / pc.d0))
+            // Keep the anchor under the (moving) midpoint: scale changes
+            // around the fingers and two-finger pan stays 1:1 with them.
+            Z = z
+            panX = mx - Double(size.width) / 2 - pc.wx * z
+            panY = my - Double(size.height) / 2 - pc.wy * z
             return
         }
         if pinched { return }
@@ -1329,48 +1334,128 @@ private struct Painter {
 /// UIKit touch view, so pinch, drag and tap follow exactly the same rules as the Page.
 struct TouchLayer: UIViewRepresentable {
     let sim: WikiGraphSim
-    func makeUIView(context: Context) -> TouchView { let v = TouchView(); v.sim = sim; v.isMultipleTouchEnabled = true; v.backgroundColor = .clear; return v }
-    func updateUIView(_ v: TouchView, context: Context) { v.sim = sim }
+    /// True only while this graph page is the one on screen; a pushed note
+    /// must keep its system edge-back gesture.
+    let blocksBackSwipe: Bool
+
+    func makeUIView(context: Context) -> TouchView {
+        let v = TouchView()
+        v.sim = sim
+        v.blocksBackSwipe = blocksBackSwipe
+        v.isMultipleTouchEnabled = true
+        v.backgroundColor = .clear
+        return v
+    }
+
+    func updateUIView(_ v: TouchView, context: Context) {
+        v.sim = sim
+        v.blocksBackSwipe = blocksBackSwipe
+    }
 
     final class TouchView: UIView, SidebarDrawerPanExcluding {
         weak var sim: WikiGraphSim?
         private weak var scroll: UIScrollView?
         private weak var popGesture: UIGestureRecognizer?
+        private weak var popNavigation: UINavigationController?
+        private var popDelegate: PopGuardDelegate?
+        private var originalPopDelegate: UIGestureRecognizerDelegate?
+
+        var blocksBackSwipe = false {
+            didSet {
+                guard blocksBackSwipe != oldValue else { return }
+                if blocksBackSwipe { installPopGuard() } else { releasePopGuard() }
+            }
+        }
+
         private func enclosingScroll() -> UIScrollView? { var v = superview; while let s = v { if let sc = s as? UIScrollView { return sc }; v = s.superview }; return nil }
 
         /// The graph is a pan surface: the system edge-swipe back must not
         /// steal a drag that starts near the left edge and pop the page.
-        private func disablePopGesture() {
-            if popGesture == nil {
-                var responder: UIResponder? = self
-                while let current = responder {
-                    if let nav = current as? UINavigationController {
-                        popGesture = nav.interactivePopGestureRecognizer
-                        break
-                    }
-                    if let vc = current as? UIViewController,
-                       let nav = vc.navigationController {
-                        popGesture = nav.interactivePopGestureRecognizer
-                        break
-                    }
-                    responder = current.next
-                }
+        ///
+        /// `isEnabled(false)` alone is not enough: SwiftUI's navigation stack
+        /// re-enables its pop recognizer later (device 2026-11-30: rightward
+        /// pans on the graph still popped). Keep a delegate on the recognizer
+        /// that vetoes `shouldBegin` while this view is on screen and forward
+        /// everything else to the original delegate, so the note page above
+        /// the graph keeps its normal edge gesture.
+        private func installPopGuard() {
+            guard window != nil else { return }
+            if popNavigation == nil { popNavigation = enclosingNavigation() }
+            guard let navigation = popNavigation,
+                  let gesture = navigation.interactivePopGestureRecognizer
+            else { return }
+            popGesture = gesture
+            if popDelegate == nil { popDelegate = PopGuardDelegate(owner: self) }
+            if gesture.delegate !== popDelegate {
+                originalPopDelegate = gesture.delegate
+                gesture.delegate = popDelegate
             }
-            popGesture?.isEnabled = false
+            gesture.isEnabled = false
+        }
+
+        private func releasePopGuard() {
+            popGesture?.delegate = originalPopDelegate
+            popGesture?.isEnabled = true
+            popGesture = nil
+            popNavigation = nil
+            originalPopDelegate = nil
+        }
+
+        func originalShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
+            originalPopDelegate?.gestureRecognizerShouldBegin?(gesture) ?? true
+        }
+
+        func originalShouldReceive(_ gesture: UIGestureRecognizer, _ touch: UITouch) -> Bool {
+            originalPopDelegate?.gestureRecognizer?(gesture, shouldReceive: touch) ?? true
+        }
+
+        func originalShouldRecognizeSimultaneously(
+            _ gesture: UIGestureRecognizer,
+            _ other: UIGestureRecognizer
+        ) -> Bool {
+            originalPopDelegate?.gestureRecognizer?(gesture, shouldRecognizeSimultaneouslyWith: other) ?? false
+        }
+
+        private func enclosingNavigation() -> UINavigationController? {
+            var responder: UIResponder? = self
+            while let current = responder {
+                if let nav = current as? UINavigationController { return nav }
+                if let vc = current as? UIViewController,
+                   let nav = vc.navigationController { return nav }
+                responder = current.next
+            }
+            guard let root = window?.rootViewController else { return nil }
+            return Self.navigation(in: root, depth: 0)
+        }
+
+        private static func navigation(
+            in controller: UIViewController,
+            depth: Int
+        ) -> UINavigationController? {
+            guard depth < 6 else { return nil }
+            if let nav = controller as? UINavigationController { return nav }
+            if let nav = controller.navigationController { return nav }
+            if let presented = controller.presentedViewController,
+               let nav = navigation(in: presented, depth: depth + 1) { return nav }
+            for child in controller.children {
+                if let nav = navigation(in: child, depth: depth + 1) { return nav }
+            }
+            return nil
         }
 
         override func didMoveToWindow() {
             super.didMoveToWindow()
             if window == nil {
-                popGesture?.isEnabled = true
-                popGesture = nil
-            } else {
-                disablePopGesture()
+                releasePopGuard()
+            } else if blocksBackSwipe {
+                installPopGuard()
             }
         }
 
         override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
-            disablePopGesture()
+            // Re-assert the guard: a navigation layout pass may have replaced
+            // the delegate or flipped `isEnabled` back on.
+            if blocksBackSwipe { installPopGuard() }
             if scroll == nil { scroll = enclosingScroll() }
             scroll?.isScrollEnabled = false   // the graph owns this gesture
             for t in touches { sim?.touchDown(ObjectIdentifier(t), t.location(in: self)) }
@@ -1381,6 +1466,35 @@ struct TouchLayer: UIViewRepresentable {
         private func finish(_ touches: Set<UITouch>) {
             for t in touches { sim?.touchUp(ObjectIdentifier(t)) }
             if sim?.pointers.isEmpty ?? true { scroll?.isScrollEnabled = true }
+        }
+
+        final class PopGuardDelegate: NSObject, UIGestureRecognizerDelegate {
+            weak var owner: TouchView?
+            init(owner: TouchView) { self.owner = owner }
+
+            func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
+                guard let owner, owner.blocksBackSwipe, owner.window != nil else {
+                    return owner?.originalShouldBegin(gesture) ?? true
+                }
+                return false
+            }
+
+            func gestureRecognizer(
+                _ gesture: UIGestureRecognizer,
+                shouldReceive touch: UITouch
+            ) -> Bool {
+                guard let owner, owner.blocksBackSwipe, owner.window != nil else {
+                    return owner?.originalShouldReceive(gesture, touch) ?? true
+                }
+                return false
+            }
+
+            func gestureRecognizer(
+                _ gesture: UIGestureRecognizer,
+                shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer
+            ) -> Bool {
+                owner?.originalShouldRecognizeSimultaneously(gesture, other) ?? false
+            }
         }
     }
 }
@@ -1454,7 +1568,7 @@ struct WikiGraphCanvas: View {
                         var p = Painter(sim: sim, ctx: ctx)
                         if sim.dark { p.drawCosmos(size: size) } else { p.drawLight(size: size) }
                     }
-                    TouchLayer(sim: sim)
+                    TouchLayer(sim: sim, blocksBackSwipe: isActive)
                     // 标签的点击由触摸层的 labelRect 命中处理（UIKit 层在上）。
                     if let sel = sim.selected, sim.Z >= 0.35, sim.labelAlpha > 0.02 {
                         selectedLabel(sel)

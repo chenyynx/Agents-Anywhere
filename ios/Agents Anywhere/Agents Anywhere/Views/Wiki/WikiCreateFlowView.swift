@@ -778,50 +778,24 @@ struct WikiCreateFlowView: View {
     private var locationSection: some View {
         VStack(alignment: .leading, spacing: 8) {
             sectionHeader("位置")
-            locationCard
+            locationFields
                 .padding(.horizontal, WikiStyle.inset)
         }
     }
 
-    private var locationCard: some View {
+    /// 位置区不用白卡：一条米色路径标签夹在两组平面行之间。
+    private var locationFields: some View {
         VStack(spacing: 0) {
-            deviceMenu
-
-            locationField("文件夹") {
-                TextField("~/AgentsAnywhere/wiki", text: $root)
-                    .font(WikiStyle.mono(13.5))
-                    .foregroundStyle(WikiStyle.ink(scheme))
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .focused($focusedField, equals: .root)
-            }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 12)
-
+            deviceRow
             hairline
-
-            locationField("名称") {
-                TextField("我的 Wiki", text: $name)
-                    .font(WikiStyle.font(15.5))
-                    .foregroundStyle(WikiStyle.ink(scheme))
-                    .focused($focusedField, equals: .name)
-            }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 12)
-        }
-        .background {
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .fill(WikiStyle.card(scheme))
-                .shadow(color: AppTheme.controlShadow(scheme), radius: 12, x: 0, y: 5)
-        }
-        .overlay {
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .strokeBorder(WikiStyle.cardBorder(scheme), lineWidth: 1 / UIScreen.main.scale)
+            pathStrip
+                .padding(.vertical, 8)
+            hairline
+            nameRow
         }
     }
 
-    /// 设备条：一条米色标签带，像文件夹正面贴的目的地标签。
-    private var deviceMenu: some View {
+    private var deviceRow: some View {
         Menu {
             ForEach(connectors) { connector in
                 Button {
@@ -837,69 +811,70 @@ struct WikiCreateFlowView: View {
             }
         } label: {
             HStack(spacing: 8) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("设备")
-                        .font(WikiStyle.font(12))
-                        .foregroundStyle(WikiStyle.header(scheme))
-                    HStack(spacing: 6) {
-                        Circle()
-                            .fill(
-                                deviceOnline
-                                    ? WikiStyle.green(scheme)
-                                    : WikiStyle.secondary(scheme).opacity(0.45)
-                            )
-                            .frame(width: 6, height: 6)
-                        Text(connectorName ?? "选择设备")
-                            .font(WikiStyle.font(15, weight: .medium))
-                            .foregroundStyle(WikiStyle.ink(scheme))
-                            .lineLimit(1)
-                    }
-                }
+                Text("设备")
+                    .font(WikiStyle.font(13))
+                    .foregroundStyle(WikiStyle.header(scheme))
                 Spacer(minLength: 8)
+                Circle()
+                    .fill(
+                        deviceOnline
+                            ? WikiStyle.green(scheme)
+                            : WikiStyle.secondary(scheme).opacity(0.45)
+                    )
+                    .frame(width: 6, height: 6)
+                Text(connectorName ?? "选择设备")
+                    .font(WikiStyle.font(15.5))
+                    .foregroundStyle(WikiStyle.ink(scheme))
+                    .lineLimit(1)
                 Image(systemName: "chevron.up.chevron.down")
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(WikiStyle.secondary(scheme))
             }
-            .padding(.horizontal, 16)
-            .frame(height: 52)
-            .background {
-                WikiStyle.folderGradient(scheme)
-                    .clipShape(
-                        UnevenRoundedRectangle(
-                            topLeadingRadius: 20,
-                            topTrailingRadius: 20,
-                            style: .continuous
-                        )
-                    )
-            }
+            .padding(.vertical, 12)
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
-        .overlay(alignment: .bottom) {
-            Rectangle()
-                .fill(WikiStyle.hairline(scheme))
-                .frame(height: 0.5)
+    }
+
+    private var pathStrip: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "folder")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(WikiStyle.text300(scheme))
+            TextField("~/AgentsAnywhere/wiki", text: $root)
+                .font(WikiStyle.mono(13.5))
+                .foregroundStyle(WikiStyle.ink(scheme))
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .focused($focusedField, equals: .root)
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 44)
+        .background {
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(WikiStyle.folderGradient(scheme))
         }
     }
 
-    private func locationField<Content: View>(
-        _ label: String,
-        @ViewBuilder content: () -> Content
-    ) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(label)
-                .font(WikiStyle.font(12))
+    private var nameRow: some View {
+        HStack(spacing: 8) {
+            Text("名称")
+                .font(WikiStyle.font(13))
                 .foregroundStyle(WikiStyle.header(scheme))
-            content()
+            Spacer(minLength: 8)
+            TextField("我的 Wiki", text: $name)
+                .font(WikiStyle.font(15.5))
+                .foregroundStyle(WikiStyle.ink(scheme))
+                .multilineTextAlignment(.trailing)
+                .focused($focusedField, equals: .name)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.vertical, 12)
     }
 
     private var hairline: some View {
         Rectangle()
             .fill(WikiStyle.hairline(scheme))
             .frame(height: 0.5)
-            .padding(.leading, 16)
     }
 
     private var connectorName: String? {

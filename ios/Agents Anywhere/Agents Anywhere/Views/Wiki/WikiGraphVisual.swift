@@ -798,6 +798,8 @@ final class WikiGraphSim: ObservableObject {
     var pinched = false, lastTap: Date?
     /// 选中标签在屏幕上的命中矩形（由画布每帧写入），以及点标签的回调。
     var labelRect: CGRect?
+    /// 选中标签纸卡的文字宽度：贴合文字，最长 240（超出时中间截断）。
+    var labelCardTextWidth: CGFloat = 0
     var onOpen: ((Int) -> Void)?
     @Published var hintHidden = false
 
@@ -1490,7 +1492,9 @@ struct WikiGraphCanvas: View {
             .foregroundStyle(WikiStyle.ink(scheme))
             .lineLimit(1)
             .truncationMode(.middle)
-            .frame(maxWidth: 240, alignment: .leading)
+            // Explicit width: a lone maxWidth in the ZStack eats all 240pt,
+            // which stretched a five-letter title across the screen.
+            .frame(width: sim.labelCardTextWidth, alignment: .leading)
             .padding(.horizontal, 9)
             .padding(.vertical, 5)
             .background(
@@ -1519,13 +1523,18 @@ struct WikiGraphCanvas: View {
     private func updateLabelRect() {
         guard let sel = sim.selected, sim.Z >= 0.35, sim.labelAlpha > 0.02 else {
             sim.labelRect = nil
+            sim.labelCardTextWidth = 0
             return
         }
         let text = sim.displayName(sel) as NSString
         let base = UIFont(name: "AnthropicSansMobileVariable-TextRegular", size: 11)
             ?? UIFont.systemFont(ofSize: 11, weight: .medium)
         let font = UIFontMetrics(forTextStyle: .body).scaledFont(for: base)
-        let width = min(text.size(withAttributes: [.font: font]).width, 240)
+        // 4pt of slack: SwiftUI renders the medium weight a hair wider than
+        // this regular-weight measurement, and an exact frame would truncate
+        // a short title that should have fit.
+        let width = min(text.size(withAttributes: [.font: font]).width + 4, 240)
+        sim.labelCardTextWidth = width
         sim.labelRect = CGRect(
             x: CGFloat(sim.originX + sim.x[sel] * sim.Z + 6),
             y: CGFloat(sim.originY + sim.y[sel] * sim.Z + 8),

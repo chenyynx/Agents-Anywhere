@@ -62,7 +62,8 @@ final class WikiGraphSim: ObservableObject {
     var dA: [Double] = [], dR: [Double] = [], dSize: [Double] = [], dAlpha: [Double] = [], dPh: [Double] = [], dTopic: [Int] = []
 
     private(set) var hub = 0
-    @Published private(set) var selected = 0
+    /// Nothing is selected on entry: the label only appears after a tap.
+    @Published private(set) var selected: Int?
 
     // view state
     var rot = 0.0, spin = 0.018, panX = 0.0, panY = 0.0, t = 0.0
@@ -73,13 +74,14 @@ final class WikiGraphSim: ObservableObject {
     var reduceMotion = false { didSet { if reduceMotion { spin = 0 } } }
     enum Drag {
         case node(i: Int, x: Double, y: Double)
-        case space(angle: Double, px: Double, py: Double, time: Date)
-        /// Free, unbounded pan: used while zoomed, where the prototype's
-        /// rotate-and-recenter would fight the zoom.
+        /// Free, unbounded pan, like the source graph: the canvas has no edges,
+        /// so the graph can be dragged partly or fully off screen at any zoom.
         case pan(px: Double, py: Double)
     }
     var drag: Drag?
     var demoClock: Double? = 0, demoStart: (Double, Double)?
+    private var tapStart: CGPoint?
+    private var tapMoved = false
 
     static let radius = 166.0
 
@@ -136,7 +138,7 @@ final class WikiGraphSim: ObservableObject {
             addEdge(i, j, hypot(rx[i] - rx[j], ry[i] - ry[j]), 1, (R.next() - 0.5) * 0.5)
         }
         let h = groups[0][0]
-        hub = h; selected = h
+        hub = h
         rx[h] = 6; ry[h] = -4; x[h] = 6; y[h] = -4; radius[h] = 4.6; name[h] = "MOC-数字花园索引"
         for _ in 0..<34 {
             let g = groups[Int(R.next() * Double(groups.count))], j = g[Int(R.next() * Double(g.count))]
@@ -169,18 +171,13 @@ final class WikiGraphSim: ObservableObject {
         lastTime = now
         runDemo(dt)
         for _ in 0..<3 { step(dt / 3) }
-        // The prototype recenters after every drag. Keep that at 1×, but once
-        // zoomed the user is inspecting a region: the pan must stay put.
-        if zoom <= 1.001 {
-            panX *= pow(0.92, dt * 60); panY *= pow(0.92, dt * 60)
-        }
     }
 
     private func step(_ dt: Double) {
         guard dt > 0 else { return }
         t += dt
         let idleSpin = reduceMotion ? 0 : 0.018
-        if case .space = drag {} else { rot += spin * dt; spin += (idleSpin - spin) * min(1, dt * 0.8) }
+        rot += spin * dt; spin += (idleSpin - spin) * min(1, dt * 0.8)
         let flow = reduceMotion ? 0.0 : 1.0, c = cos(rot), s = sin(rot)
         for i in rx.indices {
             var tx = rx[i] * c - ry[i] * s, ty = rx[i] * s + ry[i] * c
@@ -224,9 +221,12 @@ final class WikiGraphSim: ObservableObject {
     /// `px`/`py` are world coordinates; the hit radius stays ~18 pt on screen
     /// at any zoom, so zoomed-in nodes are not harder to tap.
     func hitTest(_ px: Double, _ py: Double) -> Int? {
-        let threshold = 18.0 / zoom
+        // Keep taps easy when zoomed in, but do not let the hit radius swallow
+        // the whole graph when zoomed far out (that would make it impossible to
+        // start a pan anywhere).
+        let threshold = min(18.0 / zoom, 18.0)
         var best: Int?, bd = threshold * threshold
-        let bonus = 60.0 / (zoom * zoom)
+        let bonus = min(60.0 / (zoom * zoom), 60.0)
         for i in rx.indices {
             let d = (x[i] - px) * (x[i] - px) + (y[i] - py) * (y[i] - py) - (core[i] || i == hub ? bonus : 0)
             if d < bd { bd = d; best = i }
@@ -240,10 +240,9 @@ final class WikiGraphSim: ObservableObject {
         let gx = (Double(p.x - origin.x)) / zoom, gy = (Double(p.y - origin.y)) / zoom
         if let i = hitTest(gx, gy) {
             drag = .node(i: i, x: gx, y: gy); select(i)
-        } else if zoom > 1.001 {
-            drag = .pan(px: Double(p.x), py: Double(p.y))
         } else {
-            drag = .space(angle: atan2(gy, gx), px: Double(p.x), py: Double(p.y), time: now); spin = 0
+            drag = .pan(px: Double(p.x), py: Double(p.y))
+            tapStart = p; tapMoved = false
         }
     }
 
@@ -252,14 +251,11 @@ final class WikiGraphSim: ObservableObject {
         case .node(let i, _, _):
             drag = .node(i: i, x: Double(p.x - origin.x) / zoom, y: Double(p.y - origin.y) / zoom)
         case .pan(let px, let py):
+            if let s = tapStart, hypot(Double(p.x - s.x), Double(p.y - s.y)) > 6 {
+                tapMoved = true
+            }
             panX += Double(p.x) - px; panY += Double(p.y) - py
             drag = .pan(px: Double(p.x), py: Double(p.y))
-        case .space(let a0, let px, let py, let t0):
-            let a = atan2(Double(p.y - origin.y), Double(p.x - origin.x)), da = atan2(sin(a - a0), cos(a - a0))
-            let dt = max(0.008, now.timeIntervalSince(t0))
-            rot += da; spin = da / dt * 0.6
-            panX += (Double(p.x) - px) * 0.12; panY += (Double(p.y) - py) * 0.12
-            drag = .space(angle: a, px: Double(p.x), py: Double(p.y), time: now)
         case nil: break
         }
     }
@@ -267,7 +263,9 @@ final class WikiGraphSim: ObservableObject {
     /// Pinch zoom anchored at the gesture centroid: the world point under the
     /// fingers stays put while the scale changes.
     func setZoom(_ raw: Double, anchor p: CGPoint, origin: CGPoint) {
-        let z = min(max(raw, 0.6), 3.0)
+        // Obsidian-like range: the whole graph shrinks to a thumbnail or a
+        // single note fills the screen.
+        let z = min(max(raw, 0.05), 8.0)
         guard z != zoom else { return }
         let wx = (Double(p.x - origin.x) - panX) / zoom
         let wy = (Double(p.y - origin.y) - panY) / zoom
@@ -276,12 +274,24 @@ final class WikiGraphSim: ObservableObject {
         panY = Double(p.y - origin.y) - wy * z
     }
 
-    func end() { drag = nil }
+    /// Tapping empty space (no drag) clears the selection, like the source graph.
+    func end() {
+        if case .pan = drag, !tapMoved { selected = nil }
+        drag = nil
+        tapStart = nil
+    }
+
+    /// Two-finger gestures cancel the one-finger drag without treating the
+    /// touch as a tap (which would clear the selection).
+    func cancelDrag() {
+        drag = nil
+        tapStart = nil
+    }
 
     func select(_ i: Int) { if selected != i { selected = i } }
 
     func displayName(_ i: Int) -> String { name[i].isEmpty ? "\(wikiGraphTopics[topic[i]].name) · 笔记 \(i)" : name[i] }
-    var selectedLinks: Int { adjacency[selected].count }
+    var selectedLinks: Int { selected.map { adjacency[$0].count } ?? 0 }
     var noteCount: Int { rx.count }
     var edgeCount: Int { ea.count }
 }
@@ -322,12 +332,14 @@ private extension WikiGraphSim {
         }
 
         // the selected note's links, drawn darker
-        let sel = selected, ps = CGPoint(x: X + x[sel] * z, y: Y + y[sel] * z)
-        let selColor = sel == hub ? hubColor : wikiGraphTopics[topic[sel]].color
-        for e in adjacency[sel] {
-            let o = ea[e] == sel ? eb[e] : ea[e], po = CGPoint(x: X + x[o] * z, y: Y + y[o] * z)
-            var p = Path(); p.move(to: ps); p.addLine(to: po)
-            ctx.stroke(p, with: .linearGradient(Gradient(colors: [selColor.opacity(0.6), selColor.opacity(0.1)]), startPoint: ps, endPoint: po), lineWidth: 0.6 * z)
+        if let sel = selected {
+            let ps = CGPoint(x: X + x[sel] * z, y: Y + y[sel] * z)
+            let selColor = sel == hub ? hubColor : wikiGraphTopics[topic[sel]].color
+            for e in adjacency[sel] {
+                let o = ea[e] == sel ? eb[e] : ea[e], po = CGPoint(x: X + x[o] * z, y: Y + y[o] * z)
+                var p = Path(); p.move(to: ps); p.addLine(to: po)
+                ctx.stroke(p, with: .linearGradient(Gradient(colors: [selColor.opacity(0.6), selColor.opacity(0.1)]), startPoint: ps, endPoint: po), lineWidth: 0.6 * z)
+            }
         }
 
         // dust ring: unlinked notes, bucketed by color and alpha so it stays a handful of fills
@@ -347,27 +359,30 @@ private extension WikiGraphSim {
         }
 
         // notes: plain dots, one path per color (core notes fully opaque)
+        let selIndex = selected ?? -1
         var dots = Array(repeating: Path(), count: wikiGraphTopics.count * 2)
         for i in rx.indices where i != hub {
-            let r = radius[i] * (i == sel ? 1.6 : 1) * z
+            let r = radius[i] * (i == selIndex ? 1.6 : 1) * z
             dots[topic[i] * 2 + (core[i] ? 1 : 0)].addEllipse(in: CGRect(x: X + x[i] * z - r, y: Y + y[i] * z - r, width: r * 2, height: r * 2))
         }
         for (k, p) in dots.enumerated() { ctx.fill(p, with: .color(wikiGraphTopics[k / 2].color(k % 2 == 1 ? 1 : 0.88))) }
         let hr = radius[hub] * z
         ctx.fill(Path(ellipseIn: CGRect(x: X + x[hub] * z - hr, y: Y + y[hub] * z - hr, width: hr * 2, height: hr * 2)), with: .color(hubColor))
 
-        // selected note label: plain AA text, no capsule. Base size follows the
-        // canvas, then scales with the graph zoom so labels stay attached to
-        // the notes they describe.
-        let shortSide = Double(min(size.width, size.height))
-        let fontSize = min(max(shortSide / 390 * 11, 10), 13) * z
-        let inset = fontSize / 11
-        let label = ctx.resolve(
-            Text(displayName(sel))
-                .font(WikiStyle.font(CGFloat(fontSize), weight: .medium))
-                .foregroundColor(WikiStyle.ink(scheme))
-        )
-        ctx.draw(label, at: CGPoint(x: ps.x + 10 * inset, y: ps.y + 12 * inset), anchor: .topLeading)
+        // Only a selected note gets a label: no selection, no text. The size is
+        // fixed to the view (not the zoom) and small, like the source graph —
+        // zooming shows more of the graph instead of giant labels.
+        if let sel = selected, z >= 0.35 {
+            let ps = CGPoint(x: X + x[sel] * z, y: Y + y[sel] * z)
+            let shortSide = Double(min(size.width, size.height))
+            let fontSize = min(max(shortSide / 390 * 10, 9), 11)
+            let label = ctx.resolve(
+                Text(displayName(sel))
+                    .font(WikiStyle.font(CGFloat(fontSize), weight: .medium))
+                    .foregroundColor(WikiStyle.ink(scheme))
+            )
+            ctx.draw(label, at: CGPoint(x: ps.x + 8, y: ps.y + 10), anchor: .topLeading)
+        }
     }
 }
 
@@ -430,7 +445,9 @@ struct WikiGraphCanvas: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var touching = false
     @State private var pinching = false
+    @State private var rotating = false
     @State private var zoomBase: Double?
+    @State private var rotationBase: Double?
     @State private var frameProbe = WikiGraphFrameProbe()
 
     var body: some View {
@@ -448,7 +465,7 @@ struct WikiGraphCanvas: View {
             .gesture(
                 DragGesture(minimumDistance: 0)
                     .onChanged { v in
-                        guard !pinching else { return }
+                        guard !pinching, !rotating else { return }
                         let o = CGPoint(x: Double(origin.x) + sim.panX, y: Double(origin.y) + sim.panY)
                         if !touching { touching = true; sim.begin(at: v.startLocation, origin: o, now: .now) }
                         sim.move(to: v.location, origin: o, now: .now)
@@ -460,7 +477,7 @@ struct WikiGraphCanvas: View {
                     .onChanged { v in
                         if !pinching {
                             pinching = true
-                            sim.end()
+                            sim.cancelDrag()
                         }
                         if zoomBase == nil { zoomBase = sim.zoom }
                         let anchor = CGPoint(
@@ -476,12 +493,31 @@ struct WikiGraphCanvas: View {
                         sim.end()
                     }
             )
+            .simultaneousGesture(
+                RotateGesture()
+                    .onChanged { v in
+                        if !rotating {
+                            rotating = true
+                            sim.cancelDrag()
+                            sim.spin = 0
+                            rotationBase = sim.rot
+                        }
+                        sim.rot = (rotationBase ?? sim.rot) + v.rotation.radians
+                    }
+                    .onEnded { _ in
+                        rotating = false
+                        rotationBase = nil
+                    }
+            )
         }
         .onAppear { sim.reduceMotion = reduceMotion }
         .onChange(of: reduceMotion) { _, v in sim.reduceMotion = v }
         .accessibilityElement()
         .accessibilityLabel("关系图谱，\(sim.noteCount) 篇笔记")
-        .accessibilityValue("已选中 \(sim.displayName(sim.selected))，链接 \(sim.selectedLinks) 篇")
+        .accessibilityValue(
+            sim.selected.map { "已选中 \(sim.displayName($0))，链接 \(sim.selectedLinks) 篇" }
+                ?? "未选中笔记"
+        )
         .accessibilityAddTraits(.allowsDirectInteraction)
     }
 }
@@ -550,50 +586,66 @@ struct WikiGraphInfoPanel: View {
 
 }
 
-/// 底部常驻的选中行：告诉用户当前点的是哪篇、链接几篇，并承接「打开」。
-/// 只有一条发丝线，不做卡片。
+/// 选中节点的信息：一张浮在页面上的纸片，不像设置行那样贴满整宽。
+/// 整张纸片可点，右侧是陶土色文字按钮，和 Wiki 的纸物件语言一致。
 struct WikiGraphSelectionBar: View {
     @ObservedObject var sim: WikiGraphSim
     let onOpen: () -> Void
 
     @Environment(\.colorScheme) private var scheme
 
-    private var selectedTopic: WikiGraphTopic { wikiGraphTopics[sim.topic[sim.selected]] }
+    private var selectedTopic: WikiGraphTopic? {
+        sim.selected.map { wikiGraphTopics[sim.topic[$0]] }
+    }
 
     var body: some View {
-        VStack(spacing: 0) {
-            Rectangle()
-                .fill(WikiStyle.cardBorder(scheme))
-                .frame(height: 1 / UIScreen.main.scale)
-            HStack(spacing: 12) {
-                Circle()
-                    .fill(sim.selected == sim.hub ? hubColor : selectedTopic.color)
-                    .frame(width: 9, height: 9)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(sim.displayName(sim.selected))
-                        .font(WikiStyle.font(15))
-                        .foregroundStyle(WikiStyle.ink(scheme))
-                        .lineLimit(1)
-                    Text("链接 \(sim.selectedLinks) 篇 · \(selectedTopic.name)")
-                        .font(WikiStyle.font(13))
-                        .foregroundStyle(WikiStyle.secondary(scheme))
+        if let selection = sim.selected, let topic = selectedTopic {
+            Button(action: onOpen) {
+                HStack(spacing: 10) {
+                    Circle()
+                        .fill(selection == sim.hub ? hubColor : topic.color)
+                        .frame(width: 8, height: 8)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(sim.displayName(selection))
+                            .font(WikiStyle.font(15, weight: .medium))
+                            .foregroundStyle(WikiStyle.ink(scheme))
+                            .lineLimit(1)
+                        Text("\(sim.selectedLinks) 条链接 · \(topic.name)")
+                            .font(WikiStyle.font(12))
+                            .foregroundStyle(WikiStyle.secondary(scheme))
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 10)
+                    HStack(spacing: 3) {
+                        Text("打开")
+                            .font(WikiStyle.font(13, weight: .medium))
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 11, weight: .semibold))
+                    }
+                    .foregroundStyle(WikiStyle.accent)
                 }
-                Spacer(minLength: 8)
-                Button(action: onOpen) {
-                    Text("打开")
-                        .font(WikiStyle.font(13, weight: .medium))
-                        .foregroundStyle(WikiStyle.prominentLabel(scheme))
-                        .padding(.horizontal, 16)
-                        .frame(height: 34)
-                        .background(Capsule().fill(WikiStyle.prominentFill(scheme)))
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("打开笔记")
+                .padding(.horizontal, 16)
+                .frame(height: 58)
+                .background(
+                    RoundedRectangle(cornerRadius: 20, style: .continuous)
+                        .fill(WikiStyle.card(scheme))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 20, style: .continuous)
+                        .strokeBorder(WikiStyle.cardBorder(scheme), lineWidth: 1 / UIScreen.main.scale)
+                )
+                .shadow(
+                    color: .black.opacity(scheme == .dark ? 0.30 : 0.05),
+                    radius: 12,
+                    x: 0,
+                    y: 4
+                )
             }
-            .padding(.horizontal, 20)
-            .frame(height: 56)
+            .buttonStyle(.plain)
+            .padding(.horizontal, 16)
+            .padding(.bottom, 8)
+            .accessibilityLabel("打开笔记 \(sim.displayName(selection))")
         }
-        .background(WikiStyle.background(scheme))
     }
 }
 

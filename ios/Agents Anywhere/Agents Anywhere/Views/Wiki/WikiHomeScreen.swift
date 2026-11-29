@@ -34,7 +34,7 @@ struct WikiHomeScreen: View {
             }
             .padding(.horizontal, WikiStyle.inset)
             .padding(.top, 8)
-            .padding(.bottom, 30)
+            .padding(.bottom, 100)
         }
         .background(WikiStyle.background(scheme).ignoresSafeArea())
         .refreshable { await model.refresh() }
@@ -423,6 +423,7 @@ struct WikiLooseNoteCard: View {
                 .frame(width: proxy.size.width, height: proxy.size.height, alignment: .topLeading)
             }
             .aspectRatio(1, contentMode: .fit)
+            .clipShape(RoundedRectangle(cornerRadius: WikiStyle.cardRadius, style: .continuous))
             .background {
                 WikiPaperCard(
                     scheme: scheme,
@@ -451,6 +452,7 @@ struct WikiLooseNoteCard: View {
                 .padding(5)
         }
         .frame(height: 70)
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .allowsHitTesting(false)
         .accessibilityHidden(true)
     }
@@ -503,6 +505,7 @@ struct WikiLooseNoteCard: View {
                 .allowsHitTesting(false)
             }
         }
+        .clipShape(shape)
         .overlay(alignment: .topTrailing) {
             WikiFoldFlap(scheme: scheme, size: 7, edge: WikiStyle.hairline(scheme))
         }

@@ -582,8 +582,8 @@ final class WikiGraphSim: ObservableObject {
         if ti < 3 { ti = max(ti, 3); welcome(0.0001) }
         if let pr = pinchState() {
             let (a, b) = pr
-            let mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2
-            pinch = (max(1, hypot(b.x - a.x, b.y - a.y)), Z, mx, my, panX, panY)
+            let mx = (Double(a.x) + Double(b.x)) / 2, my = (Double(a.y) + Double(b.y)) / 2
+            pinch = (max(1, hypot(Double(b.x - a.x), Double(b.y - a.y))), Z, mx, my, panX, panY)
             pending = nil; drag = nil; pinched = true
             return
         }
@@ -608,10 +608,10 @@ final class WikiGraphSim: ObservableObject {
         pointers[id] = p
         if let pc = pinch, let pr = pinchState() {
             let (a, b) = pr
-            let mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2
+            let mx = (Double(a.x) + Double(b.x)) / 2, my = (Double(a.y) + Double(b.y)) / 2
             // Scale around the graph centre, but let the centroid move the
             // graph: two fingers moving together pan 1:1.
-            Z = min(8, max(0.12, pc.z0 * hypot(b.x - a.x, b.y - a.y) / pc.d0))
+            Z = min(8, max(0.12, pc.z0 * hypot(Double(b.x - a.x), Double(b.y - a.y)) / pc.d0))
             panX = pc.px + (mx - pc.mx)
             panY = pc.py + (my - pc.my)
             return

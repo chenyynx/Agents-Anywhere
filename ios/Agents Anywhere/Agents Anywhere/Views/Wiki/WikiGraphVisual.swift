@@ -560,6 +560,12 @@ final class WikiGraphSim: ObservableObject {
     func reload(graph: WikiGraphData) {
         let savedRot = rot, savedSpin = spin, savedPanX = panX, savedPanY = panY, savedZ = Z
         let savedT = t
+        // The initial paint now opens with the welcome animation; a background
+        // refresh that lands mid-intro must not snap it to the end. `ti == 99`
+        // is the "no intro" sentinel (reload/skip/reduce-motion).
+        let introRunning = ti < 99
+        let savedTi = ti, savedIE = IE, savedIB = IB
+        let savedTag = tagOpacity, savedLabel = labelAlpha
         let selectedPath = selected.flatMap { paths.indices.contains($0) ? paths[$0] : nil }
         var oldRx: [String: Double] = [:], oldRy: [String: Double] = [:]
         var oldX: [String: Double] = [:], oldY: [String: Double] = [:]
@@ -583,8 +589,13 @@ final class WikiGraphSim: ObservableObject {
         for e in ea.indices {
             rest[e] = max(20, hypot(rx[ea[e]] - rx[eb[e]], ry[ea[e]] - ry[eb[e]]))
         }
-        ti = 99; IE = 1; IB = 1; tagOpacity = 1; labelAlpha = 1
-        for i in app.indices { app[i] = 1; arrived[i] = true }
+        if introRunning {
+            ti = savedTi; IE = savedIE; IB = savedIB
+            tagOpacity = savedTag; labelAlpha = savedLabel
+        } else {
+            ti = 99; IE = 1; IB = 1; tagOpacity = 1; labelAlpha = 1
+            for i in app.indices { app[i] = 1; arrived[i] = true }
+        }
         if let selectedPath, let index = paths.firstIndex(of: selectedPath) { select(index) }
     }
 
@@ -715,6 +726,14 @@ final class WikiGraphSim: ObservableObject {
             if !arrived[i] && ti >= arrival[i] { arrived[i] = true; glow[i] = max(glow[i], i == hub ? 0.9 : 0.35 + rnd() * 0.25) }
         }
         IE = smooth((ti - 0.7) / 1.6); IB = smooth((ti - 0.1) / 2.2); tagOpacity = smooth((ti - 2.4) / 0.6)
+        if ti > 6 {
+            // Settle on the same sentinel `reload` uses, so "intro running"
+            // is exactly `ti < 99` (a finished intro must not be mistaken
+            // for an in-flight one when a refresh lands).
+            ti = 99
+            IE = 1; IB = 1; tagOpacity = 1
+            for i in app.indices { app[i] = 1; arrived[i] = true }
+        }
     }
 
     private func settle(_ dt: Double) {

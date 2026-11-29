@@ -221,8 +221,10 @@ struct WikiGraphScreen: View {
     private func loadGraph() async {
         guard !loaded else { return }
         // Paint the last graph immediately, then refresh it in the background.
+        // `load` (not `reload`) on purpose: entering the page always plays the
+        // opening animation, even with cached data.
         if let cached = model.cachedGraphData() {
-            sim.reload(graph: cached)
+            sim.load(graph: cached)
             loadError = nil
             loaded = true
         }

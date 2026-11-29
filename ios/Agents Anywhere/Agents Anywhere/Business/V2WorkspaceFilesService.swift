@@ -39,7 +39,9 @@ struct V2WorkspaceFilesService {
         path: String = ".",
         extensions: [String]? = ["md"],
         includeLinks: Bool = false,
-        includeDirs: Bool = false
+        includeDirs: Bool = false,
+        skipHidden: Bool = true,
+        maxFiles: Int = 20_000
     ) async throws -> V2WorkspaceWalkResult {
         let response = try await connectorAPI.walkWorkspaceFiles(
             connectorId: connectorId,
@@ -47,8 +49,8 @@ struct V2WorkspaceFilesService {
             request: V2WorkspaceWalkRequest(
                 path: path,
                 extensions: extensions,
-                maxFiles: 20_000,
-                skipHidden: true,
+                maxFiles: maxFiles,
+                skipHidden: skipHidden,
                 includeLinks: includeLinks,
                 includeDirs: includeDirs
             )
@@ -136,6 +138,57 @@ struct V2WorkspaceFilesService {
         guard response.ok, let result = response.result else {
             throw V2BusinessError.workspaceFilesUnavailable(
                 message: String(localized: "The file could not be moved to the trash.")
+            )
+        }
+        return result
+    }
+
+    /// Permanently removes one path inside `.trash`; the connector refuses
+    /// everything else, so callers must only pass trash entries.
+    func delete(
+        connectorId: V2ConnectorID,
+        root: String,
+        path: String
+    ) async throws -> V2WorkspacePathResult {
+        let response = try await connectorAPI.deleteWorkspaceFile(
+            connectorId: connectorId,
+            root: ProjectWorkspacePath.requestRoot(root, path: path),
+            request: V2WorkspaceDeleteRequest(path: path)
+        )
+        if let error = response.error, !response.ok { throw error }
+        guard response.ok, let result = response.result else {
+            throw V2BusinessError.workspaceFilesUnavailable(
+                message: String(localized: "The item could not be deleted.")
+            )
+        }
+        return result
+    }
+
+    /// One base64 block of a chunked upload. The caller owns offsets and `eof`.
+    func upload(
+        connectorId: V2ConnectorID,
+        root: String,
+        path: String,
+        offset: Int,
+        dataBase64: String,
+        eof: Bool,
+        overwrite: Bool
+    ) async throws -> V2WorkspaceUploadResult {
+        let response = try await connectorAPI.uploadWorkspaceFile(
+            connectorId: connectorId,
+            root: ProjectWorkspacePath.requestRoot(root, path: path),
+            request: V2WorkspaceUploadRequest(
+                path: path,
+                offset: offset,
+                dataBase64: dataBase64,
+                eof: eof,
+                overwrite: overwrite
+            )
+        )
+        if let error = response.error, !response.ok { throw error }
+        guard response.ok, let result = response.result else {
+            throw V2BusinessError.workspaceFilesUnavailable(
+                message: String(localized: "The file could not be uploaded.")
             )
         }
         return result

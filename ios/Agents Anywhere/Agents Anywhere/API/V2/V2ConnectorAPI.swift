@@ -24,6 +24,8 @@ protocol V2ConnectorAPIProtocol {
     func makeWorkspaceDirectory(connectorId: V2ConnectorID, root: String, request: V2WorkspaceMkdirRequest) async throws -> V2WorkspacePathResponse
     func moveWorkspaceFile(connectorId: V2ConnectorID, root: String, request: V2WorkspaceMoveRequest) async throws -> V2WorkspacePathResponse
     func trashWorkspaceFile(connectorId: V2ConnectorID, root: String, request: V2WorkspaceTrashRequest) async throws -> V2WorkspacePathResponse
+    func deleteWorkspaceFile(connectorId: V2ConnectorID, root: String, request: V2WorkspaceDeleteRequest) async throws -> V2WorkspacePathResponse
+    func uploadWorkspaceFile(connectorId: V2ConnectorID, root: String, request: V2WorkspaceUploadRequest) async throws -> V2WorkspaceUploadResponse
     func listRuntimes(connectorId: V2ConnectorID) async throws -> V2DeviceRuntimeListResponse
     func discoverRuntimes(connectorId: V2ConnectorID) async throws -> V2DeviceRuntimeListResponse
     func updateRuntimeConfig(
@@ -306,6 +308,24 @@ struct V2ConnectorAPI: V2ConnectorAPIProtocol {
         try await transport.send(HTTPRequest<V2WorkspaceTrashRequest, V2WorkspacePathResponse>(
             method: .post,
             path: "\(connectorPath(connectorId))/fs/trash",
+            queryItems: [URLQueryItem(name: "root", value: root)],
+            body: request
+        ))
+    }
+
+    func deleteWorkspaceFile(connectorId: V2ConnectorID, root: String, request: V2WorkspaceDeleteRequest) async throws -> V2WorkspacePathResponse {
+        try await transport.send(HTTPRequest<V2WorkspaceDeleteRequest, V2WorkspacePathResponse>(
+            method: .post,
+            path: "\(connectorPath(connectorId))/fs/delete",
+            queryItems: [URLQueryItem(name: "root", value: root)],
+            body: request
+        ))
+    }
+
+    func uploadWorkspaceFile(connectorId: V2ConnectorID, root: String, request: V2WorkspaceUploadRequest) async throws -> V2WorkspaceUploadResponse {
+        try await transport.send(HTTPRequest<V2WorkspaceUploadRequest, V2WorkspaceUploadResponse>(
+            method: .post,
+            path: "\(connectorPath(connectorId))/fs/upload",
             queryItems: [URLQueryItem(name: "root", value: root)],
             body: request
         ))

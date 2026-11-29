@@ -19,6 +19,16 @@ final class WikiModel {
     private(set) var notes: [WikiNoteSummary] = [] {
         didSet { rebuildDerived() }
     }
+    /// Non-markdown files from the same scan. They render in the file tree and
+    /// in previews, but never in note counts, the graph or search.
+    private(set) var attachments: [WikiAttachmentSummary] = []
+    /// Latest `.trash` read; nil until the trash screen first loads.
+    private(set) var trashSnapshot: WikiTrashSnapshot?
+    private(set) var isTrashLoading = false
+    private(set) var trashErrorMessage: String?
+    /// Uploads are owned by the model so they keep running while the sheet is
+    /// dismissed; the sheet only drives and renders them.
+    private(set) var uploadItems: [WikiUploadItem] = []
     private(set) var sortOrder: WikiSortOrder
     private(set) var expandedFolders: Set<String> = []
     /// Top-level domain paths in the user's drag order, per vault.
@@ -54,6 +64,12 @@ final class WikiModel {
     /// Last completed scan of the current vault; the home footer shows it.
     private(set) var lastScanAt: Date?
     private var lastScanStartedAt: Date?
+    /// Payloads and task handles for uploads, keyed by item id. Payloads stay
+    /// in memory so retry/keep-both can resend without asking the picker again.
+    private var uploadData: [UUID: Data] = [:]
+    private var uploadNames: [UUID: String] = [:]
+    private var uploadTasks: [UUID: Task<Void, Never>] = [:]
+    private var uploadRefreshTask: Task<Void, Never>?
 
     static let sortKey = "aa.wiki.sortOrder"
 
@@ -84,6 +100,7 @@ final class WikiModel {
             // or its result repaints the wiki after the account is gone.
             scanGeneration += 1
             isLoading = false
+            cancelAllUploads()
         }
     }
 
@@ -311,6 +328,7 @@ final class WikiModel {
             // Set the folder-only paths before the notes so the didSet rebuild
             // sees both at once.
             directoryPaths = scanned.directories
+            attachments = scanned.attachments
             notes = scanned.notes
             hasLoadedOnce = true
             scanErrorMessage = nil
@@ -365,6 +383,9 @@ final class WikiModel {
         previewStamps = [:]
         directoryPaths = []
         notes = []
+        attachments = []
+        trashSnapshot = nil
+        cancelAllUploads()
         hasLoadedOnce = false
         errorMessage = nil
         scanErrorMessage = nil
@@ -396,6 +417,9 @@ final class WikiModel {
             previewStamps = [:]
             directoryPaths = []
             notes = []
+            attachments = []
+            trashSnapshot = nil
+            cancelAllUploads()
             hasLoadedOnce = false
             scanErrorMessage = nil
             await refresh()
@@ -429,6 +453,9 @@ final class WikiModel {
         previewStamps = [:]
         directoryPaths = []
         notes = []
+        attachments = []
+        trashSnapshot = nil
+        cancelAllUploads()
         hasLoadedOnce = false
         scanErrorMessage = nil
         await refresh()
@@ -446,6 +473,9 @@ final class WikiModel {
 
         directoryPaths = []
         notes = []
+        attachments = []
+        trashSnapshot = nil
+        cancelAllUploads()
         hasLoadedOnce = false
         errorMessage = nil
         scanErrorMessage = nil
@@ -561,15 +591,355 @@ final class WikiModel {
         }
     }
 
-    func delete(path: String) async {
-        guard let client, let vault = current else { return }
+    /// Moves a note, attachment or folder into the trash. Folder deletions
+    /// remove every cached child locally before the confirming rescan.
+    @discardableResult
+    func delete(path: String) async -> Bool {
+        guard let client, let vault = current else { return false }
         do {
             try await client.trash(vault, path: path)
-            notes.removeAll { $0.path == path }
+            let folderPrefix = path + "/"
+            notes.removeAll { $0.path == path || $0.path.hasPrefix(folderPrefix) }
+            attachments.removeAll { $0.path == path || $0.path.hasPrefix(folderPrefix) }
             errorMessage = nil
+            await refresh()
+            return true
         } catch {
             report(error)
+            return false
         }
+    }
+
+    // MARK: - File tree operations
+
+    func files(in folder: String) -> [WikiAttachmentSummary] {
+        attachments
+            .filter { $0.folder == folder }
+            .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+
+    /// Every vault-relative path the phone knows about, used for conflict
+    /// detection before a move, restore or upload.
+    var knownPaths: Set<String> {
+        Set(notes.map(\.path))
+            .union(attachments.map(\.path))
+            .union(directoryPaths)
+    }
+
+    func existingPaths(in folder: String) -> Set<String> {
+        let prefix = folder.isEmpty ? "" : folder + "/"
+        return Set(knownPaths.filter { $0.hasPrefix(prefix) || prefix.isEmpty })
+    }
+
+    func createFolder(parent: String, name: String) async -> String? {
+        guard let client, let vault = current else { return nil }
+        do {
+            let path = try await client.createFolder(vault, parent: parent, name: name)
+            errorMessage = nil
+            await refresh()
+            return path
+        } catch {
+            report(error)
+            return nil
+        }
+    }
+
+    func moveItem(path: String, to folder: String) async -> String? {
+        guard let client, let vault = current else { return nil }
+        do {
+            let destination = try await client.moveItem(vault, path: path, toFolder: folder)
+            errorMessage = nil
+            await refresh()
+            return destination
+        } catch {
+            report(error)
+            return nil
+        }
+    }
+
+    func renameItem(path: String, newName: String) async -> String? {
+        guard let client, let vault = current else { return nil }
+        do {
+            let destination = try await client.renameItem(vault, path: path, newName: newName)
+            errorMessage = nil
+            await refresh()
+            return destination
+        } catch {
+            report(error)
+            return nil
+        }
+    }
+
+    func attachment(path: String) -> WikiAttachmentSummary? {
+        attachments.first { $0.path == path }
+    }
+
+    var workspaceFiles: V2WorkspaceFilesService? { client?.files }
+
+    func download(path: String) async throws -> WorkspaceDownloadedFile {
+        guard let client, let vault = current else {
+            throw V2BusinessError.workspaceFilesUnavailable(
+                message: String(localized: "Sign in and connect a device first.")
+            )
+        }
+        return try await client.download(vault, path: path)
+    }
+
+    // MARK: - Trash
+
+    var trashGroups: [WikiTrashGroup] {
+        trashSnapshot?.groups ?? []
+    }
+
+    func loadTrash() async {
+        guard let client, let vault = current else {
+            trashSnapshot = .empty
+            trashErrorMessage = nil
+            return
+        }
+        isTrashLoading = true
+        trashErrorMessage = nil
+        defer { isTrashLoading = false }
+        do {
+            let snapshot = try await client.trashSnapshot(vault)
+            guard current?.id == vault.id else { return }
+            trashSnapshot = snapshot
+        } catch {
+            guard !Self.isCancellation(error) else { return }
+            trashErrorMessage = WikiFileErrorMapping.message(for: error)
+        }
+    }
+
+    /// Restores the selected entries. `keepBoth` renames a colliding item to
+    /// `名字 2.ext` in its original folder; without it a collision fails that
+    /// entry only. Returns per-entry failures so the view can list them.
+    func restore(_ entries: [WikiTrashEntry], keepBoth: Bool) async -> [WikiTrashFailure] {
+        guard let client, let vault = current, !entries.isEmpty else { return [] }
+        var failures: [WikiTrashFailure] = []
+        for entry in entries {
+            let destination = keepBoth
+                ? WikiPathName.availablePath(entry.restorePath, existing: knownPaths)
+                : entry.restorePath
+            do {
+                try await client.restore(vault, entry: entry, destination: destination)
+            } catch {
+                failures.append(
+                    WikiTrashFailure(
+                        entry: entry,
+                        message: WikiFileErrorMapping.message(for: error)
+                    )
+                )
+            }
+        }
+        await loadTrash()
+        await refresh()
+        return failures
+    }
+
+    func purge(_ entries: [WikiTrashEntry]) async -> [WikiTrashFailure] {
+        guard let client, let vault = current, !entries.isEmpty else { return [] }
+        var failures: [WikiTrashFailure] = []
+        for entry in entries {
+            do {
+                try await client.purge(vault, entry: entry)
+            } catch {
+                failures.append(
+                    WikiTrashFailure(
+                        entry: entry,
+                        message: WikiFileErrorMapping.message(for: error)
+                    )
+                )
+            }
+        }
+        await loadTrash()
+        await refresh()
+        return failures
+    }
+
+    /// Empties the trash by deleting each batch folder whole and each legacy
+    /// root entry, which is fewer calls than deleting every file.
+    func emptyTrash() async -> [WikiTrashFailure] {
+        guard let snapshot = trashSnapshot, !snapshot.isEmpty else { return [] }
+        var targets: [WikiTrashEntry] = []
+        var seenBatches = Set<String>()
+        for entry in snapshot.entries {
+            if let batch = entry.batch {
+                guard seenBatches.insert(batch).inserted else { continue }
+                targets.append(
+                    WikiTrashEntry(
+                        trashedPath: ".trash/" + batch,
+                        originalPath: nil,
+                        name: batch,
+                        kind: .directory,
+                        size: nil,
+                        deletedAt: entry.deletedAt,
+                        batch: batch,
+                        isLegacy: false
+                    )
+                )
+            } else {
+                targets.append(entry)
+            }
+        }
+        return await purge(targets)
+    }
+
+    /// True when restoring would land on an existing item and the view must
+    /// ask about keeping both.
+    func restoreConflicts(_ entries: [WikiTrashEntry]) -> Bool {
+        let existing = knownPaths
+        return entries.contains { WikiPathName.isOccupied($0.restorePath, existing: existing) }
+    }
+
+    // MARK: - Uploads
+
+    func enqueueUploads(_ files: [WikiUploadFile], folder: String) {
+        for file in files {
+            let item = WikiUploadItem(
+                id: UUID(),
+                name: file.name,
+                folder: folder,
+                state: .waiting
+            )
+            uploadItems.append(item)
+            uploadData[item.id] = file.data
+            uploadNames[item.id] = file.name
+            startUpload(item.id)
+        }
+    }
+
+    func cancelUpload(_ id: UUID) {
+        uploadTasks[id]?.cancel()
+        uploadTasks[id] = nil
+        updateUpload(id) { item in
+            if item.state.isActive { item.state = .cancelled }
+        }
+    }
+
+    func retryUpload(_ id: UUID) {
+        guard let item = uploadItems.first(where: { $0.id == id }) else { return }
+        switch item.state {
+        case .failed, .cancelled:
+            startUpload(id)
+        case .conflict:
+            keepBothForUpload(id)
+        case .waiting, .uploading, .done:
+            return
+        }
+    }
+
+    /// Resolves a name clash by uploading under `名字 2.ext` — the same rule
+    /// the restore path uses.
+    func keepBothForUpload(_ id: UUID) {
+        guard let item = uploadItems.first(where: { $0.id == id }) else { return }
+        let currentName = uploadNames[id] ?? item.name
+        let currentPath = WikiPathName.joined(item.folder, currentName)
+        var existing = existingPaths(in: item.folder)
+        existing.insert(currentPath)
+        let available = WikiPathName.availableName(
+            currentName,
+            occupied: WikiPathName.occupiedNames(in: item.folder, existing: existing)
+        )
+        uploadNames[id] = available
+        updateUpload(id) { $0.state = .waiting }
+        startUpload(id)
+    }
+
+    func dismissUpload(_ id: UUID) {
+        guard let index = uploadItems.firstIndex(where: { $0.id == id }) else { return }
+        guard !uploadItems[index].state.isActive else { return }
+        uploadItems.remove(at: index)
+        uploadData[id] = nil
+        uploadNames[id] = nil
+        uploadTasks[id] = nil
+    }
+
+    func clearFinishedUploads() {
+        for item in uploadItems where !item.state.isActive {
+            dismissUpload(item.id)
+        }
+    }
+
+    var hasActiveUploads: Bool {
+        uploadItems.contains { $0.state.isActive }
+    }
+
+    private func startUpload(_ id: UUID) {
+        guard let client, let vault = current,
+              let data = uploadData[id],
+              let name = uploadNames[id],
+              let folder = uploadItems.first(where: { $0.id == id })?.folder
+        else { return }
+        uploadTasks[id]?.cancel()
+        updateUpload(id) { $0.state = .uploading(progress: 0) }
+        let vaultID = vault.id
+        let task = Task { [weak self] in
+            do {
+                _ = try await client.upload(
+                    vault,
+                    folder: folder,
+                    name: name,
+                    data: data
+                ) { sent in
+                    Task { @MainActor [weak self] in
+                        guard let self, self.current?.id == vaultID else { return }
+                        let total = max(data.count, 1)
+                        self.updateUpload(id) {
+                            $0.state = .uploading(progress: min(Double(sent) / Double(total), 1))
+                        }
+                    }
+                }
+                guard let self, self.current?.id == vaultID else { return }
+                self.finishUpload(id, state: .done)
+            } catch is CancellationError {
+                guard let self else { return }
+                self.finishUpload(id, state: .cancelled)
+            } catch {
+                guard let self, self.current?.id == vaultID else { return }
+                if WikiFileErrorMapping.isAlreadyExists(error) {
+                    self.finishUpload(id, state: .conflict)
+                } else {
+                    self.finishUpload(
+                        id,
+                        state: .failed(WikiFileErrorMapping.message(for: error))
+                    )
+                }
+            }
+        }
+        uploadTasks[id] = task
+    }
+
+    private func finishUpload(_ id: UUID, state: WikiUploadItem.State) {
+        uploadTasks[id] = nil
+        updateUpload(id) { $0.state = state }
+        if state == .done {
+            scheduleUploadRefresh()
+        }
+    }
+
+    private func updateUpload(_ id: UUID, _ body: (inout WikiUploadItem) -> Void) {
+        guard let index = uploadItems.firstIndex(where: { $0.id == id }) else { return }
+        body(&uploadItems[index])
+    }
+
+    /// One rescan after a burst of uploads instead of one walk per file.
+    private func scheduleUploadRefresh() {
+        uploadRefreshTask?.cancel()
+        uploadRefreshTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(400))
+            guard !Task.isCancelled else { return }
+            await self?.refresh()
+        }
+    }
+
+    private func cancelAllUploads() {
+        for task in uploadTasks.values { task.cancel() }
+        uploadTasks.removeAll()
+        uploadRefreshTask?.cancel()
+        uploadRefreshTask = nil
+        uploadItems.removeAll()
+        uploadData.removeAll()
+        uploadNames.removeAll()
     }
 
     // MARK: - Lookup

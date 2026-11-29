@@ -7,9 +7,11 @@ import Foundation
 /// agent between read and save comes back as a conflict instead of being
 /// silently overwritten.
 nonisolated struct WikiScanResult: Sendable {
-    /// One metadata scan: the notes plus folder-only paths (empty folders
-    /// included, so an untouched 收件箱 still renders).
+    /// One metadata scan: the notes, the non-markdown attachments (same walk,
+    /// never counted as notes) and folder-only paths (empty folders included,
+    /// so an untouched 收件箱 still renders).
     let notes: [WikiNoteSummary]
+    let attachments: [WikiAttachmentSummary]
     let directories: [String]
 }
 
@@ -19,10 +21,12 @@ nonisolated struct WikiClient {
     // MARK: - Reads
 
     func scan(_ vault: WikiVault) async throws -> WikiScanResult {
+        // No extension filter: one walk returns the notes and the attachments
+        // the file tree shows. Only `.md` files become notes.
         let result = try await files.walk(
             connectorId: vault.connectorId,
             root: vault.root,
-            extensions: ["md"],
+            extensions: nil,
             includeDirs: true
         )
         return Self.scanResult(from: result)
@@ -45,18 +49,34 @@ nonisolated struct WikiClient {
     // MARK: - Wire mapping (pure, unit-tested without a transport)
 
     static func scanResult(from result: V2WorkspaceWalkResult) -> WikiScanResult {
-        let notes = result.files
-            .map(Self.summary)
-            .sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
+        var notes: [WikiNoteSummary] = []
+        var attachments: [WikiAttachmentSummary] = []
+        for file in result.files {
+            let relative = normalizedRelativePath(file.relativePath)
+            if WikiFileKind(name: file.name) == .markdown {
+                notes.append(Self.summary(file, relativePath: relative))
+            } else {
+                attachments.append(
+                    WikiAttachmentSummary(
+                        path: relative,
+                        name: file.name,
+                        size: file.size,
+                        modified: Date(timeIntervalSince1970: Double(file.modifiedMs) / 1000)
+                    )
+                )
+            }
+        }
+        notes.sort { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
+        attachments.sort { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
         let directories = (result.dirs ?? []).map {
             $0.relativePath.replacingOccurrences(of: "\\", with: "/")
         }
-        return WikiScanResult(notes: notes, directories: directories)
+        return WikiScanResult(notes: notes, attachments: attachments, directories: directories)
     }
 
     static func graphData(from result: V2WorkspaceWalkResult) -> WikiGraphData {
         let notes = result.files
-            .map(Self.summary)
+            .map { summary($0, relativePath: normalizedRelativePath($0.relativePath)) }
             .sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
         var links: [String: [String]] = [:]
         for file in result.files {
@@ -74,11 +94,17 @@ nonisolated struct WikiClient {
         )
     }
 
-    private static func summary(_ file: V2WorkspaceWalkFile) -> WikiNoteSummary {
-        let relative = file.relativePath.replacingOccurrences(of: "\\", with: "/")
-        return WikiNoteSummary(
-            path: relative,
-            title: title(for: relative),
+    private static func normalizedRelativePath(_ path: String) -> String {
+        path.replacingOccurrences(of: "\\", with: "/")
+    }
+
+    private static func summary(
+        _ file: V2WorkspaceWalkFile,
+        relativePath: String
+    ) -> WikiNoteSummary {
+        WikiNoteSummary(
+            path: relativePath,
+            title: title(for: relativePath),
             modified: Date(timeIntervalSince1970: Double(file.modifiedMs) / 1000),
             size: file.size
         )
@@ -196,12 +222,179 @@ nonisolated struct WikiClient {
         return destination
     }
 
-    func trash(_ vault: WikiVault, path: String) async throws {
-        _ = try await files.trash(
+    @discardableResult
+    func trash(_ vault: WikiVault, path: String) async throws -> V2WorkspacePathResult {
+        try await files.trash(
             connectorId: vault.connectorId,
             root: vault.root,
             path: path
         )
+    }
+
+    // MARK: - Trash
+
+    /// Reads `.trash` through one walk. Creating the folder first keeps an
+    /// empty trash and a never-used trash identical instead of surfacing a
+    /// connector "directory not found" error.
+    func trashSnapshot(_ vault: WikiVault) async throws -> WikiTrashSnapshot {
+        _ = try await files.makeDirectory(
+            connectorId: vault.connectorId,
+            root: vault.root,
+            path: ".trash"
+        )
+        let result = try await files.walk(
+            connectorId: vault.connectorId,
+            root: vault.root,
+            path: ".trash",
+            extensions: nil,
+            includeDirs: true,
+            skipHidden: false
+        )
+        return WikiTrashParser.snapshot(from: result)
+    }
+
+    func restore(
+        _ vault: WikiVault,
+        entry: WikiTrashEntry,
+        destination: String
+    ) async throws {
+        let folder = WikiPathName.parent(of: destination)
+        if !folder.isEmpty {
+            _ = try await files.makeDirectory(
+                connectorId: vault.connectorId,
+                root: vault.root,
+                path: folder
+            )
+        }
+        _ = try await files.move(
+            connectorId: vault.connectorId,
+            root: vault.root,
+            path: entry.trashedPath,
+            destination: destination
+        )
+    }
+
+    func purge(_ vault: WikiVault, entry: WikiTrashEntry) async throws {
+        _ = try await files.delete(
+            connectorId: vault.connectorId,
+            root: vault.root,
+            path: entry.trashedPath
+        )
+    }
+
+    /// Full binary transfer for preview/share; the Web preview stays the
+    /// default for text and PDF.
+    func download(_ vault: WikiVault, path: String) async throws -> WorkspaceDownloadedFile {
+        try await files.download(
+            connectorId: vault.connectorId,
+            root: vault.root,
+            entry: V2WorkspaceEntry(
+                name: WikiPathName.lastComponent(of: path),
+                path: path,
+                type: "file",
+                size: nil,
+                modifiedAt: nil
+            )
+        )
+    }
+
+    // MARK: - Folder and file operations
+
+    func createFolder(_ vault: WikiVault, parent: String, name: String) async throws -> String {
+        let path = WikiPathName.joined(parent, name)
+        _ = try await files.makeDirectory(
+            connectorId: vault.connectorId,
+            root: vault.root,
+            path: path
+        )
+        return path
+    }
+
+    func moveItem(_ vault: WikiVault, path: String, toFolder folder: String) async throws -> String {
+        let destination = WikiPathName.joined(folder, WikiPathName.lastComponent(of: path))
+        guard destination != path else { return path }
+        _ = try await files.move(
+            connectorId: vault.connectorId,
+            root: vault.root,
+            path: path,
+            destination: destination
+        )
+        return destination
+    }
+
+    func renameItem(_ vault: WikiVault, path: String, newName: String) async throws -> String {
+        let destination = WikiPathName.joined(WikiPathName.parent(of: path), newName)
+        guard destination != path else { return path }
+        _ = try await files.move(
+            connectorId: vault.connectorId,
+            root: vault.root,
+            path: path,
+            destination: destination
+        )
+        return destination
+    }
+
+    // MARK: - Upload
+
+    /// Streams one file into `folder/name` in 256 KiB blocks.
+    ///
+    /// Blocks land in a hidden `.aa-upload-<uuid>` sidecar and the finished
+    /// file is moved to its real name, so a cancelled or failed upload never
+    /// appears in the vault scan as a truncated attachment, and a name clash
+    /// surfaces as `WikiFileError.nameConflict` before anything is replaced.
+    func upload(
+        _ vault: WikiVault,
+        folder: String,
+        name: String,
+        data: Data,
+        onProgress: (@Sendable (Int) -> Void)? = nil
+    ) async throws -> String {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !trimmed.contains("/") else {
+            throw WikiFileError.invalidName
+        }
+        guard WikiUploadPlan.isValid(size: data.count) else {
+            throw WikiFileError.uploadTooLarge(name: trimmed)
+        }
+        let finalPath = WikiPathName.joined(folder, trimmed)
+        let temporaryPath = WikiPathName.joined(folder, ".aa-upload-\(UUID().uuidString)")
+
+        do {
+            let chunks = WikiUploadPlan.chunks(size: data.count)
+            for (index, range) in chunks.enumerated() {
+                try Task.checkCancellation()
+                _ = try await files.upload(
+                    connectorId: vault.connectorId,
+                    root: vault.root,
+                    path: temporaryPath,
+                    offset: range.lowerBound,
+                    dataBase64: data.subdata(in: range).base64EncodedString(),
+                    eof: index == chunks.count - 1,
+                    overwrite: false
+                )
+                onProgress?(range.upperBound)
+            }
+            try Task.checkCancellation()
+            _ = try await files.move(
+                connectorId: vault.connectorId,
+                root: vault.root,
+                path: temporaryPath,
+                destination: finalPath
+            )
+            return finalPath
+        } catch {
+            // Best effort: a failed upload must not leave its sidecar behind.
+            // The sidecar is hidden, so scans already ignore it if this fails.
+            _ = try? await files.trash(
+                connectorId: vault.connectorId,
+                root: vault.root,
+                path: temporaryPath
+            )
+            if WikiFileErrorMapping.isAlreadyExists(error) {
+                throw WikiFileError.nameConflict(path: finalPath)
+            }
+            throw error
+        }
     }
 
     // MARK: - Scaffold

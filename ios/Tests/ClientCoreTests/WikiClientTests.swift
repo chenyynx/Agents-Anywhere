@@ -64,6 +64,34 @@ import Testing
         #expect(scan.directories == ["sub/Empty"])
     }
 
+    @Test func scanSplitsNonMarkdownFilesIntoAttachments() throws {
+        let result = V2WorkspaceWalkResult(
+            path: "/vault",
+            files: [
+                file("A.md"),
+                V2WorkspaceWalkFile(
+                    path: "/vault/photos/Photo.JPG",
+                    relativePath: "photos\\Photo.JPG",
+                    name: "Photo.JPG",
+                    size: 42,
+                    modifiedMs: 1000,
+                    links: nil
+                ),
+            ],
+            truncated: false,
+            dirs: [dir("photos")]
+        )
+
+        let scan = WikiClient.scanResult(from: result)
+
+        #expect(scan.notes.map(\.path) == ["A.md"])
+        #expect(scan.attachments.map(\.path) == ["photos/Photo.JPG"])
+        #expect(scan.attachments.first?.kind == .image)
+        #expect(scan.attachments.first?.size == 42)
+        #expect(scan.attachments.first?.folder == "photos")
+        #expect(scan.directories == ["photos"])
+    }
+
     @Test func missingLinkListsProduceNoEdges() {
         let result = V2WorkspaceWalkResult(
             path: "/vault",

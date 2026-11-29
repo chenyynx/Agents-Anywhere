@@ -57,6 +57,12 @@ class LocalOps:
     async def trash(self, params: dict[str, Any]) -> dict[str, Any]:
         return await self.files.trash(params)
 
+    async def delete(self, params: dict[str, Any]) -> dict[str, Any]:
+        return await self.files.delete(params)
+
+    async def upload(self, params: dict[str, Any]) -> dict[str, Any]:
+        return await self.files.upload(params)
+
     async def shell_exec(self, params: dict[str, Any]) -> dict[str, Any]:
         return await self.shell.exec(params)
 

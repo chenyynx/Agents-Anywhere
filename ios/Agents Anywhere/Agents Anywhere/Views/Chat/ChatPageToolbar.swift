@@ -35,6 +35,10 @@ struct ChatPageToolbar: ViewModifier {
     var subtitle: String?
     var status: ChatHeaderStatus?
     var alignsTitleLeading = false
+    /// Replaces the leading-aligned title block when the title is a control
+    /// (Wiki's vault menu) instead of static text. Typed as `AnyView` so the
+    /// shared toolbar stays non-generic for its existing call sites.
+    var leadingTitle: AnyView? = nil
     let onMenu: () -> Void
     /// Pushed pages (device → session) leave the leading slot to the system
     /// back button so the native swipe-back and the path binding keep working.
@@ -59,16 +63,21 @@ struct ChatPageToolbar: ViewModifier {
                     // item is sized as a control and can collapse to its minimum
                     // width even when there is space between the buttons.
                     ToolbarItem(placement: .principal) {
-                        VStack(alignment: .leading, spacing: 1) {
-                            ChatToolbarTitle(title: title)
-                                .modifier(StatusShimmer(active: status?.isGlow == true))
-                                .accessibilityAddTraits(.isHeader)
-                            if subtitle != nil || status != nil {
-                                ChatToolbarSubtitle(subtitle: subtitle, status: status)
+                        if let leadingTitle {
+                            leadingTitle
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        } else {
+                            VStack(alignment: .leading, spacing: 1) {
+                                ChatToolbarTitle(title: title)
+                                    .modifier(StatusShimmer(active: status?.isGlow == true))
+                                    .accessibilityAddTraits(.isHeader)
+                                if subtitle != nil || status != nil {
+                                    ChatToolbarSubtitle(subtitle: subtitle, status: status)
+                                }
                             }
+                            .multilineTextAlignment(.leading)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                         }
-                        .multilineTextAlignment(.leading)
-                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     .sharedBackgroundVisibility(.hidden)
                 } else if subtitle != nil || status != nil {

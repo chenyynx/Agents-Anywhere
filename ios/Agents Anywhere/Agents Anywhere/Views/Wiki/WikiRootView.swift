@@ -51,10 +51,11 @@ struct WikiRootView: View {
             .modifier(
                 ChatPageToolbar(
                     title: model?.current?.name ?? String(localized: "Wiki"),
+                    alignsTitleLeading: vaultTitleMenu != nil,
+                    leadingTitle: vaultTitleMenu,
                     onMenu: onMenu
                 )
             )
-            .toolbar { titleToolbar }
             .toolbar { trailingToolbar }
             .navigationDestination(for: WikiRoute.self) { route in
                 if let model {
@@ -135,18 +136,19 @@ struct WikiRootView: View {
 
     // MARK: - Toolbar
 
-    @ToolbarContentBuilder private var titleToolbar: some ToolbarContent {
-        if let model, !model.vaults.isEmpty {
-            ToolbarItem(placement: .principal) {
-                WikiVaultTitleMenu(
-                    model: model,
-                    onNew: { startFlowFromMenu(atSetup: true) },
-                    onLearn: { startFlowFromMenu(atSetup: false) },
-                    onRemove: requestRemove
-                )
-            }
-            .sharedBackgroundVisibility(.hidden)
-        }
+    /// The vault switcher is the nav bar's leading title, not a centred one:
+    /// a centred principal item re-centres whenever the vault name changes
+    /// width, so switching vaults made the menu jump sideways.
+    private var vaultTitleMenu: AnyView? {
+        guard let model, !model.vaults.isEmpty else { return nil }
+        return AnyView(
+            WikiVaultTitleMenu(
+                model: model,
+                onNew: { startFlowFromMenu(atSetup: true) },
+                onLearn: { startFlowFromMenu(atSetup: false) },
+                onRemove: requestRemove
+            )
+        )
     }
 
     @ToolbarContentBuilder private var trailingToolbar: some ToolbarContent {

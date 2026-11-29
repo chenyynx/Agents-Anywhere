@@ -46,7 +46,8 @@ final class WikiModel {
     /// The tab-visible hook used to re-walk the whole vault on every visit.
     /// With a few hundred files that is a per-tab-switch cost; a short window
     /// keeps the list fresh without re-scanning on every switch.
-    private var lastScanAt: Date?
+    /// Last completed scan of the current vault; the home footer shows it.
+    private(set) var lastScanAt: Date?
     private var lastScanStartedAt: Date?
 
     static let sortKey = "aa.wiki.sortOrder"

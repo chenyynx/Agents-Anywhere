@@ -497,24 +497,31 @@ struct WikiLooseNoteCard: View {
 
 // MARK: - Counts footer
 
-/// Page-level counts, centred below the cards. Sync state lives in the title
-/// cloud instead of repeating a text row here.
+/// Vault totals and the last completed sync, centred below the cards. Live
+/// scanning state stays in the title cloud; this line only reports the fact.
 struct WikiCountsFooter: View {
     let model: WikiModel
 
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
-        HStack(spacing: 6) {
-            Text("\(model.notes.count) 篇 · \(model.folderTotal) 个文件夹")
-                .foregroundStyle(WikiStyle.secondary(scheme))
+        VStack(spacing: 3) {
+            HStack(spacing: 6) {
+                Text("\(model.notes.count) 篇 · \(model.folderTotal) 个文件夹")
+                    .foregroundStyle(WikiStyle.secondary(scheme))
 
-            if model.scanErrorMessage != nil {
-                Button("同步没完成") {
-                    Task { await model.refresh() }
+                if model.scanErrorMessage != nil {
+                    Button("同步没完成") {
+                        Task { await model.refresh() }
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(WikiStyle.amber(scheme))
                 }
-                .buttonStyle(.plain)
-                .foregroundStyle(WikiStyle.amber(scheme))
+            }
+
+            if let lastScanAt = model.lastScanAt {
+                Text("上次同步 \(lastScanAt.formatted(.relative(presentation: .named)))")
+                    .foregroundStyle(WikiStyle.secondary(scheme).opacity(0.8))
             }
         }
         .font(WikiStyle.font(10.5))

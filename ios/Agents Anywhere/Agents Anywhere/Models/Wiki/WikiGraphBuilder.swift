@@ -150,8 +150,11 @@ nonisolated enum WikiGraphBuilder {
         }
 
         let edges = edgePairs
-            .map { WikiGraphEdge(a: $0.a, b: $0.b) }
-            .sorted { $0.a == $1.a ? $0.b < $1.b : $0.a < $1.a }
+            .map { pair in WikiGraphEdge(a: pair.a, b: pair.b) }
+            .sorted { lhs, rhs in
+                if lhs.a != rhs.a { return lhs.a < rhs.a }
+                return lhs.b < rhs.b
+            }
 
         var hub: Int?
         var best = -1

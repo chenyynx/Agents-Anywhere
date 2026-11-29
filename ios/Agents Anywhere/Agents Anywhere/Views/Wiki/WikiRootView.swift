@@ -62,12 +62,12 @@ struct WikiRootView: View {
         }
         .task { await prepare() }
         .sensoryFeedback(.selection, trigger: path.count)
-        // M1 substitute for the realtime watcher: re-scan when the user comes
-        // back to the tab, so an agent-written note shows up without relaunch.
+        // M1 substitute for the realtime watcher: re-scan whenever the tab is
+        // back in front, even if the first scan was cancelled by the create
+        // flow's jump to Chat.
         .onChange(of: shellTabVisible) { _, visible in
             guard visible, let model else { return }
             model.updateClient(appState.makeWikiClient())
-            guard model.hasLoadedOnce else { return }
             Task { await model.refresh() }
         }
         .fullScreenCover(isPresented: $showsFlow) { flowCover }
@@ -108,7 +108,11 @@ struct WikiRootView: View {
                 onLearn: { startFlow(atSetup: false) }
             )
         } else {
-            WikiNoteListScreen(model: model, path: $path)
+            WikiNoteListScreen(
+                model: model,
+                path: $path,
+                onCreateNote: { showsNewNote = true }
+            )
         }
     }
 
@@ -208,10 +212,13 @@ struct WikiRootView: View {
 
 // MARK: - Note list
 
-/// 纸张式列表：每个文件夹一张白卡，卡片内是 52pt 行；不是设备页那种逐行卡片。
+/// The vault as one index sheet: a masthead, then folder sections and their
+/// notes inside a single paper card. No per-folder white cards, no colored
+/// icon tiles, no stat capsule.
 struct WikiNoteListScreen: View {
     let model: WikiModel
     @Binding var path: [WikiRoute]
+    var onCreateNote: () -> Void
 
     @Environment(\.colorScheme) private var scheme
     @State private var query = ""
@@ -222,25 +229,12 @@ struct WikiNoteListScreen: View {
 
     var body: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 24) {
-                if model.isLoading && model.notes.isEmpty {
-                    ProgressView()
-                        .frame(maxWidth: .infinity)
-                        .padding(.top, 60)
-                } else if model.notes.isEmpty {
-                    emptyState
-                } else if searching {
-                    section(title: String(localized: "Search results"), notes: model.search(query))
-                } else {
-                    statChips
-                    ForEach(model.sections) { section in
-                        self.section(title: section.title, notes: section.notes)
-                    }
-                }
+            VStack(alignment: .leading, spacing: 0) {
+                content
             }
             .padding(.horizontal, WikiStyle.inset)
-            .padding(.top, 8)
-            .padding(.bottom, 24)
+            .padding(.top, 10)
+            .padding(.bottom, 28)
         }
         .background(WikiStyle.background(scheme).ignoresSafeArea())
         .refreshable { await model.refresh() }
@@ -249,37 +243,77 @@ struct WikiNoteListScreen: View {
             placement: .navigationBarDrawer(displayMode: .always),
             prompt: String(localized: "Search notes")
         )
-        .overlay(alignment: .top) {
-            if let message = model.errorMessage {
-                Text(message)
-                    .font(WikiStyle.font(13))
-                    .foregroundStyle(WikiStyle.secondary(scheme))
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 10)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(
-                        RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .fill(WikiStyle.card(scheme))
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .strokeBorder(WikiStyle.hairline(scheme), lineWidth: 0.5)
-                    )
-                    .padding(.horizontal, WikiStyle.inset)
-                    .padding(.top, 6)
+        .task {
+            if !model.hasLoadedOnce {
+                await model.refresh()
             }
         }
     }
 
-    private var statChips: some View {
-        HStack(spacing: 8) {
-            Text("\(model.notes.count) 篇笔记")
-                .foregroundStyle(WikiStyle.secondary(scheme))
+    @ViewBuilder private var content: some View {
+        if model.isLoading && model.notes.isEmpty {
+            loadingState
+        } else if let message = model.errorMessage, model.notes.isEmpty {
+            errorState(message)
+        } else if model.hasLoadedOnce && model.notes.isEmpty {
+            emptyState
+        } else if searching {
+            searchSheet
+        } else if model.notes.isEmpty {
+            loadingState
+        } else {
+            indexSheet
+        }
+    }
+
+    // MARK: Sheet
+
+    private var indexSheet: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            masthead
+            Rectangle()
+                .fill(WikiStyle.hairline(scheme))
+                .frame(height: 0.5)
+                .padding(.top, 10)
+
+            ForEach(Array(model.sections.enumerated()), id: \.element.id) { index, section in
+                sectionHeader(title: section.title, count: section.notes.count, isFirst: index == 0)
+                ForEach(Array(section.notes.enumerated()), id: \.element.id) { noteIndex, note in
+                    row(note)
+                    if noteIndex < section.notes.count - 1 {
+                        Rectangle()
+                            .fill(WikiStyle.hairline(scheme))
+                            .frame(height: 0.5)
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 18)
+        .padding(.top, 16)
+        .padding(.bottom, 18)
+        .background { WikiPaperCard(scheme: scheme, ruled: false) }
+    }
+
+    private var masthead: some View {
+        HStack(spacing: 6) {
+            Text("\(model.notes.count) 篇").font(WikiStyle.mono(10.5))
             separatorDot
-            Text("\(model.sections.count) 个文件夹")
-                .foregroundStyle(WikiStyle.secondary(scheme))
-            if model.hasLoadedOnce && model.errorMessage == nil {
-                separatorDot
+            Text("\(model.sections.count) 个文件夹").font(WikiStyle.mono(10.5))
+            Spacer(minLength: 8)
+            if model.errorMessage != nil {
+                HStack(spacing: 4) {
+                    Circle()
+                        .fill(WikiStyle.amber(scheme))
+                        .frame(width: 5, height: 5)
+                    Text("同步没完成")
+                    Button("重试") {
+                        Task { await model.refresh() }
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(WikiStyle.blue(scheme))
+                }
+                .foregroundStyle(WikiStyle.amber(scheme))
+            } else if model.hasLoadedOnce {
                 HStack(spacing: 4) {
                     Image(systemName: "checkmark")
                         .font(.system(size: 9, weight: .bold))
@@ -287,12 +321,9 @@ struct WikiNoteListScreen: View {
                 }
                 .foregroundStyle(WikiStyle.green(scheme))
             }
-            Spacer(minLength: 0)
         }
-        .font(WikiStyle.font(12, weight: .medium))
-        .padding(.horizontal, 12)
-        .padding(.vertical, 7)
-        .background(Capsule().fill(WikiStyle.chip(scheme)))
+        .font(WikiStyle.font(10.5, weight: .medium))
+        .foregroundStyle(WikiStyle.secondary(scheme))
     }
 
     private var separatorDot: some View {
@@ -301,88 +332,193 @@ struct WikiNoteListScreen: View {
             .frame(width: 3, height: 3)
     }
 
-    private func section(title: String, notes: [WikiNoteSummary]) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                WikiIconTile(
-                    tone: WikiFolderStyle.tone(folder: title, scheme: scheme),
-                    size: 24
-                )
-                Text(title)
-                    .font(WikiStyle.font(13, weight: .medium))
-                    .foregroundStyle(WikiStyle.header(scheme))
-                Spacer(minLength: 8)
-                Text("\(notes.count)")
-                    .font(WikiStyle.font(12))
-                    .foregroundStyle(WikiStyle.secondary(scheme))
-            }
-            .padding(.leading, 2)
-
-            VStack(spacing: 0) {
-                ForEach(Array(notes.enumerated()), id: \.element.id) { index, note in
-                    row(note)
-                    if index < notes.count - 1 {
-                        Rectangle()
-                            .fill(WikiStyle.hairline(scheme))
-                            .frame(height: 0.5)
-                            .padding(.leading, WikiStyle.inset)
-                    }
-                }
-            }
-            .background { WikiPaperCard(scheme: scheme, ruled: false) }
+    private func sectionHeader(title: String, count: Int, isFirst: Bool) -> some View {
+        HStack(spacing: 7) {
+            Image(systemName: "folder")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(WikiStyle.text300(scheme).opacity(0.75))
+            Text(title)
+                .font(WikiStyle.font(13, weight: .medium))
+                .foregroundStyle(WikiStyle.header(scheme))
+            Spacer(minLength: 8)
+            Text("\(count)")
+                .font(WikiStyle.mono(10))
+                .foregroundStyle(WikiStyle.secondary(scheme).opacity(0.7))
         }
+        .padding(.top, isFirst ? 14 : 20)
+        .padding(.bottom, 2)
     }
 
     private func row(_ note: WikiNoteSummary) -> some View {
         Button {
             path.append(.note(note.path))
         } label: {
-            HStack(spacing: 12) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(note.title)
-                        .font(WikiStyle.font(17))
-                        .foregroundStyle(WikiStyle.ink(scheme))
-                        .lineLimit(1)
-                    Text(note.folder.isEmpty ? time(note.modified) : "\(note.folder) · \(time(note.modified))")
-                        .font(WikiStyle.font(13))
-                        .foregroundStyle(WikiStyle.secondary(scheme))
-                        .lineLimit(1)
-                }
+            HStack(spacing: 10) {
+                Text(note.title)
+                    .font(WikiStyle.font(17))
+                    .foregroundStyle(WikiStyle.ink(scheme))
+                    .lineLimit(1)
                 Spacer(minLength: 8)
+                Text(time(note.modified))
+                    .font(WikiStyle.font(11.5))
+                    .foregroundStyle(WikiStyle.secondary(scheme).opacity(0.8))
                 Image(systemName: "chevron.right")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(WikiStyle.secondary(scheme).opacity(0.5))
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(WikiStyle.secondary(scheme).opacity(0.4))
             }
-            .padding(.horizontal, WikiStyle.inset)
-            .frame(minHeight: 56)
+            .frame(minHeight: 50)
             .contentShape(.rect)
         }
         .buttonStyle(WikiPressStyle())
     }
 
-    private var emptyState: some View {
-        VStack(spacing: 10) {
-            WikiIconTile(
-                tone: WikiFolderTone(
-                    icon: "doc.text",
-                    color: WikiStyle.accent,
-                    soft: WikiStyle.accentSoft(scheme)
-                ),
-                size: 46
-            )
-            Text(String(localized: "No notes yet"))
-                .font(WikiStyle.font(17, weight: .medium))
-                .foregroundStyle(WikiStyle.ink(scheme))
-            Text(String(localized: "Create a note, or ask the Agent to write one."))
+    private var searchSheet: some View {
+        let results = model.search(query)
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
+                Text("搜索结果")
+                    .font(WikiStyle.font(13, weight: .medium))
+                    .foregroundStyle(WikiStyle.header(scheme))
+                Spacer(minLength: 8)
+                Text("\(results.count)")
+                    .font(WikiStyle.mono(10))
+                    .foregroundStyle(WikiStyle.secondary(scheme).opacity(0.7))
+            }
+            .padding(.bottom, 4)
+
+            if results.isEmpty {
+                Text("没找到匹配的笔记")
+                    .font(WikiStyle.font(13))
+                    .foregroundStyle(WikiStyle.secondary(scheme))
+                    .padding(.vertical, 20)
+            } else {
+                ForEach(Array(results.enumerated()), id: \.element.id) { index, note in
+                    row(note)
+                    if index < results.count - 1 {
+                        Rectangle()
+                            .fill(WikiStyle.hairline(scheme))
+                            .frame(height: 0.5)
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 18)
+        .padding(.top, 16)
+        .padding(.bottom, 18)
+        .background { WikiPaperCard(scheme: scheme, ruled: false) }
+    }
+
+    // MARK: States
+
+    private var loadingState: some View {
+        VStack(spacing: 12) {
+            ProgressView()
+                .tint(WikiStyle.accent)
+            Text("正在读取…")
                 .font(WikiStyle.font(13))
                 .foregroundStyle(WikiStyle.secondary(scheme))
-                .multilineTextAlignment(.center)
         }
         .frame(maxWidth: .infinity)
-        .padding(.top, 70)
+        .padding(.top, 80)
+    }
+
+    private func errorState(_ message: String) -> some View {
+        VStack(spacing: 16) {
+            WikiBlankSheetMark(scheme: scheme)
+            VStack(spacing: 6) {
+                Text("没能读取这个库")
+                    .font(WikiStyle.font(17, weight: .medium))
+                    .foregroundStyle(WikiStyle.ink(scheme))
+                Text(message)
+                    .font(WikiStyle.font(13))
+                    .foregroundStyle(WikiStyle.secondary(scheme))
+                    .multilineTextAlignment(.center)
+            }
+            Button("重试") {
+                Task { await model.refresh() }
+            }
+            .font(WikiStyle.font(13, weight: .medium))
+            .foregroundStyle(WikiStyle.blue(scheme))
+            .underline()
+            .buttonStyle(.plain)
+            .frame(minHeight: 32)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.top, 64)
+        .padding(.horizontal, 24)
+    }
+
+    private var emptyState: some View {
+        VStack(spacing: 16) {
+            WikiBlankSheetMark(scheme: scheme)
+            VStack(spacing: 6) {
+                Text("这个库还是空的")
+                    .font(WikiStyle.font(17, weight: .medium))
+                    .foregroundStyle(WikiStyle.ink(scheme))
+                Text("新建一篇笔记，或让 Agent 写一篇。")
+                    .font(WikiStyle.font(13))
+                    .foregroundStyle(WikiStyle.secondary(scheme))
+                    .multilineTextAlignment(.center)
+            }
+            Button {
+                onCreateNote()
+            } label: {
+                Text("新建笔记")
+                    .font(WikiStyle.font(14, weight: .medium))
+                    .foregroundStyle(WikiStyle.prominentLabel(scheme))
+                    .padding(.horizontal, 20)
+                    .frame(height: 44)
+                    .background(Capsule().fill(WikiStyle.prominentFill(scheme)))
+            }
+            .buttonStyle(WikiPressStyle())
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.top, 64)
     }
 
     private func time(_ date: Date) -> String {
         date.formatted(.relative(presentation: .named))
+    }
+}
+
+// MARK: - Blank sheet mark
+
+/// 一张带折角的空白纸：空态/错误态的小插画，替代彩色图标块。
+struct WikiBlankSheetMark: View {
+    let scheme: ColorScheme
+
+    var body: some View {
+        let shape = WikiSheetShape(fold: 18, corner: 14)
+        ZStack(alignment: .topLeading) {
+            shape
+                .fill(WikiStyle.card(scheme))
+                .shadow(
+                    color: .black.opacity(scheme == .dark ? 0.30 : 0.06),
+                    radius: 8,
+                    x: 0,
+                    y: 4
+                )
+            shape.strokeBorder(
+                WikiStyle.cardBorder(scheme),
+                lineWidth: 1 / UIScreen.main.scale
+            )
+            VStack(alignment: .leading, spacing: 7) {
+                Capsule()
+                    .fill(WikiStyle.inkLine(scheme))
+                    .frame(width: 44, height: 3)
+                Capsule()
+                    .fill(WikiStyle.inkLine(scheme).opacity(0.55))
+                    .frame(width: 56, height: 2)
+                Capsule()
+                    .fill(WikiStyle.accent.opacity(0.85))
+                    .frame(width: 34, height: 2.5)
+            }
+            .padding(14)
+        }
+        .frame(width: 92, height: 116)
+        .overlay(alignment: .topTrailing) {
+            WikiFoldFlap(scheme: scheme, size: 18, edge: WikiStyle.hairline(scheme))
+        }
+        .accessibilityHidden(true)
     }
 }

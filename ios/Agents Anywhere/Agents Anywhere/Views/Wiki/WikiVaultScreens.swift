@@ -2,7 +2,8 @@ import SwiftUI
 
 // MARK: - Vault list
 
-/// 管理页：一张「Wiki 库」白卡 + 一张操作卡。切换库是低频动作，页面保持安静。
+/// 管理页：库是「文件夹」，用平面行而不是设置卡片；当前库一个陶土点标出。
+/// 新建/了解放到底部，沿用创建流的黑胶囊 + 蓝下划线链接。
 struct WikiVaultListScreen: View {
     let model: WikiModel
     var onCreate: () -> Void
@@ -13,12 +14,21 @@ struct WikiVaultListScreen: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 24) {
-                vaultSection
-                actionSection
+            VStack(alignment: .leading, spacing: 0) {
+                if model.vaults.isEmpty {
+                    Text("还没有库")
+                        .font(WikiStyle.font(15))
+                        .foregroundStyle(WikiStyle.secondary(scheme))
+                        .padding(.vertical, 24)
+                } else {
+                    vaults
+                }
+
+                actions
+                    .padding(.top, 30)
             }
             .padding(.horizontal, WikiStyle.inset)
-            .padding(.top, 10)
+            .padding(.top, 8)
             .padding(.bottom, 24)
         }
         .background(WikiStyle.background(scheme).ignoresSafeArea())
@@ -26,27 +36,14 @@ struct WikiVaultListScreen: View {
         .navigationBarTitleDisplayMode(.inline)
     }
 
-    private var vaultSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(String(localized: "Wiki Vaults"))
-                .font(WikiStyle.font(13))
-                .foregroundStyle(WikiStyle.header(scheme))
-                .padding(.leading, 4)
-
-            VStack(spacing: 0) {
-                if model.vaults.isEmpty {
-                    Text(String(localized: "No vaults yet"))
-                        .font(WikiStyle.font(15))
-                        .foregroundStyle(WikiStyle.secondary(scheme))
-                        .padding(.horizontal, WikiStyle.inset)
-                        .frame(minHeight: 56, alignment: .leading)
-                } else {
-                    ForEach(Array(model.vaults.enumerated()), id: \.element.id) { index, vault in
-                        vaultRow(vault)
-                        if index < model.vaults.count - 1 {
-                            divider
-                        }
-                    }
+    private var vaults: some View {
+        VStack(spacing: 0) {
+            ForEach(Array(model.vaults.enumerated()), id: \.element.id) { index, vault in
+                vaultRow(vault)
+                if index < model.vaults.count - 1 {
+                    Rectangle()
+                        .fill(WikiStyle.hairline(scheme))
+                        .frame(height: 0.5)
                 }
             }
         }
@@ -61,28 +58,36 @@ struct WikiVaultListScreen: View {
                 }
             } label: {
                 HStack(spacing: 12) {
-                    WikiIconTile(tone: vaultTone(vault), size: 32)
+                    Image(systemName: "folder")
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(WikiStyle.text300(scheme).opacity(0.8))
 
                     VStack(alignment: .leading, spacing: 3) {
                         Text(vault.name)
                             .font(WikiStyle.font(17))
                             .foregroundStyle(WikiStyle.ink(scheme))
                             .lineLimit(1)
-                        Text("\(vault.root) · \(templateLabel(vault))")
-                            .font(WikiStyle.font(13))
+                        Text(vault.root)
+                            .font(WikiStyle.mono(11))
                             .foregroundStyle(WikiStyle.secondary(scheme))
                             .lineLimit(1)
+                            .truncationMode(.middle)
                     }
+
                     Spacer(minLength: 8)
+
                     if model.current?.id == vault.id {
-                        Text("当前")
-                            .font(WikiStyle.font(11, weight: .medium))
-                            .foregroundStyle(WikiStyle.accent)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .background(Capsule().fill(WikiStyle.accentSoft(scheme)))
+                        HStack(spacing: 4) {
+                            Circle()
+                                .fill(WikiStyle.accent)
+                                .frame(width: 5, height: 5)
+                            Text("当前")
+                                .font(WikiStyle.font(11, weight: .medium))
+                                .foregroundStyle(WikiStyle.accent)
+                        }
                     }
                 }
+                .padding(.vertical, 13)
                 .contentShape(.rect)
             }
             .buttonStyle(WikiPressStyle())
@@ -102,68 +107,12 @@ struct WikiVaultListScreen: View {
             }
             .accessibilityLabel(String(localized: "Vault actions"))
         }
-        .padding(.leading, WikiStyle.inset)
-        .padding(.trailing, 4)
-        .frame(minHeight: 56)
     }
 
-    private var actionSection: some View {
-        VStack(spacing: 0) {
-            actionRow(
-                title: String(localized: "New Wiki Vault"),
-                systemImage: "plus",
-                action: onCreate
-            )
-            divider
-            actionRow(
-                title: String(localized: "Learn About Wiki"),
-                systemImage: "questionmark.circle",
-                action: onLearn
-            )
+    private var actions: some View {
+        VStack(spacing: 10) {
+            WikiPrimaryButton(title: "新建 Wiki 库", action: onCreate)
+            WikiLearnLink(action: onLearn)
         }
-    }
-
-    private func actionRow(title: String, systemImage: String, action: @escaping () -> Void) -> some View {
-        let tone = WikiFolderTone(
-            icon: systemImage,
-            color: systemImage == "plus" ? WikiStyle.accent : WikiStyle.blue(scheme),
-            soft: WikiStyle.chip(scheme)
-        )
-        return Button(action: action) {
-            HStack(spacing: 12) {
-                WikiIconTile(tone: tone, size: 28)
-                Text(title)
-                    .font(WikiStyle.font(15))
-                    .foregroundStyle(WikiStyle.ink(scheme))
-                Spacer(minLength: 8)
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(WikiStyle.secondary(scheme).opacity(0.5))
-            }
-            .padding(.horizontal, WikiStyle.inset)
-            .frame(minHeight: 56)
-            .contentShape(.rect)
-        }
-        .buttonStyle(WikiPressStyle())
-    }
-
-    private var divider: some View {
-        Rectangle()
-            .fill(WikiStyle.hairline(scheme))
-            .frame(height: 0.5)
-            .padding(.leading, WikiStyle.inset)
-    }
-
-    private func vaultTone(_ vault: WikiVault) -> WikiFolderTone {
-        let current = model.current?.id == vault.id
-        return WikiFolderTone(
-            icon: "book.closed",
-            color: current ? WikiStyle.accent : WikiStyle.blue(scheme),
-            soft: WikiStyle.chip(scheme)
-        )
-    }
-
-    private func templateLabel(_ vault: WikiVault) -> String {
-        WikiTemplate(rawValue: vault.template)?.structure ?? vault.template
     }
 }

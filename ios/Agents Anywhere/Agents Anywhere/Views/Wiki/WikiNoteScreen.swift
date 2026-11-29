@@ -23,12 +23,21 @@ struct WikiNoteScreen: View {
                 if let note {
                     noteCard(note)
                 } else if let message = model.errorMessage {
-                    ContentUnavailableView {
-                        Label(String(localized: "Note not found"), systemImage: "doc.text")
-                    } description: {
-                        Text(message)
+                    VStack(spacing: 16) {
+                        WikiBlankSheetMark(scheme: scheme)
+                        VStack(spacing: 6) {
+                            Text("这篇笔记不在了")
+                                .font(WikiStyle.font(17, weight: .medium))
+                                .foregroundStyle(WikiStyle.ink(scheme))
+                            Text(message)
+                                .font(WikiStyle.font(13))
+                                .foregroundStyle(WikiStyle.secondary(scheme))
+                                .multilineTextAlignment(.center)
+                        }
                     }
-                    .padding(.top, 40)
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 60)
+                    .padding(.horizontal, 24)
                 } else {
                     ProgressView()
                         .frame(maxWidth: .infinity)
@@ -87,20 +96,25 @@ struct WikiNoteScreen: View {
     // MARK: - Content
 
     private func noteCard(_ note: WikiNote) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 8) {
-                WikiIconTile(
-                    tone: WikiFolderStyle.tone(folder: note.folder, scheme: scheme),
-                    size: 24
-                )
-                Text(note.folder.isEmpty ? String(localized: "Notes") : note.folder)
-                    .font(WikiStyle.font(13, weight: .medium))
-                    .foregroundStyle(WikiStyle.header(scheme))
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 7) {
+                Image(systemName: "folder")
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(WikiStyle.text300(scheme).opacity(0.75))
+                Text(note.folder.isEmpty ? "根目录" : note.folder)
+                    .font(WikiStyle.mono(10.5))
+                    .foregroundStyle(WikiStyle.secondary(scheme))
+                    .lineLimit(1)
                 Spacer(minLength: 8)
                 Text(note.modified.formatted(.relative(presentation: .named)))
-                    .font(WikiStyle.font(12))
-                    .foregroundStyle(WikiStyle.secondary(scheme))
+                    .font(WikiStyle.font(11))
+                    .foregroundStyle(WikiStyle.secondary(scheme).opacity(0.8))
             }
+
+            Rectangle()
+                .fill(WikiStyle.hairline(scheme))
+                .frame(height: 0.5)
+                .padding(.top, 12)
 
             WikiMarkdownView(
                 markdown: WikiLinkParser.strippingTitle(note.content, title: note.title)
@@ -110,9 +124,10 @@ struct WikiNoteScreen: View {
             .font(WikiStyle.font(15))
             .tint(WikiStyle.blue(scheme))
             .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.top, 14)
         }
         .padding(20)
-        .background { WikiPaperCard(scheme: scheme) }
+        .background { WikiPaperCard(scheme: scheme, grain: true) }
     }
 
     private var toolbar: some ToolbarContent {
@@ -246,7 +261,7 @@ struct WikiEditorView: View {
                     .foregroundStyle(WikiStyle.ink(scheme))
                     .scrollContentBackground(.hidden)
                     .padding(16)
-                    .background { WikiPaperCard(scheme: scheme, ruled: false) }
+                    .background { WikiPaperCard(scheme: scheme, ruled: false, grain: true) }
                     .padding(.horizontal, WikiStyle.inset)
                     .padding(.vertical, 12)
             }

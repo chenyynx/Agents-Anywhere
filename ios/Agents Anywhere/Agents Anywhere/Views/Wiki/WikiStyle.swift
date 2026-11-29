@@ -97,11 +97,19 @@ enum WikiStyle {
 struct WikiPaperCard: View {
     let scheme: ColorScheme
     var ruled: Bool = true
+    /// 纸纹只给单页（笔记/编辑器）；长列表不铺，避免 Canvas 随内容无限变大。
+    var grain: Bool = false
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: WikiStyle.cardRadius, style: .continuous)
         shape
             .fill(WikiStyle.card(scheme))
+            .overlay {
+                if grain {
+                    WikiPaperGrain(scheme: scheme, seed: 7)
+                        .clipShape(shape)
+                }
+            }
             .overlay {
                 if ruled {
                     WikiRuledPaper(scheme: scheme)

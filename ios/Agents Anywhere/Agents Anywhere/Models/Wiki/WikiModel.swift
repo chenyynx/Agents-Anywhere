@@ -6,7 +6,7 @@ nonisolated struct WikiSection: Identifiable, Equatable, Sendable {
     let notes: [WikiNoteSummary]
 
     var id: String { folder }
-    var title: String { folder.isEmpty ? String(localized: "Notes") : folder }
+    var title: String { folder.isEmpty ? "根目录" : folder }
 }
 
 /// The Wiki tab's state. One vault is active at a time; the list is grouped by
@@ -79,8 +79,22 @@ final class WikiModel {
             hasLoadedOnce = true
             errorMessage = nil
         } catch {
-            errorMessage = error.localizedDescription
+            guard !Self.isCancellation(error) else { return }
+            errorMessage = "检查设备连接后重试。"
         }
+    }
+
+    /// SwiftUI cancels in-flight connector calls when the tab is hidden or the
+    /// client is rebuilt; that is not a user-facing failure.
+    private static func isCancellation(_ error: Error) -> Bool {
+        if error is CancellationError { return true }
+        let ns = error as NSError
+        return ns.domain == NSURLErrorDomain && ns.code == NSURLErrorCancelled
+    }
+
+    private func report(_ error: Error) {
+        guard !Self.isCancellation(error) else { return }
+        errorMessage = error.localizedDescription
     }
 
     func open(_ vault: WikiVault) async {
@@ -162,7 +176,7 @@ final class WikiModel {
         do {
             return try await client.note(vault, path: path)
         } catch {
-            errorMessage = error.localizedDescription
+            report(error)
             return nil
         }
     }
@@ -175,7 +189,7 @@ final class WikiModel {
             await refresh()
             return note
         } catch {
-            errorMessage = error.localizedDescription
+            report(error)
             return nil
         }
     }
@@ -193,7 +207,7 @@ final class WikiModel {
             errorMessage = nil
             return summary
         } catch {
-            errorMessage = error.localizedDescription
+            report(error)
             return nil
         }
     }
@@ -210,7 +224,7 @@ final class WikiModel {
             await refresh()
             return newPath
         } catch {
-            errorMessage = error.localizedDescription
+            report(error)
             return nil
         }
     }
@@ -221,7 +235,7 @@ final class WikiModel {
             try await client.trash(vault, path: path)
             notes.removeAll { $0.path == path }
         } catch {
-            errorMessage = error.localizedDescription
+            report(error)
         }
     }
 

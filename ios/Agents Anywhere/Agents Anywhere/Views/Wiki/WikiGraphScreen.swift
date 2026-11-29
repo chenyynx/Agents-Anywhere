@@ -343,16 +343,14 @@ struct WikiGraphScreen: View {
             .shadow(color: chipShadow, radius: 8, x: 0, y: 3)
 
             Button { sim.labelsOn.toggle() } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: "textformat")
-                        .font(.system(size: 12, weight: .semibold))
-                    Text("标签")
-                        .font(WikiStyle.font(12, weight: .medium))
-                }
-                .foregroundStyle(sim.labelsOn ? WikiStyle.accent : WikiStyle.secondary(scheme))
-                .padding(.horizontal, 12)
-                .frame(height: 36)
-                .contentShape(Rectangle())
+                // No symbol: `textformat` renders as the localized 格式 in
+                // zh-Hans, which read as a second word next to 标签.
+                Text("标签")
+                    .font(WikiStyle.font(12, weight: sim.labelsOn ? .medium : .regular))
+                    .foregroundStyle(sim.labelsOn ? WikiStyle.ink(scheme) : WikiStyle.secondary(scheme))
+                    .padding(.horizontal, 12)
+                    .frame(height: 36)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .background(paperChip)

@@ -1416,6 +1416,28 @@ class FsTrashRequest(BaseModel):
     path: str = Field(min_length=1)
 
 
+class FsDeleteRequest(BaseModel):
+    """Permanent delete; the connector only accepts paths inside `.trash`."""
+
+    path: str = Field(min_length=1)
+
+
+class FsUploadRequest(BaseModel):
+    """One base64 block of a chunked binary upload.
+
+    `offset` is the number of bytes already written (0 for the first block),
+    `eof` marks the last block, and `overwrite` only matters for block 0 where
+    it allows replacing an existing file. The connector caps one block at
+    512 KiB and the whole file at 100 MB.
+    """
+
+    path: str = Field(min_length=1)
+    offset: int = Field(ge=0)
+    dataBase64: str = Field(max_length=1_048_576)
+    eof: bool = False
+    overwrite: bool = False
+
+
 class FsListRequest(BaseModel):
     path: str | None = Field(default=None, min_length=1)
 

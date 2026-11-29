@@ -20,6 +20,7 @@ from agent_server.core.auth import (
     verify_user_access_token,
 )
 from agent_server.core.models import (
+    FsDeleteRequest,
     FsPreviewReadRequest,
     FsPreviewReadTextRequest,
     FsPreviewSessionRequest,
@@ -31,6 +32,7 @@ from agent_server.core.models import (
     FsReadTextRequest,
     FsReadTextResponse,
     FsTrashRequest,
+    FsUploadRequest,
     FsWalkRequest,
     FsWriteRequest,
     RpcResponsePayload,
@@ -473,7 +475,7 @@ async def connector_fs_trash(
     store: Store = Depends(get_store),
     manager: ConnectorRpcManager = Depends(get_rpc),
 ) -> RpcResponsePayload:
-    """Move one file into `<root>/.trash/` (the Wiki's delete path)."""
+    """Move a file or directory into `<root>/.trash/` (the Wiki's delete path)."""
     await require_owned_online_connector(connector_id, user_id, store, manager)
     params: dict[str, Any] = {
         "sessionId": connector_scope_id(connector_id),
@@ -482,6 +484,54 @@ async def connector_fs_trash(
     }
     result = await request_connector(
         manager, connector_id, "fs.trash", params, timeout=30
+    )
+    return RpcResponsePayload(ok=True, result=result)
+
+
+@router.post("/{connector_id}/fs/delete", response_model=RpcResponsePayload)
+async def connector_fs_delete(
+    connector_id: str,
+    payload: FsDeleteRequest,
+    root: str = Query(..., min_length=1),
+    user_id: str = Depends(current_user_id),
+    store: Store = Depends(get_store),
+    manager: ConnectorRpcManager = Depends(get_rpc),
+) -> RpcResponsePayload:
+    """Permanently delete one path inside `.trash` (empty/purge the trash)."""
+    await require_owned_online_connector(connector_id, user_id, store, manager)
+    params: dict[str, Any] = {
+        "sessionId": connector_scope_id(connector_id),
+        "root": root,
+        "path": resolve_workspace_path(root, payload.path),
+    }
+    result = await request_connector(
+        manager, connector_id, "fs.delete", params, timeout=30
+    )
+    return RpcResponsePayload(ok=True, result=result)
+
+
+@router.post("/{connector_id}/fs/upload", response_model=RpcResponsePayload)
+async def connector_fs_upload(
+    connector_id: str,
+    payload: FsUploadRequest,
+    root: str = Query(..., min_length=1),
+    user_id: str = Depends(current_user_id),
+    store: Store = Depends(get_store),
+    manager: ConnectorRpcManager = Depends(get_rpc),
+) -> RpcResponsePayload:
+    """Append one base64 block of a chunked binary upload to the connector."""
+    await require_owned_online_connector(connector_id, user_id, store, manager)
+    params: dict[str, Any] = {
+        "sessionId": connector_scope_id(connector_id),
+        "root": root,
+        "path": resolve_workspace_path(root, payload.path),
+        "offset": payload.offset,
+        "dataBase64": payload.dataBase64,
+        "eof": payload.eof,
+        "overwrite": payload.overwrite,
+    }
+    result = await request_connector(
+        manager, connector_id, "fs.upload", params, timeout=60
     )
     return RpcResponsePayload(ok=True, result=result)
 

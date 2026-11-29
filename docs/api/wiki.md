@@ -4,7 +4,8 @@ Wiki 是一个由 connector 主机拥有的 markdown 文件夹。文件是唯一
 手机端只做浏览、编辑和本地显示，不产生第二份正本。
 
 本期没有独立的 `/wiki` 资源：iOS 直接使用 connector 的 workspace 文件接口，
-并新增了三个文件操作。实时 watcher、服务端库注册表和 MCP 在后续里程碑。
+并新增了文件操作（walk/mkdir/move/trash/delete/upload）。实时 watcher、服务端
+库注册表和 MCP 在后续里程碑。
 
 ## 复用的接口
 
@@ -97,7 +98,8 @@ Wiki 是一个由 connector 主机拥有的 markdown 文件夹。文件是唯一
 
 ### `POST /connectors/{id}/fs/move?root=`
 
-重命名/移动文件；目标已存在时失败，不覆盖。
+重命名/移动文件或目录；目标必须不存在（已存在时报错，不覆盖），目标父目录
+必须已存在。允许把 `.trash` 内的路径移出来，最近删除的「恢复」走这条路径。
 
 ```json
 { "path": "A.md", "destination": "笔记/A.md" }
@@ -105,13 +107,61 @@ Wiki 是一个由 connector 主机拥有的 markdown 文件夹。文件是唯一
 
 ### `POST /connectors/{id}/fs/trash?root=`
 
-把文件移入库内 `.trash/`，不物理删除。
+把文件或目录移入库内 `.trash/`，不物理删除。
 
 ```json
 { "path": "笔记/A.md" }
 ```
 
-返回 `{ "path": "<trash path>", "previousPath": "<source>" }`。
+每次删除进入一个批次目录 `.trash/<yyyyMMdd-HHmmss>/`（同一秒已有批次时用
+`-2`、`-3`… 后缀），并在批次内保留原相对路径。目录整体移动，不做拍平。
+
+返回：
+
+```json
+{
+  "path": "/home/user/AgentsWiki/.trash/20261130-081500/笔记/A.md",
+  "previousPath": "/home/user/AgentsWiki/笔记/A.md",
+  "relativePath": "笔记/A.md",
+  "batch": "20261130-081500"
+}
+```
+
+旧格式（`.trash` 根下的 `时间戳-名字`）不会迁移，只在客户端读取时兼容。
+
+### `POST /connectors/{id}/fs/delete?root=`
+
+永久删除。只接受解析后位于库内 `.trash/` 下的路径，其他路径返回错误；
+文件直接删除，目录递归删除。
+
+```json
+{ "path": ".trash/20261130-081500/笔记/A.md" }
+```
+
+返回 `{ "path": "<deleted path>", "deleted": true }`。
+
+### `POST /connectors/{id}/fs/upload?root=`
+
+二进制分块上传（Wiki 的附件上传）。客户端按块顺序发送，每块携带已经写入的
+字节数 `offset`：
+
+```json
+{
+  "path": "附件/photo.jpg",
+  "offset": 0,
+  "dataBase64": "……",
+  "eof": false,
+  "overwrite": false
+}
+```
+
+- 首块 `offset` 必须为 0；后续块必须等于设备上当前文件大小，否则报错；
+- `overwrite=false` 且首块时文件已存在 → `FileExistsError`；`overwrite=true`
+  时首块截断重写；
+- 单块解码后最大 512 KiB，整文件最大 100 MB（超限报错并清理半成品）；
+- `eof=true` 表示最后一块，返回 `{ "path": ..., "size": <当前大小>, "done": true }`。
+
+Server 只做参数校验和转发，分块规则由 connector 执行。
 
 ## iOS 侧
 

@@ -11666,6 +11666,72 @@ def test_wiki_fs_rpc_forwards_walk_move_and_trash(tmp_path):
     ]
 
 
+def test_wiki_fs_rpc_forwards_delete_and_upload(tmp_path):
+    client = make_client(tmp_path)
+    connector_id, _, _, headers = create_connector_and_session(client)
+    fake_rpc = FakeLocalRpc()
+    client.app.state.rpc = fake_rpc
+    asyncio.run(client.app.state.store.set_connector_status(connector_id, "online"))
+
+    delete_response = client.post(
+        f"/connectors/{connector_id}/fs/delete?root=/vault",
+        headers=headers,
+        json={"path": ".trash/20260101-000000/A.md"},
+    )
+    upload_response = client.post(
+        f"/connectors/{connector_id}/fs/upload?root=/vault",
+        headers=headers,
+        json={
+            "path": "uploads/photo.bin",
+            "offset": 0,
+            "dataBase64": "YWJj",
+            "eof": False,
+            "overwrite": True,
+        },
+    )
+    invalid_offset_response = client.post(
+        f"/connectors/{connector_id}/fs/upload?root=/vault",
+        headers=headers,
+        json={"path": "uploads/photo.bin", "offset": -1, "dataBase64": "YWJj"},
+    )
+
+    assert delete_response.status_code == 200
+    assert upload_response.status_code == 200
+    assert invalid_offset_response.status_code == 422
+
+    requests = [
+        request
+        for request in fake_rpc.requests
+        if request[1] in {"fs.delete", "fs.upload"}
+    ]
+    assert requests == [
+        (
+            connector_id,
+            "fs.delete",
+            {
+                "sessionId": f"browse_{connector_id}",
+                "root": "/vault",
+                "path": "/vault/.trash/20260101-000000/A.md",
+            },
+            30,
+        ),
+        (
+            connector_id,
+            "fs.upload",
+            {
+                "sessionId": f"browse_{connector_id}",
+                "root": "/vault",
+                "path": "/vault/uploads/photo.bin",
+                "offset": 0,
+                "dataBase64": "YWJj",
+                "eof": False,
+                "overwrite": True,
+            },
+            60,
+        ),
+    ]
+
+
 def test_wiki_fs_walk_forwards_include_links_and_dirs_only_when_true(tmp_path):
     client = make_client(tmp_path)
     connector_id, _, _, headers = create_connector_and_session(client)

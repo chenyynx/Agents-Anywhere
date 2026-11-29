@@ -39,8 +39,16 @@ struct SessionChatView: View, Equatable {
     /// froze the screen for 200–575 ms). The legacy drawer leaves it true and
     /// keeps using onAppear/onDisappear.
     @Environment(\.shellTabVisible) private var shellTabVisible
+    @Environment(\.shellTabTransitioning) private var shellTabTransitioning
+    @Environment(\.sidebarDrawerIsTransitioning) private var sidebarDrawerIsTransitioning
+    @Environment(\.scenePhase) private var scenePhase
     /// The last visibility this page acted on; nil until the first onAppear.
     @State private var pageVisibility: Bool?
+    /// A turn that ends while the tab is hidden never plays the completion
+    /// cue (it is visibility-gated); remember it so the end of the replay the
+    /// reader comes back to still gets a light tap (pp 2026-11-30).
+    @State private var replayCueArmed = false
+    @State private var replayCueTick = 0
     @State private var sheet: SessionSheet?
     @State private var expandedNoticeID: String?
     /// Whether the transcript must ignore keyboard-driven bottom insets. The
@@ -766,6 +774,25 @@ struct SessionChatView: View, Equatable {
                 stopRequested: session.runtime.stopRequested,
                 predictedIdle: session.runtime.predictedIdle)
         }
+        // A turn that ended while this tab was hidden never played the
+        // completion cue above (that cue is gated on visibility). Arm a light
+        // cue for the end of the replay the reader actually watches after
+        // coming back; a turn that ended while visible is the completion
+        // cue's job, so this one stays silent (no double buzz).
+        .onChange(of: session.runtime.authoritativeTurnEnds) { _, _ in
+            // Hidden: remember the missed completion for the replay's end.
+            // Visible: that turn's own cue is the completion cue above, and a
+            // stale hidden flag must not fire on a later live stream.
+            replayCueArmed = !shellTabVisible
+        }
+        .onChange(of: model.revealPending) { was, pending in
+            guard was, !pending, replayCueArmed else { return }
+            replayCueArmed = false
+            guard scenePhase == .active, shellTabVisible, !shellTabTransitioning,
+                  !sidebarDrawerIsTransitioning, HapticGate.statusAllowed() else { return }
+            replayCueTick &+= 1
+        }
+        .sensoryFeedback(.impact(weight: .light, intensity: 0.8), trigger: replayCueTick)
         // Context usage is asked for, not derived: once when the page opens,
         // again on every authoritative turn ending, and on a capability or
         // selection change. Kept in an extension so this `body` expression

@@ -70,6 +70,9 @@ struct WikiHomeScreen: View {
                 }
             }
         }
+        // A wider gutter trims the squares without turning the grid into a
+        // different layout; status, cards and loose notes stay on one line.
+        .padding(.horizontal, 12)
     }
 
     // MARK: - Search
@@ -222,6 +225,13 @@ struct WikiDomainCard: View {
     let scheme: ColorScheme
     let action: () -> Void
 
+    private var previews: [String] {
+        if !node.notes.isEmpty {
+            return node.notes.prefix(2).map(\.title)
+        }
+        return node.children.prefix(2).map(\.name)
+    }
+
     private var meta: String {
         guard node.noteCount > 0 else { return "空" }
         var parts: [String] = []
@@ -236,9 +246,8 @@ struct WikiDomainCard: View {
         Button(action: action) {
             GeometryReader { proxy in
                 VStack(alignment: .leading, spacing: 0) {
-                    HStack(alignment: .center, spacing: 8) {
-                        AppSymbol("anthropicon.folder", size: 16)
-                            .foregroundStyle(WikiStyle.text300(scheme).opacity(0.9))
+                    HStack(alignment: .top, spacing: 8) {
+                        folderTab
 
                         Spacer(minLength: 0)
 
@@ -249,6 +258,24 @@ struct WikiDomainCard: View {
                                 .font(WikiStyle.font(9.5))
                         }
                         .foregroundStyle(WikiStyle.secondary(scheme))
+                    }
+
+                    Spacer(minLength: 6)
+
+                    if !previews.isEmpty {
+                        VStack(alignment: .leading, spacing: 3) {
+                            ForEach(previews.indices, id: \.self) { index in
+                                HStack(spacing: 5) {
+                                    Circle()
+                                        .fill(WikiStyle.secondary(scheme).opacity(0.35))
+                                        .frame(width: 2.5, height: 2.5)
+                                    Text(previews[index])
+                                        .font(WikiStyle.font(10.5))
+                                        .foregroundStyle(WikiStyle.secondary(scheme).opacity(0.78))
+                                        .lineLimit(1)
+                                }
+                            }
+                        }
                     }
 
                     Spacer(minLength: 6)
@@ -270,12 +297,8 @@ struct WikiDomainCard: View {
                 .padding(14)
                 .frame(width: proxy.size.width, height: proxy.size.height, alignment: .topLeading)
             }
-            .aspectRatio(1.45, contentMode: .fit)
-            // 创建流程里位置区的语言：透明底，只留一条发丝线。
-            .overlay {
-                RoundedRectangle(cornerRadius: WikiStyle.cardRadius, style: .continuous)
-                    .strokeBorder(WikiStyle.cardBorder(scheme), lineWidth: 0.75)
-            }
+            .aspectRatio(1, contentMode: .fit)
+            .background { WikiPaperCard(scheme: scheme, ruled: false, grain: false) }
             .contentShape(RoundedRectangle(cornerRadius: WikiStyle.cardRadius, style: .continuous))
         }
         .buttonStyle(WikiFolderPressStyle())
@@ -284,6 +307,25 @@ struct WikiDomainCard: View {
             Text(node.noteCount == 0 ? "\(node.name)，空" : "\(node.name)，\(node.noteCount) 篇")
         )
         .accessibilityAddTraits(.isButton)
+    }
+
+    /// A small file tab on the card's white paper: the folder cue without
+    /// painting the whole square beige.
+    private var folderTab: some View {
+        ZStack {
+            UnevenRoundedRectangle(
+                topLeadingRadius: 9,
+                bottomLeadingRadius: 2,
+                bottomTrailingRadius: 2,
+                topTrailingRadius: 9,
+                style: .continuous
+            )
+            .fill(WikiStyle.folderPaper(scheme))
+            AppSymbol("anthropicon.folder", size: 14)
+                .foregroundStyle(WikiStyle.text300(scheme).opacity(0.9))
+        }
+        .frame(width: 34, height: 28)
+        .accessibilityHidden(true)
     }
 }
 
@@ -326,11 +368,7 @@ struct WikiLooseNotesCard: View {
             }
         }
         .padding(16)
-        // 与领域卡同一套：透明底，只留一条发丝线。
-        .overlay {
-            RoundedRectangle(cornerRadius: WikiStyle.cardRadius, style: .continuous)
-                .strokeBorder(WikiStyle.cardBorder(scheme), lineWidth: 0.75)
-        }
+        .background { WikiPaperCard(scheme: scheme, ruled: false, grain: false) }
     }
 
     private func row(_ note: WikiNoteSummary) -> some View {

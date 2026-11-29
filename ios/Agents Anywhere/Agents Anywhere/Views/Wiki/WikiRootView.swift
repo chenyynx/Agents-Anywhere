@@ -309,7 +309,12 @@ private struct WikiVaultTitleMenu: View {
         Menu {
             ForEach(model.vaults) { vault in
                 Button {
-                    Task { await model.open(vault) }
+                    // Let the menu finish its dismissal before swapping the
+                    // vault; doing both in the same frames drops the switch.
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(250))
+                        await model.open(vault)
+                    }
                 } label: {
                     if model.current?.id == vault.id {
                         Label(label(for: vault), systemImage: "checkmark")

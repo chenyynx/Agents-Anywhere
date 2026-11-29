@@ -6,11 +6,15 @@ struct WikiNoteScreen: View {
     let model: WikiModel
     let path: String
     @Binding var navigation: [WikiRoute]
+    /// Freshly created notes open straight into the editor: naming a note is
+    /// already the decision to write it.
+    var startsEditing = false
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.shellTabVisible) private var shellTabVisible
     @State private var note: WikiNote?
     @State private var editing = false
+    @State private var didAutoEdit = false
     @State private var showsRename = false
     @State private var showsDelete = false
     @State private var renameTitle = ""
@@ -51,15 +55,23 @@ struct WikiNoteScreen: View {
         .navigationTitle(note?.title ?? "")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { toolbar }
-        .task(id: path) { await load() }
+        .task(id: path) {
+            await load()
+            await autoEditIfNeeded()
+        }
         .onChange(of: shellTabVisible) { _, visible in
             guard visible else { return }
             Task { await load() }
         }
-        .sheet(isPresented: $editing) {
+        .safeAreaInset(edge: .bottom) {
+            if note != nil {
+                editBar
+            }
+        }
+        .fullScreenCover(isPresented: $editing) {
             if let note {
                 WikiEditorView(title: note.title, text: note.content) { text in
-                    Task { await save(text, baseHash: note.sha256) }
+                    await save(text, baseHash: note.sha256)
                 }
             }
         }
@@ -131,15 +143,7 @@ struct WikiNoteScreen: View {
     }
 
     private var toolbar: some ToolbarContent {
-        ToolbarItemGroup(placement: .topBarTrailing) {
-            Button {
-                editing = true
-            } label: {
-                Image(systemName: "square.and.pencil")
-            }
-            .disabled(note == nil)
-            .accessibilityLabel(String(localized: "Edit"))
-
+        ToolbarItem(placement: .topBarTrailing) {
             Menu {
                 Button {
                     renameTitle = note?.title ?? ""
@@ -159,6 +163,39 @@ struct WikiNoteScreen: View {
         }
     }
 
+    /// The page's one primary action, where the thumb already is. The nav
+    /// bar's small pencil was easy to miss; renaming/deleting stay in the
+    /// secondary menu.
+    private var editBar: some View {
+        HStack {
+            Spacer(minLength: 0)
+            Button {
+                editing = true
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "square.and.pencil")
+                        .font(.system(size: 12.5, weight: .semibold))
+                    Text(String(localized: "Edit"))
+                        .font(WikiStyle.font(14, weight: .medium))
+                }
+                .foregroundStyle(WikiStyle.prominentLabel(scheme))
+                .padding(.horizontal, 22)
+                .frame(height: 46)
+                .background(Capsule().fill(WikiStyle.prominentFill(scheme)))
+                .shadow(
+                    color: .black.opacity(scheme == .dark ? 0.45 : 0.16),
+                    radius: 10,
+                    x: 0,
+                    y: 5
+                )
+            }
+            .buttonStyle(WikiPressStyle())
+            .accessibilityLabel(String(localized: "Edit"))
+        }
+        .padding(.horizontal, WikiStyle.inset)
+        .padding(.bottom, 10)
+    }
+
     private var missingBinding: Binding<Bool> {
         Binding(get: { missingTarget != nil }, set: { if !$0 { missingTarget = nil } })
     }
@@ -173,13 +210,24 @@ struct WikiNoteScreen: View {
         note = await model.note(path: path)
     }
 
-    private func save(_ content: String, baseHash: String) async {
+    private func autoEditIfNeeded() async {
+        guard startsEditing, !didAutoEdit, note != nil else { return }
+        // Let the push settle before presenting the editor cover.
+        try? await Task.sleep(for: .milliseconds(350))
+        guard !Task.isCancelled, note != nil else { return }
+        didAutoEdit = true
+        editing = true
+    }
+
+    /// Returns the error to show inside the editor, or nil when it saved.
+    /// Dismissing before the write lands would have thrown the draft away.
+    private func save(_ content: String, baseHash: String) async -> String? {
         guard let saved = await model.save(path: path, content: content, baseHash: baseHash) else {
-            errorText = model.errorMessage
-            return
+            return model.errorMessage ?? String(localized: "Could not save")
         }
         note = saved
-        editing = false
+        errorText = nil
+        return nil
     }
 
     private func rename() async {
@@ -201,7 +249,7 @@ struct WikiNoteScreen: View {
         guard let target = missingTarget else { return }
         missingTarget = nil
         if let summary = await model.create(title: target) {
-            navigation.append(.note(summary.path))
+            navigation.append(.newNote(summary.path))
         }
     }
 
@@ -238,13 +286,17 @@ struct WikiMarkdownView: View {
 struct WikiEditorView: View {
     let title: String
     let initialText: String
-    var onSave: (String) -> Void
+    /// Returns an error message when the write failed; nil means saved.
+    var onSave: (String) async -> String?
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var scheme
     @State private var text: String
+    @State private var saving = false
+    @State private var saveError: String?
+    @FocusState private var editorFocused: Bool
 
-    init(title: String, text: String, onSave: @escaping (String) -> Void) {
+    init(title: String, text: String, onSave: @escaping (String) async -> String?) {
         self.title = title
         initialText = text
         self.onSave = onSave
@@ -264,19 +316,273 @@ struct WikiEditorView: View {
                     .background { WikiPaperCard(scheme: scheme, ruled: false, grain: true) }
                     .padding(.horizontal, WikiStyle.inset)
                     .padding(.vertical, 12)
+                    .focused($editorFocused)
+                    .scrollDismissesKeyboard(.interactively)
             }
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button(String(localized: "Cancel")) { dismiss() }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(String(localized: "Save")) {
-                        onSave(text)
-                        dismiss()
+            .safeAreaInset(edge: .bottom) { actionBar }
+            .alert(String(localized: "Could not save"), isPresented: saveErrorBinding) {
+                Button(String(localized: "OK"), role: .cancel) { saveError = nil }
+            } message: {
+                Text(saveError ?? "")
+            }
+            .task {
+                try? await Task.sleep(for: .milliseconds(320))
+                guard !Task.isCancelled else { return }
+                editorFocused = true
+            }
+        }
+    }
+
+    /// Save sits above the keyboard, in thumb reach, and only closes the
+    /// cover after the connector confirms the write.
+    private var actionBar: some View {
+        HStack(spacing: 14) {
+            Button(String(localized: "Cancel")) { dismiss() }
+                .font(WikiStyle.font(15))
+                .foregroundStyle(WikiStyle.secondary(scheme))
+                .buttonStyle(.plain)
+                .frame(minWidth: 64, minHeight: 46, alignment: .leading)
+                .contentShape(.rect)
+                .disabled(saving)
+
+            Spacer(minLength: 8)
+
+            Button(action: save) {
+                ZStack {
+                    Text(String(localized: "Save"))
+                        .opacity(saving ? 0 : 1)
+                    if saving {
+                        ProgressView()
+                            .tint(WikiStyle.prominentLabel(scheme))
                     }
                 }
+                .font(WikiStyle.font(15, weight: .medium))
+                .foregroundStyle(WikiStyle.prominentLabel(scheme))
+                .padding(.horizontal, 26)
+                .frame(height: 46)
+                .background(Capsule().fill(WikiStyle.prominentFill(scheme)))
+            }
+            .buttonStyle(WikiPressStyle())
+            .disabled(saving)
+        }
+        .padding(.horizontal, WikiStyle.inset)
+        .padding(.top, 10)
+        .padding(.bottom, 10)
+        .background(WikiStyle.background(scheme).ignoresSafeArea(edges: .bottom))
+        .overlay(alignment: .top) {
+            Rectangle()
+                .fill(WikiStyle.hairline(scheme))
+                .frame(height: 0.5)
+        }
+    }
+
+    private var saveErrorBinding: Binding<Bool> {
+        Binding(get: { saveError != nil }, set: { if !$0 { saveError = nil } })
+    }
+
+    private func save() {
+        guard !saving else { return }
+        saving = true
+        Task {
+            let error = await onSave(text)
+            saving = false
+            if let error {
+                saveError = error
+            } else {
+                dismiss()
+            }
+        }
+    }
+}
+
+// MARK: - New note
+
+/// The blank page behind the toolbar's compose button and a folder's
+/// long-press: name it, pick the folder, write the first lines, then one
+/// write creates the file. Creation no longer drops a title on a read-only
+/// page and asks for a second tap before writing can start.
+struct WikiNewNoteScreen: View {
+    let model: WikiModel
+    let folder: String
+    var onCreated: (WikiNoteSummary) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var scheme
+    @State private var title = ""
+    @State private var bodyText = ""
+    @State private var folderPath: String
+    @State private var creating = false
+    @State private var errorText: String?
+    @State private var showsDiscard = false
+    @FocusState private var focus: Field?
+
+    private enum Field { case title, body }
+
+    init(model: WikiModel, folder: String, onCreated: @escaping (WikiNoteSummary) -> Void) {
+        self.model = model
+        self.folder = folder
+        self.onCreated = onCreated
+        _folderPath = State(initialValue: folder)
+    }
+
+    private var folders: [String] {
+        var paths = [""]
+        for section in model.sections where !section.folder.isEmpty {
+            if !paths.contains(section.folder) { paths.append(section.folder) }
+        }
+        if !paths.contains(folder) { paths.append(folder) }
+        return paths
+    }
+
+    private var folderLabel: String {
+        folderPath.isEmpty ? "根目录" : folderPath
+    }
+
+    private var canCreate: Bool {
+        !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                WikiStyle.background(scheme).ignoresSafeArea()
+                card
+                    .padding(.horizontal, WikiStyle.inset)
+                    .padding(.top, 8)
+                    .padding(.bottom, 10)
+            }
+            .navigationTitle("新建笔记")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button {
+                        cancelTapped()
+                    } label: {
+                        Image(systemName: "xmark")
+                    }
+                    .disabled(creating)
+                    .accessibilityLabel(String(localized: "Cancel"))
+                }
+            }
+            .safeAreaInset(edge: .bottom) { createBar }
+            .alert("放弃这篇笔记？", isPresented: $showsDiscard) {
+                Button("放弃", role: .destructive) { dismiss() }
+                Button("继续编辑", role: .cancel) {}
+            }
+            .alert("没能创建", isPresented: errorBinding) {
+                Button(String(localized: "OK"), role: .cancel) { errorText = nil }
+            } message: {
+                Text(errorText ?? "")
+            }
+            .task {
+                try? await Task.sleep(for: .milliseconds(320))
+                guard !Task.isCancelled else { return }
+                focus = .title
+            }
+        }
+    }
+
+    private var card: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Menu {
+                ForEach(folders, id: \.self) { path in
+                    Button(path.isEmpty ? "根目录" : path) { folderPath = path }
+                }
+            } label: {
+                HStack(spacing: 5) {
+                    Text("新建到")
+                        .font(WikiStyle.font(11))
+                        .foregroundStyle(WikiStyle.secondary(scheme))
+                    Text(folderLabel)
+                        .font(WikiStyle.font(11, weight: .medium))
+                        .foregroundStyle(WikiStyle.ink(scheme).opacity(0.7))
+                        .lineLimit(1)
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.system(size: 8, weight: .semibold))
+                        .foregroundStyle(WikiStyle.secondary(scheme).opacity(0.6))
+                }
+                .frame(height: 26)
+                .contentShape(.rect)
+            }
+
+            TextField(String(localized: "Title"), text: $title)
+                .font(WikiStyle.font(21, weight: .medium))
+                .foregroundStyle(WikiStyle.ink(scheme))
+                .focused($focus, equals: .title)
+                .submitLabel(.next)
+                .onSubmit { focus = .body }
+                .padding(.top, 6)
+                .padding(.bottom, 14)
+
+            Rectangle()
+                .fill(WikiStyle.hairline(scheme))
+                .frame(height: 0.5)
+
+            ZStack(alignment: .topLeading) {
+                TextEditor(text: $bodyText)
+                    .font(WikiStyle.font(15))
+                    .foregroundStyle(WikiStyle.ink(scheme))
+                    .scrollContentBackground(.hidden)
+                    .focused($focus, equals: .body)
+                    .scrollDismissesKeyboard(.interactively)
+                    .padding(.horizontal, -5)
+
+                if bodyText.isEmpty {
+                    Text("正文")
+                        .font(WikiStyle.font(15))
+                        .foregroundStyle(WikiStyle.secondary(scheme).opacity(0.45))
+                        .padding(.top, 8)
+                        .allowsHitTesting(false)
+                }
+            }
+            .frame(maxHeight: .infinity, alignment: .topLeading)
+            .padding(.top, 10)
+        }
+        .padding(20)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background { WikiPaperCard(scheme: scheme, ruled: false, grain: true) }
+    }
+
+    private var createBar: some View {
+        WikiPrimaryButton(title: "创建", loading: creating, enabled: canCreate) {
+            create()
+        }
+        .padding(.horizontal, WikiStyle.inset)
+        .padding(.top, 8)
+        .padding(.bottom, 10)
+    }
+
+    private var errorBinding: Binding<Bool> {
+        Binding(get: { errorText != nil }, set: { if !$0 { errorText = nil } })
+    }
+
+    private func cancelTapped() {
+        if title.isEmpty && bodyText.isEmpty {
+            dismiss()
+        } else {
+            showsDiscard = true
+        }
+    }
+
+    private func create() {
+        guard canCreate, !creating else { return }
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let content = "# \(trimmed)\n\n\(bodyText)"
+        creating = true
+        errorText = nil
+        Task {
+            if let summary = await model.create(
+                title: trimmed,
+                folder: folderPath,
+                content: content
+            ) {
+                creating = false
+                onCreated(summary)
+            } else {
+                creating = false
+                errorText = model.errorMessage ?? "检查设备连接后重试。"
             }
         }
     }

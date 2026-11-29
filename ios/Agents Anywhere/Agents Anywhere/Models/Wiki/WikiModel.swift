@@ -194,14 +194,19 @@ final class WikiModel {
         }
     }
 
-    func create(title: String, folder: String = "") async -> WikiNoteSummary? {
+    func create(
+        title: String,
+        folder: String = "",
+        content: String? = nil
+    ) async -> WikiNoteSummary? {
         guard let client, let vault = current else { return nil }
         do {
             let summary = try await client.create(
                 vault,
                 folder: folder,
                 title: title,
-                existingPaths: Set(notes.map(\.path))
+                existingPaths: Set(notes.map(\.path)),
+                content: content
             )
             notes.append(summary)
             errorMessage = nil
@@ -234,6 +239,7 @@ final class WikiModel {
         do {
             try await client.trash(vault, path: path)
             notes.removeAll { $0.path == path }
+            errorMessage = nil
         } catch {
             report(error)
         }

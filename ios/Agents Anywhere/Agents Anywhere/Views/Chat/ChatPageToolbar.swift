@@ -39,6 +39,9 @@ struct ChatPageToolbar: ViewModifier {
     /// Pushed pages (device → session) leave the leading slot to the system
     /// back button so the native swipe-back and the path binding keep working.
     var showsMenuButton = true
+    /// Turns the centered title into a button with a chevron, for pages whose
+    /// title names a switcher (Wiki: tap the vault name to open the vault list).
+    var titleAction: (() -> Void)?
 
     func body(content: Content) -> some View {
         content
@@ -71,6 +74,25 @@ struct ChatPageToolbar: ViewModifier {
                         .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     .sharedBackgroundVisibility(.hidden)
+                } else if let titleAction {
+                    ToolbarItem(placement: .principal) {
+                        Button(action: titleAction) {
+                            HStack(spacing: 3) {
+                                ChatToolbarTitle(title: title)
+                                Image(systemName: "chevron.down")
+                                    .font(.system(size: 9, weight: .semibold))
+                                    .foregroundStyle(.secondary)
+                                    .accessibilityHidden(true)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .sharedBackgroundVisibility(.hidden)
+                    if subtitle != nil || status != nil {
+                        ToolbarItem(placement: .subtitle) {
+                            ChatToolbarSubtitle(subtitle: subtitle, status: status)
+                        }
+                    }
                 } else if subtitle != nil || status != nil {
                     ToolbarItem(placement: .subtitle) {
                         ChatToolbarSubtitle(subtitle: subtitle, status: status)

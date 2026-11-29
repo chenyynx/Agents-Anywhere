@@ -79,7 +79,8 @@ nonisolated struct WikiClient {
         _ vault: WikiVault,
         folder: String,
         title: String,
-        existingPaths: Set<String>
+        existingPaths: Set<String>,
+        content: String? = nil
     ) async throws -> WikiNoteSummary {
         let base = WikiLinkParser.fileName(from: title)
         let prefix = folder.isEmpty ? "" : folder + "/"
@@ -99,7 +100,7 @@ nonisolated struct WikiClient {
         }
 
         let path = prefix + fileBase + ".md"
-        let body = "# \(title.trimmingCharacters(in: .whitespacesAndNewlines))\n\n"
+        let body = content ?? "# \(title.trimmingCharacters(in: .whitespacesAndNewlines))\n\n"
         let result = try await files.writeText(
             connectorId: vault.connectorId,
             root: vault.root,

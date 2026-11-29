@@ -3,6 +3,14 @@ import SwiftUI
 nonisolated enum WikiRoute: Hashable {
     case vaults
     case note(String)
+    /// A note that was just created: open the editor as soon as the page loads.
+    case newNote(String)
+}
+
+/// The folder a new note is being written into.
+nonisolated struct WikiComposeTarget: Identifiable {
+    let id = UUID()
+    let folder: String
 }
 
 /// The Wiki tab. Lands on the current vault's note list; the vault list is a
@@ -23,8 +31,8 @@ struct WikiRootView: View {
     @State private var showsFirstRun = false
     @State private var showsFlow = false
     @State private var flowAtSetup = false
-    @State private var showsNewNote = false
-    @State private var newNoteTitle = ""
+    @State private var composeTarget: WikiComposeTarget?
+    @State private var createdNotePath: String?
     @State private var createdNotice: String?
 
     var body: some View {
@@ -41,7 +49,8 @@ struct WikiRootView: View {
             .modifier(
                 ChatPageToolbar(
                     title: model?.current?.name ?? String(localized: "Wiki"),
-                    onMenu: onMenu
+                    onMenu: onMenu,
+                    titleAction: model?.current == nil ? nil : { path.append(.vaults) }
                 )
             )
             .toolbar { toolbar }
@@ -56,6 +65,13 @@ struct WikiRootView: View {
                         )
                     case .note(let notePath):
                         WikiNoteScreen(model: model, path: notePath, navigation: $path)
+                    case .newNote(let notePath):
+                        WikiNoteScreen(
+                            model: model,
+                            path: notePath,
+                            navigation: $path,
+                            startsEditing: true
+                        )
                     }
                 }
             }
@@ -71,18 +87,19 @@ struct WikiRootView: View {
             Task { await model.refresh() }
         }
         .fullScreenCover(isPresented: $showsFlow) { flowCover }
-        .alert(String(localized: "New Note"), isPresented: $showsNewNote) {
-            TextField(String(localized: "Title"), text: $newNoteTitle)
-            Button(String(localized: "Create")) {
-                let title = newNoteTitle
-                newNoteTitle = ""
-                Task {
-                    if let summary = await model?.create(title: title) {
-                        path.append(.note(summary.path))
-                    }
+        .fullScreenCover(item: $composeTarget, onDismiss: {
+            // Push only after the composer has fully dismissed; a navigation
+            // update inside a presented cover can be lost.
+            guard let pending = createdNotePath else { return }
+            self.createdNotePath = nil
+            path.append(.note(pending))
+        }) { target in
+            if let model {
+                WikiNewNoteScreen(model: model, folder: target.folder) { summary in
+                    createdNotePath = summary.path
+                    composeTarget = nil
                 }
             }
-            Button(String(localized: "Cancel"), role: .cancel) { newNoteTitle = "" }
         }
         .alert(String(localized: "Wiki created"), isPresented: createdNoticeBinding) {
             Button(String(localized: "OK"), role: .cancel) { createdNotice = nil }
@@ -111,39 +128,24 @@ struct WikiRootView: View {
             WikiNoteListScreen(
                 model: model,
                 path: $path,
-                onCreateNote: { showsNewNote = true }
+                onCompose: { folder in
+                    composeTarget = WikiComposeTarget(folder: folder)
+                }
             )
         }
     }
 
     private var toolbar: some ToolbarContent {
         ToolbarItem(placement: .topBarTrailing) {
-            Menu {
-                Button {
-                    path.append(.vaults)
-                } label: {
-                    Label(String(localized: "Wiki Vaults"), systemImage: "books.vertical")
-                }
-                Button {
-                    showsNewNote = true
-                } label: {
-                    Label(String(localized: "New Note"), systemImage: "square.and.pencil")
-                }
-                .disabled(model?.current == nil)
-                Button {
-                    startFlow(atSetup: true)
-                } label: {
-                    Label(String(localized: "New Wiki Vault"), systemImage: "plus")
-                }
-                Button {
-                    startFlow(atSetup: false)
-                } label: {
-                    Label(String(localized: "Learn About Wiki"), systemImage: "questionmark.circle")
-                }
+            // Creation is the one action worth a direct button; vault
+            // management lives one tap away behind the title.
+            Button {
+                composeTarget = WikiComposeTarget(folder: "")
             } label: {
-                Image(systemName: "ellipsis.circle")
+                Image(systemName: "square.and.pencil")
             }
-            .accessibilityLabel(String(localized: "Wiki actions"))
+            .disabled(model?.current == nil)
+            .accessibilityLabel(String(localized: "New Note"))
         }
     }
 
@@ -218,10 +220,17 @@ struct WikiRootView: View {
 struct WikiNoteListScreen: View {
     let model: WikiModel
     @Binding var path: [WikiRoute]
-    var onCreateNote: () -> Void
+    /// Opens the blank note page in the given folder ("" is the vault root).
+    var onCompose: (String) -> Void
 
     @Environment(\.colorScheme) private var scheme
     @State private var query = ""
+    @State private var renameTarget: WikiNoteSummary?
+    @State private var renameDraft = ""
+    @State private var showsRename = false
+    @State private var deleteTarget: WikiNoteSummary?
+    @State private var showsDelete = false
+    @State private var actionError: String?
 
     private var searching: Bool {
         !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -248,6 +257,35 @@ struct WikiNoteListScreen: View {
                 await model.refresh()
             }
         }
+        .alert("重命名", isPresented: $showsRename) {
+            TextField(String(localized: "Title"), text: $renameDraft)
+            Button(String(localized: "Rename")) {
+                guard let target = renameTarget else { return }
+                let title = renameDraft
+                renameTarget = nil
+                Task { await rename(target, to: title) }
+            }
+            Button(String(localized: "Cancel"), role: .cancel) { renameTarget = nil }
+        }
+        .alert("移到废纸篓？", isPresented: $showsDelete) {
+            Button(String(localized: "Delete"), role: .destructive) {
+                guard let target = deleteTarget else { return }
+                deleteTarget = nil
+                Task { await delete(target) }
+            }
+            Button(String(localized: "Cancel"), role: .cancel) { deleteTarget = nil }
+        } message: {
+            Text("文件会移到库内的 .trash。")
+        }
+        .alert("没成功", isPresented: actionErrorBinding) {
+            Button(String(localized: "OK"), role: .cancel) { actionError = nil }
+        } message: {
+            Text(actionError ?? "")
+        }
+    }
+
+    private var actionErrorBinding: Binding<Bool> {
+        Binding(get: { actionError != nil }, set: { if !$0 { actionError = nil } })
     }
 
     @ViewBuilder private var content: some View {
@@ -277,7 +315,7 @@ struct WikiNoteListScreen: View {
                 .padding(.top, 10)
 
             ForEach(Array(model.sections.enumerated()), id: \.element.id) { index, section in
-                sectionHeader(title: section.title, count: section.notes.count, isFirst: index == 0)
+                sectionHeader(section, isFirst: index == 0)
                 ForEach(Array(section.notes.enumerated()), id: \.element.id) { noteIndex, note in
                     row(note)
                     if noteIndex < section.notes.count - 1 {
@@ -332,21 +370,35 @@ struct WikiNoteListScreen: View {
             .frame(width: 3, height: 3)
     }
 
-    private func sectionHeader(title: String, count: Int, isFirst: Bool) -> some View {
+    private func sectionHeader(_ section: WikiSection, isFirst: Bool) -> some View {
         HStack(spacing: 7) {
             Image(systemName: "folder")
                 .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(WikiStyle.text300(scheme).opacity(0.75))
-            Text(title)
+            Text(section.title)
                 .font(WikiStyle.font(13, weight: .medium))
                 .foregroundStyle(WikiStyle.header(scheme))
             Spacer(minLength: 8)
-            Text("\(count)")
+            Text("\(section.notes.count)")
                 .font(WikiStyle.mono(10))
                 .foregroundStyle(WikiStyle.secondary(scheme).opacity(0.7))
         }
         .padding(.top, isFirst ? 14 : 20)
         .padding(.bottom, 2)
+        .contentShape(.rect)
+        // Long-press a folder to start a note directly inside it.
+        .contextMenu {
+            Button {
+                onCompose(section.folder)
+            } label: {
+                Label(
+                    section.folder.isEmpty
+                        ? "在根目录新建笔记"
+                        : "在「\(section.title)」里新建笔记",
+                    systemImage: "square.and.pencil"
+                )
+            }
+        }
     }
 
     private func row(_ note: WikiNoteSummary) -> some View {
@@ -370,6 +422,46 @@ struct WikiNoteListScreen: View {
             .contentShape(.rect)
         }
         .buttonStyle(WikiPressStyle())
+        .contextMenu {
+            Button {
+                onCompose(note.folder)
+            } label: {
+                Label(
+                    note.folder.isEmpty
+                        ? "在根目录新建笔记"
+                        : "在「\(note.folder)」里新建笔记",
+                    systemImage: "square.and.pencil"
+                )
+            }
+            Button {
+                renameTarget = note
+                renameDraft = note.title
+                showsRename = true
+            } label: {
+                Label(String(localized: "Rename"), systemImage: "pencil")
+            }
+            Button(role: .destructive) {
+                deleteTarget = note
+                showsDelete = true
+            } label: {
+                Label(String(localized: "Delete"), systemImage: "trash")
+            }
+        }
+    }
+
+    private func rename(_ target: WikiNoteSummary, to draft: String) async {
+        let title = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty else { return }
+        if await model.rename(path: target.path, to: title) == nil {
+            actionError = model.errorMessage ?? "检查设备连接后重试。"
+        }
+    }
+
+    private func delete(_ target: WikiNoteSummary) async {
+        await model.delete(path: target.path)
+        if let message = model.errorMessage {
+            actionError = message
+        }
     }
 
     private var searchSheet: some View {
@@ -461,7 +553,7 @@ struct WikiNoteListScreen: View {
                     .multilineTextAlignment(.center)
             }
             Button {
-                onCreateNote()
+                onCompose("")
             } label: {
                 Text("新建笔记")
                     .font(WikiStyle.font(14, weight: .medium))

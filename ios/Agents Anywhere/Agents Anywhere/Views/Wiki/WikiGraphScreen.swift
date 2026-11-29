@@ -112,46 +112,6 @@ struct WikiGraphInfoPanel: View {
 
 // MARK: - Page
 
-/// 图谱是平移面：系统侧滑返回会在「从屏幕左缘往右拖节点」时抢手势，
-/// 把整页 pop 掉。图谱页显示期间禁用它；导航栏返回按钮照常可用。
-private struct WikiGraphPopGestureControl: UIViewControllerRepresentable {
-    func makeUIViewController(context: Context) -> Controller { Controller() }
-    func updateUIViewController(_ controller: Controller, context: Context) {
-        // Do not toggle here: SwiftUI may update this offscreen representable
-        // while a pushed note covers the graph, which would kill the note's
-        // edge-back gesture. viewDidAppear/viewWillDisappear own the lifetime.
-    }
-
-    final class Controller: UIViewController {
-        private weak var navigation: UINavigationController?
-
-        override func viewDidAppear(_ animated: Bool) {
-            super.viewDidAppear(animated)
-            setPopEnabled(false)
-        }
-
-        override func viewWillDisappear(_ animated: Bool) {
-            super.viewWillDisappear(animated)
-            navigation?.interactivePopGestureRecognizer?.isEnabled = true
-        }
-
-        func setPopEnabled(_ enabled: Bool) {
-            if navigation == nil { navigation = enclosingNavigation() }
-            navigation?.interactivePopGestureRecognizer?.isEnabled = enabled
-        }
-
-        private func enclosingNavigation() -> UINavigationController? {
-            var current: UIViewController? = self
-            while let vc = current {
-                if let nav = vc as? UINavigationController { return nav }
-                if let nav = vc.navigationController { return nav }
-                current = vc.parent
-            }
-            return nil
-        }
-    }
-}
-
 struct WikiGraphScreen: View {
     let model: WikiModel
     @Binding var path: [WikiRoute]
@@ -193,7 +153,6 @@ struct WikiGraphScreen: View {
             }
         }
         .background(WikiStyle.background(scheme).ignoresSafeArea())
-        .background(WikiGraphPopGestureControl())
         .navigationTitle("关系图谱")
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(.hidden, for: .navigationBar)

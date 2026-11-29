@@ -718,16 +718,13 @@ final class WikiGraphSim: ObservableObject {
     }
 
     private func settle(_ dt: Double) {
+        // The canvas is an infinite surface: a released pan stays where it
+        // was put at every zoom. Only the explicit double-tap reset moves the
+        // camera (pp 2026-11-30).
+        guard let zt = zoomTarget else { return }
         let f = dt * 60
-        if let zt = zoomTarget {
-            // Explicit double-tap reset: ease zoom back to 1× and recentre.
-            Z += (zt - Z) * (1 - pow(1 - 0.14, f)); panX *= pow(0.86, f); panY *= pow(0.86, f)
-            if abs(Z - zt) < 0.002 { Z = zt; zoomTarget = nil }
-        } else if pinch == nil, Z <= 1.05 {
-            // At or below fit, the whole graph is in view: let go and it eases
-            // back to centre (the prototype's settle). Zoomed in keeps the pan.
-            if case .pan = drag {} else { panX *= pow(0.92, f); panY *= pow(0.92, f) }
-        }
+        Z += (zt - Z) * (1 - pow(1 - 0.14, f)); panX *= pow(0.86, f); panY *= pow(0.86, f)
+        if abs(Z - zt) < 0.002 { Z = zt; zoomTarget = nil }
     }
 
     private func step(_ dt: Double) {
@@ -1395,15 +1392,12 @@ struct TouchLayer: UIViewRepresentable {
 
         private func enclosingScroll() -> UIScrollView? { var v = superview; while let s = v { if let sc = s as? UIScrollView { return sc }; v = s.superview }; return nil }
 
-        /// The graph is a pan surface: the system edge-swipe back must not
-        /// steal a drag that starts near the left edge and pop the page.
-        ///
-        /// `isEnabled(false)` alone is not enough: SwiftUI's navigation stack
-        /// re-enables its pop recognizer later (device 2026-11-30: rightward
-        /// pans on the graph still popped). Keep a delegate on the recognizer
-        /// that vetoes `shouldBegin` while this view is on screen and forward
-        /// everything else to the original delegate, so the note page above
-        /// the graph keeps its normal edge gesture.
+        /// Back on the graph is edge-only: a rightward pan that starts
+        /// anywhere else must drive the canvas, not pop the page. Keep a
+        /// delegate on the system pop recognizer that accepts only touches
+        /// starting at the left screen edge while this page is on top, and
+        /// forwards everything else to the original delegate — a pushed note
+        /// and every other page keep their normal back gesture.
         private func installPopGuard() {
             guard window != nil else { return }
             if popNavigation == nil { popNavigation = enclosingNavigation() }
@@ -1416,15 +1410,30 @@ struct TouchLayer: UIViewRepresentable {
                 originalPopDelegate = gesture.delegate
                 gesture.delegate = popDelegate
             }
-            gesture.isEnabled = false
         }
 
         private func releasePopGuard() {
             popGesture?.delegate = originalPopDelegate
-            popGesture?.isEnabled = true
             popGesture = nil
             popNavigation = nil
             originalPopDelegate = nil
+        }
+
+        private let backEdgeWidth: CGFloat = 24
+
+        func isBackSwipeTouch(_ touch: UITouch) -> Bool {
+            guard let window else { return false }
+            return touch.location(in: window).x <= backEdgeWidth
+        }
+
+        var blocksBackSwipeNow: Bool {
+            guard blocksBackSwipe, window != nil else { return false }
+            // The flag can go stale while this view is covered by a pushed
+            // note; only the topmost page may filter the back swipe.
+            guard let navigation = popNavigation,
+                  let top = navigation.topViewController
+            else { return true }
+            return isDescendant(of: top.view)
         }
 
         func originalShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
@@ -1499,20 +1508,20 @@ struct TouchLayer: UIViewRepresentable {
             init(owner: TouchView) { self.owner = owner }
 
             func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
-                guard let owner, owner.blocksBackSwipe, owner.window != nil else {
+                guard let owner, owner.blocksBackSwipeNow else {
                     return owner?.originalShouldBegin(gesture) ?? true
                 }
-                return false
+                return true   // touches were already limited to the left edge
             }
 
             func gestureRecognizer(
                 _ gesture: UIGestureRecognizer,
                 shouldReceive touch: UITouch
             ) -> Bool {
-                guard let owner, owner.blocksBackSwipe, owner.window != nil else {
+                guard let owner, owner.blocksBackSwipeNow else {
                     return owner?.originalShouldReceive(gesture, touch) ?? true
                 }
-                return false
+                return owner.isBackSwipeTouch(touch)
             }
 
             func gestureRecognizer(

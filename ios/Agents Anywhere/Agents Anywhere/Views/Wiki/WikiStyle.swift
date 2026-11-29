@@ -113,12 +113,14 @@ struct WikiPaperPage: View {
     }
 }
 
-/// 一张有纸纹的白卡：极淡的横线 + 双层阴影 + 发丝边。
+/// 一张有纸纹的白卡：极淡的横线 + 接触影 + 发丝边；环境影可按需关掉。
 struct WikiPaperCard: View {
     let scheme: ColorScheme
     var ruled: Bool = true
     /// 纸纹只给单页（笔记/编辑器）；长列表不铺，避免 Canvas 随内容无限变大。
     var grain: Bool = false
+    /// 首页卡片只要极浅接触影；领域页/笔记页仍保留环境影。
+    var ambientShadow: Bool = true
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: WikiStyle.cardRadius, style: .continuous)
@@ -140,10 +142,12 @@ struct WikiPaperCard: View {
                 shape.strokeBorder(WikiStyle.hairline(scheme), lineWidth: 0.5)
             }
             .shadow(
-                color: Color.black.opacity(scheme == .dark ? 0.35 : 0.05),
-                radius: 18,
+                color: Color.black.opacity(
+                    ambientShadow ? (scheme == .dark ? 0.35 : 0.05) : 0
+                ),
+                radius: ambientShadow ? 18 : 0,
                 x: 0,
-                y: 10
+                y: ambientShadow ? 10 : 0
             )
             .shadow(
                 color: Color.black.opacity(scheme == .dark ? 0.18 : 0.03),

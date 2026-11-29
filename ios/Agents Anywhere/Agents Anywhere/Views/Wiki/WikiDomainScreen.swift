@@ -115,8 +115,6 @@ struct WikiDomainScreen: View {
                     .foregroundStyle(WikiStyle.secondary(scheme).opacity(0.8))
                     .frame(width: 12)
                     .accessibilityHidden(true)
-                AppSymbol("anthropicon.folder", size: 14)
-                    .foregroundStyle(WikiStyle.text300(scheme).opacity(0.85))
                 Text(node.name)
                     .font(WikiStyle.font(15, weight: .medium))
                     .foregroundStyle(WikiStyle.ink(scheme))

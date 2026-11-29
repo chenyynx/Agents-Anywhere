@@ -249,13 +249,13 @@ struct WikiDomainCard: View {
                     HStack(alignment: .center, spacing: 8) {
                         Text("\(node.noteCount) 篇")
                             .font(WikiStyle.font(11, weight: .medium))
-                            .foregroundStyle(WikiStyle.secondary(scheme))
+                            .foregroundStyle(WikiStyle.ink(scheme))
                             .padding(.horizontal, 8)
                             .padding(.vertical, 3)
                             .background(Capsule().fill(WikiStyle.card(scheme)))
                             .overlay {
                                 Capsule()
-                                    .strokeBorder(WikiStyle.cardBorder(scheme), lineWidth: 1)
+                                    .strokeBorder(WikiStyle.cardBorder(scheme), lineWidth: 0.5)
                             }
                             .accessibilityHidden(true)
 
@@ -300,10 +300,13 @@ struct WikiDomainCard: View {
                 .frame(width: proxy.size.width, height: proxy.size.height, alignment: .topLeading)
             }
             .aspectRatio(1, contentMode: .fit)
-            .background { WikiPaperCard(scheme: scheme, ruled: false, grain: false) }
-            .overlay {
-                RoundedRectangle(cornerRadius: WikiStyle.cardRadius, style: .continuous)
-                    .strokeBorder(WikiStyle.cardBorder(scheme), lineWidth: 1)
+            .background {
+                WikiPaperCard(
+                    scheme: scheme,
+                    ruled: false,
+                    grain: false,
+                    ambientShadow: false
+                )
             }
             .contentShape(RoundedRectangle(cornerRadius: WikiStyle.cardRadius, style: .continuous))
         }
@@ -355,10 +358,13 @@ struct WikiLooseNotesCard: View {
             }
         }
         .padding(16)
-        .background { WikiPaperCard(scheme: scheme, ruled: false, grain: false) }
-        .overlay {
-            RoundedRectangle(cornerRadius: WikiStyle.cardRadius, style: .continuous)
-                .strokeBorder(WikiStyle.cardBorder(scheme), lineWidth: 1)
+        .background {
+            WikiPaperCard(
+                scheme: scheme,
+                ruled: false,
+                grain: false,
+                ambientShadow: false
+            )
         }
     }
 

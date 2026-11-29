@@ -76,6 +76,23 @@ enum WikiStyle {
         )
     }
 
+    /// 白纸卡的面：受光方向与文件夹一致，颜色是中性的纸白/深灰，
+    /// 不偏黄；质感交给纸纹、上沿受光和两层投影。
+    static func paperGradient(_ scheme: ColorScheme) -> LinearGradient {
+        if scheme == .dark {
+            return LinearGradient(
+                colors: [Color.white.opacity(0.10), Color.white.opacity(0.045)],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+        }
+        return LinearGradient(
+            colors: [Color.white, Color(red: 0.976, green: 0.973, blue: 0.965)],
+            startPoint: .topLeading,
+            endPoint: .bottomTrailing
+        )
+    }
+
     /// 文件夹前片：上沿受光、向下略深。
     static func folderFrontGradient(_ scheme: ColorScheme) -> LinearGradient {
         LinearGradient(

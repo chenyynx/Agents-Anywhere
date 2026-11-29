@@ -1397,10 +1397,13 @@ struct TouchLayer: UIViewRepresentable {
     final class TouchView: UIView, SidebarDrawerPanExcluding {
         weak var sim: WikiGraphSim?
         private weak var scroll: UIScrollView?
-        private weak var popGesture: UIGestureRecognizer?
         private weak var popNavigation: UINavigationController?
-        private var popDelegate: PopGuardDelegate?
-        private var originalPopDelegate: UIGestureRecognizerDelegate?
+        /// iOS 26's full-screen content pop gesture. Disabled only while this
+        /// graph page is topmost: the leading-edge recognizer is left alone,
+        /// so a swipe from the screen edge still goes back while a pan that
+        /// starts anywhere else drives the canvas.
+        private weak var contentPopGesture: UIGestureRecognizer?
+        private var contentPopWasEnabled: Bool?
 
         var blocksBackSwipe = false {
             didSet {
@@ -1411,63 +1414,32 @@ struct TouchLayer: UIViewRepresentable {
 
         private func enclosingScroll() -> UIScrollView? { var v = superview; while let s = v { if let sc = s as? UIScrollView { return sc }; v = s.superview }; return nil }
 
-        /// Back on the graph is edge-only: a rightward pan that starts
-        /// anywhere else must drive the canvas, not pop the page. Keep a
-        /// delegate on the system pop recognizer that accepts only touches
-        /// starting at the left screen edge while this page is on top, and
-        /// forwards everything else to the original delegate — a pushed note
-        /// and every other page keep their normal back gesture.
+        /// iOS 26 added `interactiveContentPopGestureRecognizer`: a horizontal
+        /// pan anywhere in the content area pops the page (device 2026-11-30:
+        /// a mid-graph pan went back). Disable only that recognizer while the
+        /// graph is on top; `interactivePopGestureRecognizer` keeps its
+        /// leading-edge pop, and the flag is released when a pushed note
+        /// covers this view or the page disappears.
         private func installPopGuard() {
             guard window != nil else { return }
             if popNavigation == nil { popNavigation = enclosingNavigation() }
-            guard let navigation = popNavigation,
-                  let gesture = navigation.interactivePopGestureRecognizer
-            else { return }
-            popGesture = gesture
-            if popDelegate == nil { popDelegate = PopGuardDelegate(owner: self) }
-            if gesture.delegate !== popDelegate {
-                originalPopDelegate = gesture.delegate
-                gesture.delegate = popDelegate
+            guard let navigation = popNavigation else { return }
+            if contentPopGesture == nil {
+                guard let gesture = navigation.interactiveContentPopGestureRecognizer
+                else { return }
+                contentPopGesture = gesture
+                contentPopWasEnabled = gesture.isEnabled
             }
+            contentPopGesture?.isEnabled = false
         }
 
         private func releasePopGuard() {
-            popGesture?.delegate = originalPopDelegate
-            popGesture = nil
+            if let gesture = contentPopGesture, let was = contentPopWasEnabled {
+                gesture.isEnabled = was
+            }
+            contentPopGesture = nil
+            contentPopWasEnabled = nil
             popNavigation = nil
-            originalPopDelegate = nil
-        }
-
-        private let backEdgeWidth: CGFloat = 24
-
-        func isBackSwipeTouch(_ touch: UITouch) -> Bool {
-            guard let window else { return false }
-            return touch.location(in: window).x <= backEdgeWidth
-        }
-
-        var blocksBackSwipeNow: Bool {
-            guard blocksBackSwipe, window != nil else { return false }
-            // The flag can go stale while this view is covered by a pushed
-            // note; only the topmost page may filter the back swipe.
-            guard let navigation = popNavigation,
-                  let top = navigation.topViewController
-            else { return true }
-            return isDescendant(of: top.view)
-        }
-
-        func originalShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
-            originalPopDelegate?.gestureRecognizerShouldBegin?(gesture) ?? true
-        }
-
-        func originalShouldReceive(_ gesture: UIGestureRecognizer, _ touch: UITouch) -> Bool {
-            originalPopDelegate?.gestureRecognizer?(gesture, shouldReceive: touch) ?? true
-        }
-
-        func originalShouldRecognizeSimultaneously(
-            _ gesture: UIGestureRecognizer,
-            _ other: UIGestureRecognizer
-        ) -> Bool {
-            originalPopDelegate?.gestureRecognizer?(gesture, shouldRecognizeSimultaneouslyWith: other) ?? false
         }
 
         private func enclosingNavigation() -> UINavigationController? {
@@ -1507,8 +1479,8 @@ struct TouchLayer: UIViewRepresentable {
         }
 
         override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
-            // Re-assert the guard: a navigation layout pass may have replaced
-            // the delegate or flipped `isEnabled` back on.
+            // A navigation layout pass may have re-enabled the content pop;
+            // re-assert it before this touch can be mistaken for a back swipe.
             if blocksBackSwipe { installPopGuard() }
             if scroll == nil { scroll = enclosingScroll() }
             scroll?.isScrollEnabled = false   // the graph owns this gesture
@@ -1520,35 +1492,6 @@ struct TouchLayer: UIViewRepresentable {
         private func finish(_ touches: Set<UITouch>) {
             for t in touches { sim?.touchUp(ObjectIdentifier(t)) }
             if sim?.pointers.isEmpty ?? true { scroll?.isScrollEnabled = true }
-        }
-
-        final class PopGuardDelegate: NSObject, UIGestureRecognizerDelegate {
-            weak var owner: TouchView?
-            init(owner: TouchView) { self.owner = owner }
-
-            func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
-                guard let owner, owner.blocksBackSwipeNow else {
-                    return owner?.originalShouldBegin(gesture) ?? true
-                }
-                return true   // touches were already limited to the left edge
-            }
-
-            func gestureRecognizer(
-                _ gesture: UIGestureRecognizer,
-                shouldReceive touch: UITouch
-            ) -> Bool {
-                guard let owner, owner.blocksBackSwipeNow else {
-                    return owner?.originalShouldReceive(gesture, touch) ?? true
-                }
-                return owner.isBackSwipeTouch(touch)
-            }
-
-            func gestureRecognizer(
-                _ gesture: UIGestureRecognizer,
-                shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer
-            ) -> Bool {
-                owner?.originalShouldRecognizeSimultaneously(gesture, other) ?? false
-            }
         }
     }
 }

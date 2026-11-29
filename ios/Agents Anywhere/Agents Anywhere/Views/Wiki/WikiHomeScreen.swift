@@ -237,22 +237,21 @@ struct WikiDomainCard: View {
             GeometryReader { proxy in
                 VStack(alignment: .leading, spacing: 0) {
                     HStack(alignment: .center, spacing: 8) {
-                        AppSymbol("anthropicon.folder", size: 17)
+                        AppSymbol("anthropicon.folder", size: 16)
                             .foregroundStyle(WikiStyle.text300(scheme).opacity(0.9))
-                            .frame(width: 30, height: 30, alignment: .leading)
 
                         Spacer(minLength: 0)
 
                         HStack(alignment: .firstTextBaseline, spacing: 2) {
                             Text("\(node.noteCount)")
-                                .font(WikiStyle.mono(11, weight: .medium))
+                                .font(WikiStyle.font(11.5, weight: .medium))
                             Text("篇")
-                                .font(WikiStyle.mono(9))
+                                .font(WikiStyle.font(9.5))
                         }
                         .foregroundStyle(WikiStyle.secondary(scheme))
                     }
 
-                    Spacer(minLength: 10)
+                    Spacer(minLength: 6)
 
                     Text(node.name)
                         .font(WikiStyle.font(16, weight: .medium))
@@ -263,27 +262,19 @@ struct WikiDomainCard: View {
                         .fixedSize(horizontal: false, vertical: true)
 
                     Text(meta)
-                        .font(WikiStyle.mono(10))
+                        .font(WikiStyle.font(10.5))
                         .foregroundStyle(WikiStyle.secondary(scheme).opacity(0.8))
                         .lineLimit(1)
-                        .padding(.top, 5)
+                        .padding(.top, 4)
                 }
-                .padding(15)
+                .padding(14)
                 .frame(width: proxy.size.width, height: proxy.size.height, alignment: .topLeading)
             }
-            .aspectRatio(1, contentMode: .fit)
-            .background {
-                WikiFolderSurface(
-                    shape: RoundedRectangle(cornerRadius: WikiStyle.cardRadius, style: .continuous),
-                    scheme: scheme,
-                    elevation: .rest,
-                    bodyTop: nil,
-                    seed: 3
-                )
-            }
+            .aspectRatio(1.45, contentMode: .fit)
+            // 创建流程里位置区的语言：透明底，只留一条发丝线。
             .overlay {
                 RoundedRectangle(cornerRadius: WikiStyle.cardRadius, style: .continuous)
-                    .strokeBorder(WikiStyle.cardBorder(scheme), lineWidth: 0.5)
+                    .strokeBorder(WikiStyle.cardBorder(scheme), lineWidth: 0.75)
             }
             .contentShape(RoundedRectangle(cornerRadius: WikiStyle.cardRadius, style: .continuous))
         }
@@ -315,7 +306,7 @@ struct WikiLooseNotesCard: View {
                     .foregroundStyle(WikiStyle.header(scheme))
                 Spacer(minLength: 8)
                 Text("\(notes.count)")
-                    .font(WikiStyle.mono(10))
+                    .font(WikiStyle.font(10.5, weight: .medium))
                     .foregroundStyle(WikiStyle.secondary(scheme).opacity(0.7))
             }
             .padding(.bottom, 10)
@@ -334,8 +325,12 @@ struct WikiLooseNotesCard: View {
                 }
             }
         }
-        .padding(18)
-        .background { WikiPaperCard(scheme: scheme, ruled: false, grain: false) }
+        .padding(16)
+        // 与领域卡同一套：透明底，只留一条发丝线。
+        .overlay {
+            RoundedRectangle(cornerRadius: WikiStyle.cardRadius, style: .continuous)
+                .strokeBorder(WikiStyle.cardBorder(scheme), lineWidth: 0.75)
+        }
     }
 
     private func row(_ note: WikiNoteSummary) -> some View {

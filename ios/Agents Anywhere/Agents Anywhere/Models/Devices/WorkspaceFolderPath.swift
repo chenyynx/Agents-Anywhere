@@ -1,0 +1,170 @@
+import Foundation
+
+/// One clickable segment of a remote directory path. The root segment spells
+/// "/" on POSIX and "C:" / "\\host\share" on Windows; the rest are names.
+nonisolated struct WorkspaceFolderCrumb: Identifiable, Hashable, Sendable {
+    let title: String
+    /// The path handed back to `fs/list` when this segment is tapped.
+    let path: String
+
+    var id: String { path }
+}
+
+/// Why a folder name cannot be used. The view maps each case to localized
+/// copy; the rules stay testable without SwiftUI.
+nonisolated enum WorkspaceFolderNameProblem: Equatable, Sendable {
+    case empty
+    case dotEntry
+    case invalidCharacters
+    case tooLong
+    case windowsReserved
+}
+
+/// Remote-path rules for the folder picker. The connector owns the device
+/// filesystem, so this never touches the phone's file system: it only filters
+/// listing entries, builds breadcrumbs and joins a new folder name. Path
+/// flavors are detected the same way the server detects them (drive letter,
+/// leading "\\", or a POSIX leading "/").
+nonisolated enum WorkspaceFolderPath {
+    /// Where browsing opens when the create flow has no path yet. The picker's
+    /// job is to find an existing folder, so it must start somewhere that
+    /// exists — the remote home — not at the (often missing) default vault.
+    static let defaultBrowseRoot = "~"
+
+    /// The `root` query value for `fs/list`.
+    static func browseRoot(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? defaultBrowseRoot : trimmed
+    }
+
+    /// Dotfiles are hidden in the picker even though `fs/list` returns them.
+    static func isHidden(_ name: String) -> Bool {
+        name.hasPrefix(".")
+    }
+
+    /// Only folders, dotfiles hidden, by localized name. Ties fall back to the
+    /// full path so the order is stable when two folders share a name.
+    static func visibleDirectories(_ entries: [V2WorkspaceEntry]) -> [V2WorkspaceEntry] {
+        entries
+            .filter { $0.isDirectory && !isHidden($0.name) }
+            .sorted {
+                let order = $0.name.localizedStandardCompare($1.name)
+                if order == .orderedSame { return $0.path < $1.path }
+                return order == .orderedAscending
+            }
+    }
+
+    /// The parent shown as ".. 上一级". nil at a filesystem root and for paths
+    /// the connector resolves itself ("~", relative paths).
+    static func parent(_ path: String) -> String? {
+        ProjectWorkspacePath.parent(path)
+    }
+
+    /// Breadcrumb segments from the filesystem root to `path`.
+    ///
+    /// - POSIX: "/" then "home", "ubuntu", …
+    /// - Windows drive: "C:" (path "C:/") then "Users", …
+    /// - Windows UNC: "\\host\share" then the directory names.
+    /// - Anything not absolute ("~", relative): one non-navigable segment.
+    ///
+    /// Windows segments carry forward slashes: the server normalizes with
+    /// `ntpath` and the connector's `Path` accepts either separator, which
+    /// keeps crumbs and `fs/mkdir` targets in one spelling.
+    static func breadcrumbs(for rawPath: String) -> [WorkspaceFolderCrumb] {
+        let path = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !path.isEmpty else { return [] }
+
+        if let anchor = ProjectWorkspacePath.windowsAnchor(path) {
+            let normalized = path.replacingOccurrences(of: "\\", with: "/")
+            let anchorPath = anchor.replacingOccurrences(of: "\\", with: "/")
+            if anchorPath.hasSuffix(":/") {
+                // Drive root, e.g. "C:/".
+                let drive = String(anchorPath.prefix(2))
+                var crumbs = [WorkspaceFolderCrumb(title: drive, path: drive + "/")]
+                var current = drive + "/"
+                for part in normalized.split(separator: "/").dropFirst() {
+                    current += String(part)
+                    crumbs.append(WorkspaceFolderCrumb(title: String(part), path: current))
+                    current += "/"
+                }
+                return crumbs
+            }
+            // UNC share root, e.g. "//host/share/".
+            let shares = anchorPath.split(separator: "/").map { String($0) }
+            let root = "//" + shares.joined(separator: "/")
+            let title = "\\\\" + shares.joined(separator: "\\")
+            var crumbs = [WorkspaceFolderCrumb(title: title, path: root)]
+            var current = root
+            for part in normalized.split(separator: "/").dropFirst(shares.count) {
+                current += "/" + part
+                crumbs.append(WorkspaceFolderCrumb(title: String(part), path: current))
+            }
+            return crumbs
+        }
+
+        if path.hasPrefix("/") {
+            var crumbs = [WorkspaceFolderCrumb(title: "/", path: "/")]
+            var current = ""
+            for part in path.split(separator: "/") {
+                current += "/" + part
+                crumbs.append(WorkspaceFolderCrumb(title: String(part), path: current))
+            }
+            return crumbs
+        }
+
+        return [WorkspaceFolderCrumb(title: path, path: path)]
+    }
+
+    /// Joins a new folder name under an existing absolute directory. nil when
+    /// the directory is unknown (the Windows drive list has no path yet).
+    static func appending(_ name: String, to directory: String) -> String? {
+        let base = directory.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !base.isEmpty else { return nil }
+        let normalized = ProjectWorkspacePath.windowsAnchor(base) == nil
+            ? base
+            : base.replacingOccurrences(of: "\\", with: "/")
+        return normalized.hasSuffix("/") ? normalized + name : normalized + "/" + name
+    }
+
+    /// Name rules before `fs/mkdir`. The connector creates the folder the
+    /// server resolves, so a name must never smuggle in another path segment.
+    static func folderNameProblem(_ raw: String, windows: Bool) -> WorkspaceFolderNameProblem? {
+        let name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if name.isEmpty { return .empty }
+        if name == "." || name == ".." { return .dotEntry }
+        if name.unicodeScalars.count > 255 { return .tooLong }
+
+        let alwaysInvalid: Set<Unicode.Scalar> = ["/", "\0"]
+        if name.unicodeScalars.contains(where: { scalar in
+            alwaysInvalid.contains(scalar) || scalar.value < 0x20
+        }) {
+            return .invalidCharacters
+        }
+
+        if windows {
+            let windowsInvalid: Set<Character> = ["\\", ":", "*", "?", "\"", "<", ">", "|"]
+            if name.contains(where: { windowsInvalid.contains($0) }) { return .invalidCharacters }
+            // Windows drops trailing dots, so a folder created as "notes."
+            // would come back as "notes" and never be found again.
+            if name.hasSuffix(".") { return .invalidCharacters }
+            let stem = name
+                .split(separator: ".", maxSplits: 1, omittingEmptySubsequences: false)
+                .first.map { String($0) } ?? name
+            if windowsReservedNames.contains(stem.uppercased()) { return .windowsReserved }
+        }
+        return nil
+    }
+
+    static func isValidFolderName(_ raw: String, windows: Bool) -> Bool {
+        folderNameProblem(raw, windows: windows) == nil
+    }
+
+    private static let windowsReservedNames: Set<String> = {
+        var names: Set<String> = ["CON", "PRN", "AUX", "NUL"]
+        for number in 1...9 {
+            names.insert("COM\(number)")
+            names.insert("LPT\(number)")
+        }
+        return names
+    }()
+}

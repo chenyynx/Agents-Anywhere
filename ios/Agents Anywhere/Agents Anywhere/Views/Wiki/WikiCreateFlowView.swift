@@ -87,6 +87,7 @@ struct WikiCreateFlowView: View {
     let canClose: Bool
     var onCreated: (WikiVault) -> Void
 
+    @Environment(AppState.self) private var appState
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -105,6 +106,8 @@ struct WikiCreateFlowView: View {
     @FocusState private var focusedField: Field?
     @State private var name = ""
     @State private var root = "~/AgentsAnywhere/wiki"
+    @State private var manualRootEditing = false
+    @State private var folderPicker: FolderPickerRequest?
     @State private var creating = false
     @State private var errorText: String?
     @State private var selectionTrigger = 0
@@ -160,6 +163,24 @@ struct WikiCreateFlowView: View {
                 templatePreviewOverlay(previewTemplate)
                     .transition(.opacity)
                     .zIndex(2)
+            }
+        }
+        .sheet(item: $folderPicker) { request in
+            WikiFolderPicker(
+                connectorId: request.connectorId,
+                deviceName: request.deviceName,
+                deviceOS: request.deviceOS,
+                initialPath: request.initialPath,
+                isOnline: request.isOnline,
+                service: request.service
+            ) { path in
+                // Picking only changes the string the TextField already
+                // accepted: the create call keeps its existing semantics.
+                root = path
+                manualRootEditing = false
+                focusedField = nil
+                folderPicker = nil
+                selectionTrigger += 1
             }
         }
         .sensoryFeedback(.selection, trigger: selectionTrigger)
@@ -813,12 +834,55 @@ struct WikiCreateFlowView: View {
             deviceRow
             hairline
             locationRow("文件夹") {
-                TextField("~/AgentsAnywhere/wiki", text: $root)
-                    .font(WikiStyle.font(15.5))
-                    .foregroundStyle(WikiStyle.ink(scheme))
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .focused($focusedField, equals: .root)
+                if manualRootEditing {
+                    HStack(spacing: 10) {
+                        TextField("~/AgentsAnywhere/wiki", text: $root)
+                            .font(WikiStyle.font(15.5))
+                            .foregroundStyle(WikiStyle.ink(scheme))
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .focused($focusedField, equals: .root)
+                            .submitLabel(.done)
+                            .onSubmit { manualRootEditing = false }
+                        Button(String(localized: "Done")) {
+                            manualRootEditing = false
+                            focusedField = nil
+                        }
+                        .font(WikiStyle.font(13))
+                        .foregroundStyle(WikiStyle.blue(scheme))
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(String(localized: "完成手动输入"))
+                    }
+                } else {
+                    HStack(spacing: 10) {
+                        Button {
+                            openFolderPicker()
+                        } label: {
+                            HStack(spacing: 6) {
+                                Text(rootDisplayValue)
+                                    .font(WikiStyle.font(15.5))
+                                    .foregroundStyle(WikiStyle.ink(scheme))
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                Spacer(minLength: 4)
+                                Image(systemName: "folder")
+                                    .font(.system(size: 13, weight: .regular))
+                                    .foregroundStyle(WikiStyle.secondary(scheme))
+                            }
+                            .contentShape(.rect)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(String(localized: "文件夹路径：\(rootDisplayValue)"))
+                        .accessibilityHint(String(localized: "打开文件夹选择器"))
+
+                        Button(String(localized: "手动输入")) {
+                            startManualRootEditing()
+                        }
+                        .font(WikiStyle.font(13))
+                        .foregroundStyle(WikiStyle.blue(scheme))
+                        .buttonStyle(.plain)
+                    }
+                }
             }
             hairline
             locationRow("名称") {
@@ -910,6 +974,50 @@ struct WikiCreateFlowView: View {
 
     private var deviceOnline: Bool {
         connectors.first { $0.id == connectorId }?.status == .online
+    }
+
+    /// The path row shows the effective string; a blank field falls back to
+    /// the same default `WikiModel.addVault` uses.
+    private var rootDisplayValue: String {
+        let trimmed = root.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "~/AgentsAnywhere/wiki" : root
+    }
+
+    private func startManualRootEditing() {
+        focusedField = nil
+        manualRootEditing = true
+        // The TextField exists only after the state flips; focus one turn later.
+        Task { @MainActor in
+            await Task.yield()
+            focusedField = .root
+        }
+    }
+
+    private func openFolderPicker() {
+        guard let connectorId else { return }
+        guard let service = appState.workspaceFilesService else {
+            errorText = String(localized: "登录状态已失效，请重新登录后再选择文件夹。")
+            return
+        }
+        let connector = connectors.first { $0.id == connectorId }
+        folderPicker = FolderPickerRequest(
+            connectorId: connectorId,
+            deviceName: connector?.name ?? "",
+            deviceOS: connector?.deviceOs,
+            initialPath: root,
+            isOnline: connector?.status == .online,
+            service: service
+        )
+    }
+
+    private struct FolderPickerRequest: Identifiable {
+        let id = UUID()
+        let connectorId: V2ConnectorID
+        let deviceName: String
+        let deviceOS: String?
+        let initialPath: String
+        let isOnline: Bool
+        let service: V2WorkspaceFilesService
     }
 
     private var canCreate: Bool {

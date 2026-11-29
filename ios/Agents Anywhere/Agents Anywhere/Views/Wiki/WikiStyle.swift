@@ -139,7 +139,10 @@ struct WikiPaperCard: View {
                 }
             }
             .overlay {
-                shape.strokeBorder(WikiStyle.hairline(scheme), lineWidth: 0.5)
+                shape.strokeBorder(
+                    WikiStyle.cardBorder(scheme),
+                    lineWidth: 1 / UIScreen.main.scale
+                )
             }
             .shadow(
                 color: Color.black.opacity(

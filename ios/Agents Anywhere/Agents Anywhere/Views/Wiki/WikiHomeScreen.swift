@@ -255,7 +255,10 @@ struct WikiDomainCard: View {
                             .background(Capsule().fill(WikiStyle.card(scheme)))
                             .overlay {
                                 Capsule()
-                                    .strokeBorder(WikiStyle.cardBorder(scheme), lineWidth: 0.5)
+                                    .strokeBorder(
+                                        WikiStyle.cardBorder(scheme),
+                                        lineWidth: 1 / UIScreen.main.scale
+                                    )
                             }
                             .accessibilityHidden(true)
 

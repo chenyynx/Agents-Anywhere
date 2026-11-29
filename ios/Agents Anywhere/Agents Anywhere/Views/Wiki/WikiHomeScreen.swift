@@ -247,19 +247,22 @@ struct WikiDomainCard: View {
             GeometryReader { proxy in
                 VStack(alignment: .leading, spacing: 0) {
                     HStack(alignment: .center, spacing: 8) {
-                        AppSymbol("anthropicon.folder", size: 18)
-                            .foregroundStyle(WikiStyle.text300(scheme).opacity(0.85))
-                            .frame(width: 28, height: 28, alignment: .leading)
-
-                        Spacer(minLength: 0)
-
-                        HStack(alignment: .firstTextBaseline, spacing: 2) {
-                            Text("\(node.noteCount)")
-                                .font(WikiStyle.font(11.5, weight: .medium))
-                            Text("篇")
-                                .font(WikiStyle.font(9.5))
+                        HStack(spacing: 4) {
+                            AppSymbol("anthropicon.folder", size: 11)
+                            Text("\(node.noteCount) 篇")
+                                .font(WikiStyle.font(11, weight: .medium))
                         }
                         .foregroundStyle(WikiStyle.secondary(scheme))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Capsule().fill(WikiStyle.chip(scheme).opacity(0.55)))
+                        .overlay {
+                            Capsule()
+                                .strokeBorder(WikiStyle.cardBorder(scheme), lineWidth: 1)
+                        }
+                        .accessibilityHidden(true)
+
+                        Spacer(minLength: 0)
                     }
 
                     Spacer(minLength: 6)
@@ -301,6 +304,10 @@ struct WikiDomainCard: View {
             }
             .aspectRatio(1, contentMode: .fit)
             .background { WikiPaperCard(scheme: scheme, ruled: false, grain: false) }
+            .overlay {
+                RoundedRectangle(cornerRadius: WikiStyle.cardRadius, style: .continuous)
+                    .strokeBorder(WikiStyle.cardBorder(scheme), lineWidth: 1)
+            }
             .contentShape(RoundedRectangle(cornerRadius: WikiStyle.cardRadius, style: .continuous))
         }
         .buttonStyle(WikiFolderPressStyle())
@@ -352,6 +359,10 @@ struct WikiLooseNotesCard: View {
         }
         .padding(16)
         .background { WikiPaperCard(scheme: scheme, ruled: false, grain: false) }
+        .overlay {
+            RoundedRectangle(cornerRadius: WikiStyle.cardRadius, style: .continuous)
+                .strokeBorder(WikiStyle.cardBorder(scheme), lineWidth: 1)
+        }
     }
 
     private func row(_ note: WikiNoteSummary) -> some View {

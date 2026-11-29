@@ -246,8 +246,10 @@ struct WikiDomainCard: View {
         Button(action: action) {
             GeometryReader { proxy in
                 VStack(alignment: .leading, spacing: 0) {
-                    HStack(alignment: .top, spacing: 8) {
-                        folderTab
+                    HStack(alignment: .center, spacing: 8) {
+                        AppSymbol("anthropicon.folder", size: 18)
+                            .foregroundStyle(WikiStyle.text300(scheme).opacity(0.85))
+                            .frame(width: 28, height: 28, alignment: .leading)
 
                         Spacer(minLength: 0)
 
@@ -307,25 +309,6 @@ struct WikiDomainCard: View {
             Text(node.noteCount == 0 ? "\(node.name)，空" : "\(node.name)，\(node.noteCount) 篇")
         )
         .accessibilityAddTraits(.isButton)
-    }
-
-    /// A small file tab on the card's white paper: the folder cue without
-    /// painting the whole square beige.
-    private var folderTab: some View {
-        ZStack {
-            UnevenRoundedRectangle(
-                topLeadingRadius: 9,
-                bottomLeadingRadius: 2,
-                bottomTrailingRadius: 2,
-                topTrailingRadius: 9,
-                style: .continuous
-            )
-            .fill(WikiStyle.folderPaper(scheme))
-            AppSymbol("anthropicon.folder", size: 14)
-                .foregroundStyle(WikiStyle.text300(scheme).opacity(0.9))
-        }
-        .frame(width: 34, height: 28)
-        .accessibilityHidden(true)
     }
 }
 

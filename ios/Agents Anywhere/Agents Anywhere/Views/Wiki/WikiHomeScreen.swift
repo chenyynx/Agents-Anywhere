@@ -20,27 +20,58 @@ struct WikiHomeScreen: View {
         !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 0) {
-                if model.isLoading && model.notes.isEmpty {
-                    loadingState
-                } else if let message = model.scanErrorMessage, model.notes.isEmpty {
-                    errorState(message)
-                } else if model.hasLoadedOnce && model.notes.isEmpty && model.domainNodes.isEmpty {
-                    emptyState
-                } else if searching {
-                    searchSheet
-                } else {
-                    indexContent
-                }
+    /// Loading / error / empty own the whole content area: centred between the
+    /// search bar and the tab bar, not pinned under the top with a padding.
+    private enum Placeholder {
+        case loading
+        case error(String)
+        case empty
+    }
+
+    private var placeholder: Placeholder? {
+        if model.isLoading && model.notes.isEmpty { return .loading }
+        if let message = model.scanErrorMessage, model.notes.isEmpty { return .error(message) }
+        if model.hasLoadedOnce && model.notes.isEmpty && model.domainNodes.isEmpty { return .empty }
+        return nil
+    }
+
+    @ViewBuilder private func placeholderView(_ placeholder: Placeholder) -> some View {
+        VStack(spacing: 0) {
+            Spacer(minLength: 0)
+            switch placeholder {
+            case .loading:
+                loadingState
+            case .error(let message):
+                errorState(message)
+            case .empty:
+                emptyState
             }
-            .padding(.horizontal, WikiStyle.inset)
-            .padding(.top, 8)
-            .padding(.bottom, 100)
+            Spacer(minLength: 0)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    var body: some View {
+        Group {
+            if let placeholder {
+                placeholderView(placeholder)
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 0) {
+                        if searching {
+                            searchSheet
+                        } else {
+                            indexContent
+                        }
+                    }
+                    .padding(.horizontal, WikiStyle.inset)
+                    .padding(.top, 8)
+                    .padding(.bottom, 100)
+                }
+                .refreshable { await model.refresh() }
+            }
         }
         .background(WikiStyle.background(scheme).ignoresSafeArea())
-        .refreshable { await model.refresh() }
         .task(id: previewKey) {
             await model.loadPreviews(for: model.looseNotes)
         }
@@ -219,7 +250,6 @@ struct WikiHomeScreen: View {
                 .foregroundStyle(WikiStyle.secondary(scheme))
         }
         .frame(maxWidth: .infinity)
-        .padding(.top, 80)
     }
 
     private func errorState(_ message: String) -> some View {
@@ -244,7 +274,6 @@ struct WikiHomeScreen: View {
             .frame(minHeight: 32)
         }
         .frame(maxWidth: .infinity)
-        .padding(.top, 64)
         .padding(.horizontal, 24)
     }
 
@@ -273,7 +302,6 @@ struct WikiHomeScreen: View {
             .buttonStyle(WikiPressStyle())
         }
         .frame(maxWidth: .infinity)
-        .padding(.top, 64)
     }
 }
 

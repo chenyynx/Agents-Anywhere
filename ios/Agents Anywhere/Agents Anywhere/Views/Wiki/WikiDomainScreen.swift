@@ -43,19 +43,30 @@ struct WikiDomainScreen: View {
     }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
-                header
-
-                if rows.isEmpty {
+        Group {
+            if rows.isEmpty {
+                // Empty folders have nothing to scroll: centre the placeholder
+                // in the space under the header instead of pinning it high.
+                VStack(spacing: 12) {
+                    header
+                    Spacer(minLength: 0)
                     emptyState
-                } else {
-                    treeSheet
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, WikiStyle.inset)
+                .padding(.top, 10)
+                .padding(.bottom, 30)
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        header
+                        treeSheet
+                    }
+                    .padding(.horizontal, WikiStyle.inset)
+                    .padding(.top, 10)
+                    .padding(.bottom, 30)
                 }
             }
-            .padding(.horizontal, WikiStyle.inset)
-            .padding(.top, 10)
-            .padding(.bottom, 30)
         }
         .background(WikiStyle.background(scheme).ignoresSafeArea())
         .navigationTitle(title)
@@ -215,7 +226,6 @@ struct WikiDomainScreen: View {
             .frame(minHeight: 32)
         }
         .frame(maxWidth: .infinity)
-        .padding(.top, 64)
         .padding(.horizontal, 24)
     }
 }

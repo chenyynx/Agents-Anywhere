@@ -74,3 +74,74 @@ struct WikiMoreMenu: View {
         .accessibilityLabel("更多")
     }
 }
+
+// MARK: - Delete confirmation
+
+/// The confirmation shared by note rows on the vault home and domain pages.
+/// Deleting goes through `WikiModel.delete` (the connector's move-to-trash
+/// path; folders have no delete), then rescans so counts and the root grid
+/// repaint even if the file had already vanished on the connector. A failed
+/// delete leaves the row in place and reports through the model's
+/// `errorMessage`, like the other vault actions.
+struct WikiDeleteNoteConfirmation: ViewModifier {
+    let model: WikiModel
+    @Binding var note: WikiNoteSummary?
+    @State private var errorText: String?
+
+    private var isPresented: Binding<Bool> {
+        Binding(
+            get: { note != nil },
+            set: { presented in
+                if !presented { note = nil }
+            }
+        )
+    }
+
+    func body(content: Content) -> some View {
+        content.confirmationDialog(
+            note.map { String(localized: "删除「\($0.title)」？") } ?? String(localized: "删除这篇笔记？"),
+            isPresented: isPresented,
+            titleVisibility: .visible,
+            presenting: note
+        ) { target in
+            Button("删除", role: .destructive) {
+                Task {
+                    model.errorMessage = nil
+                    await model.delete(path: target.path)
+                    if let message = model.errorMessage {
+                        errorText = message
+                    } else {
+                        // Rescan so a file that vanished on the connector also
+                        // leaves the row; `delete` already drops it locally.
+                        await model.refresh()
+                    }
+                }
+            }
+            Button("取消", role: .cancel) {}
+        } message: { _ in
+            Text("笔记会移到库内的 .trash 文件夹，之后可以手动恢复。")
+        }
+        .alert("删除失败", isPresented: Binding(
+            get: { errorText != nil },
+            set: { presented in
+                if !presented {
+                    errorText = nil
+                    model.errorMessage = nil
+                }
+            }
+        )) {
+            Button("好", role: .cancel) {}
+        } message: {
+            Text(errorText ?? "")
+        }
+    }
+}
+
+extension View {
+    func wikiDeleteNoteConfirmation(
+        model: WikiModel,
+        note: Binding<WikiNoteSummary?>
+    ) -> some View {
+        modifier(WikiDeleteNoteConfirmation(model: model, note: note))
+    }
+}

@@ -83,7 +83,7 @@ struct WikiRootView: View {
                             startsEditing: true
                         )
                     case .graph:
-                        WikiGraphScreen()
+                        WikiGraphScreen(model: model, path: $path)
                     }
                 }
             }

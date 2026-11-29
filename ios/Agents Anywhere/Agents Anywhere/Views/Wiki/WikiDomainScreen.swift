@@ -11,6 +11,9 @@ struct WikiDomainScreen: View {
     var onCompose: (String) -> Void
 
     @Environment(\.colorScheme) private var scheme
+    /// Note waiting for the delete confirmation. Only notes can be deleted;
+    /// folders have no delete path in the connector.
+    @State private var pendingDelete: WikiNoteSummary?
 
     private var title: String {
         folder.split(separator: "/").last.map(String.init) ?? folder
@@ -65,6 +68,7 @@ struct WikiDomainScreen: View {
             }
         }
         .sensoryFeedback(.selection, trigger: model.expandedFolders)
+        .wikiDeleteNoteConfirmation(model: model, note: $pendingDelete)
     }
 
     private var header: some View {
@@ -170,6 +174,18 @@ struct WikiDomainScreen: View {
             .contentShape(.rect)
         }
         .buttonStyle(WikiPressStyle())
+        .contextMenu {
+            Button(role: .destructive) {
+                // Let the menu finish dismissing; the confirmation is otherwise
+                // swallowed (same beat as the home screen's entries).
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(280))
+                    pendingDelete = note
+                }
+            } label: {
+                Label("删除", menuSymbol: "anthropicon.trash", destructive: true)
+            }
+        }
         .overlay(alignment: .bottom) {
             Rectangle()
                 .fill(WikiStyle.hairline(scheme))

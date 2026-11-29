@@ -186,11 +186,19 @@ private enum Bake {
 // MARK: - Simulation
 
 final class WikiGraphSim: ObservableObject {
+    /// The topics shown in the legend; the palette global keeps the ambient texture colours.
+    var topics: [WikiGraphTopic] = []
+    /// 1 for islands a real topic uses, 0 for the prototype's spare islands.
+    var spotAlpha: [Double] = Array(repeating: 1, count: WikiGraphSim.spotTable.count)
+    /// The walk hit its file ceiling; some notes are missing from the graph.
+    var truncated = false
     // nodes
     var rx: [Double] = [], ry: [Double] = [], x: [Double] = [], y: [Double] = []
     var vx: [Double] = [], vy: [Double] = [], fx: [Double] = [], fy: [Double] = []
     var radius: [Double] = [], phase: [Double] = [], mass: [Double] = [], depthZ: [Double] = []
     var topic: [Int] = [], spot: [Int] = [], core: [Bool] = [], name: [String] = [], degree: [Int] = []
+    /// Vault-relative path per node, for opening the note.
+    var paths: [String] = []
     var glow: [Double] = [], tf: [Double] = [], tp: [Double] = [], bright: [Double] = [], brightTarget: [Double] = []
     var nucX: [Double] = [], nucY: [Double] = []
     // edges: kind 0 = inside a topic, 1 = bridge between topics, 2 = hub link
@@ -225,6 +233,8 @@ final class WikiGraphSim: ObservableObject {
 
     // view state
     var rot = -0.55, spin = 0.38, panX = 0.0, panY = 0.0, t = 0.0, Z = 1.0
+    /// Node labels stay hidden through the opening, then fade in.
+    var labelAlpha = 0.0
     var zoomTarget: Double?
     var size = CGSize(width: 365, height: 392)
     var dark = false
@@ -259,7 +269,26 @@ final class WikiGraphSim: ObservableObject {
     static let spotTable: [(Double, Double, Double, Int)] = [(0, 0, 56, 0), (-66, -84, 44, 1), (24, -98, 46, 2), (90, -52, 44, 3), (100, 38, 44, 4), (56, 100, 44, 5),
                                                              (-28, 108, 46, 6), (-100, 64, 42, 7), (-110, -16, 44, 8), (-42, -32, 40, 1), (40, 22, 40, 6), (-8, 54, 36, 2), (54, -18, 34, 7)]
 
-    init() {
+    /// Production starts empty and waits for a real vault graph; the prototype
+    /// generator is only built when a preview/test asks for it explicitly.
+    init(buildDemo: Bool = false) {
+        if buildDemo {
+            buildDemoGraph()
+        } else {
+            buildEmptyGraph()
+        }
+    }
+
+    private func buildEmptyGraph() {
+        spots = Self.spotTable.map { (dx: $0.0, dy: $0.1, r: $0.2, topic: $0.3) }
+        var R = PM(11)
+        topicPhase = spots.map { _ in R.next() * 6.28 }
+        buildDust()
+        buildCosmosData()
+    }
+
+    private func buildDemoGraph() {
+        topics = wikiGraphTopics
         var R = PM(11)
         let spotsDef = Self.spotTable
         spots = spotsDef.map { (dx: $0.0, dy: $0.1, r: $0.2, topic: $0.3) }
@@ -356,6 +385,218 @@ final class WikiGraphSim: ObservableObject {
         buildCosmosData()
     }
 
+    // MARK: real vault graph
+
+    func nodePath(_ i: Int) -> String {
+        paths.indices.contains(i) ? paths[i] : ""
+    }
+
+    /// Replace the demo graph with a real vault graph. The cosmos textures and
+    /// the 13 ambient islands stay; nodes/edges/topics are rebuilt in place.
+    func load(graph: WikiGraphData) {
+        resetGraphState()
+        selected = nil
+        focus = 0; focusTarget = 0
+        rot = -0.55; spin = 0.38; panX = 0; panY = 0; t = 0; Z = 1
+        zoomTarget = nil; lastTime = nil; drag = nil
+        pointers.removeAll(); pointerOrder.removeAll(); pinch = nil
+        pending = nil; pinched = false; lastTap = nil; labelRect = nil
+        ti = 0; IE = 0; IB = 0; tagOpacity = 0
+        labelAlpha = 0
+        pulses = []; queued = []; ripples = []; beat = 0; nextBeat = 2.4
+        meteors.removeAll()
+
+        let palette = wikiGraphTopics
+        var builtTopics: [WikiGraphTopic] = []
+        for (i, topicName) in graph.topics.enumerated() {
+            let spot = Self.spotTable[i % Self.spotTable.count]
+            builtTopics.append(
+                WikiGraphTopic(
+                    name: topicName,
+                    rgb: palette[spot.3].rgb,
+                    count: graph.nodes.filter { $0.topic == topicName }.count
+                )
+            )
+        }
+        topics = builtTopics
+        truncated = graph.truncated
+        spotAlpha = Array(repeating: 0, count: Self.spotTable.count)
+        for i in builtTopics.indices { spotAlpha[i % Self.spotTable.count] = 1 }
+
+        let n = graph.nodes.count
+        guard n > 0 else {
+            buildDust()
+            labelOrder = []
+            app = []; arrival = []; arrived = []
+            return
+        }
+
+        var R = PM(11)
+        var topicIndex: [String: Int] = [:]
+        for (i, topic) in builtTopics.enumerated() { topicIndex[topic.name] = i }
+        var topicNodes = Array(repeating: [Int](), count: max(1, builtTopics.count))
+        for (i, node) in graph.nodes.enumerated() {
+            let ti = topicIndex[node.topic] ?? 0
+            topicNodes[ti].append(i)
+            paths.append(node.path)
+            name.append(node.title)
+            topic.append(ti)
+            spot.append(ti % Self.spotTable.count)
+            core.append(false)
+            radius.append(0)
+            phase.append(R.next() * 6.28)
+            degree.append(0)
+            mass.append(1)
+            rx.append(0); ry.append(0); x.append(0); y.append(0); vx.append(0); vy.append(0)
+        }
+
+        // Core = the three busiest notes of each topic.
+        for ids in topicNodes {
+            let busiest = ids.sorted {
+                graph.nodes[$0].degree == graph.nodes[$1].degree
+                    ? graph.nodes[$0].path < graph.nodes[$1].path
+                    : graph.nodes[$0].degree > graph.nodes[$1].degree
+            }.prefix(3)
+            for i in busiest { core[i] = true }
+        }
+
+        // Lay each topic out as a spiral inside its island; the core notes sit
+        // close in, ranked among themselves (their walk order is arbitrary).
+        // Topics beyond the 13 prototype islands share one but get their own
+        // sub-centre, so two topics never sit exactly on top of each other.
+        for (ti, ids) in topicNodes.enumerated() where !ids.isEmpty {
+            let sp = Self.spotTable[ti % Self.spotTable.count]
+            let ring = ti / Self.spotTable.count
+            let subAngle = Double(ti) * 2.399963229728653
+            let subRadius = ring == 0 ? 0.0 : sp.r * 0.46
+            let cx = sp.dx + cos(subAngle) * subRadius
+            let cy = sp.dy + sin(subAngle) * subRadius
+            let scale = ring == 0 ? 1.0 : 0.55
+            var coreRank = 0
+            for (j, i) in ids.enumerated() {
+                let angle = Double(j) * 2.399963229728653 + Double(ti) * 1.7
+                let rr: Double
+                if core[i] {
+                    rr = (3.0 + Double(coreRank) * 1.4) * scale
+                    coreRank += 1
+                } else {
+                    rr = max(2.0, sp.r * 0.92 * scale * sqrt((Double(j) + 0.5) / Double(ids.count)))
+                }
+                let nx = cx + cos(angle) * rr, ny = cy + sin(angle) * rr
+                rx[i] = nx; ry[i] = ny; x[i] = nx; y[i] = ny
+                radius[i] = core[i] ? max(1.6, 2.3 - Double(coreRank - 1) * 0.2) : 0.9 + R.next() * 0.6
+            }
+        }
+        groups = topicNodes
+
+        if let h = graph.hub, h < n {
+            hub = h
+            rx[h] = 6; ry[h] = -4; x[h] = 6; y[h] = -4; radius[h] = 4.6
+        } else {
+            hub = 0
+        }
+
+        for edge in graph.edges {
+            let a = edge.a, b = edge.b
+            guard a < n, b < n, a != b else { continue }
+            let sameTopic = topic[a] == topic[b]
+            let touchesHub = a == hub || b == hub
+            let distance = max(20, hypot(rx[a] - rx[b], ry[a] - ry[b]))
+            addEdge(a, b, distance, touchesHub ? 2 : (sameTopic ? 0 : 1),
+                    sameTopic ? 0 : (R.next() - 0.5) * 0.5)
+        }
+
+        degree = Array(repeating: 0, count: n)
+        adjacency = Array(repeating: [], count: n)
+        for e in ea.indices {
+            degree[ea[e]] += 1; degree[eb[e]] += 1
+            adjacency[ea[e]].append(e); adjacency[eb[e]].append(e)
+        }
+        mass = degree.map { max(1, Double($0) / 4) }
+        buildLabelOrder(hub: hub)
+
+        for _ in 0..<n {
+            depthZ.append(R.next() * 2 - 1)
+            tf.append(0.5 + R.next() * 1.4)
+            tp.append(R.next() * 6.28)
+            glow.append(0)
+            bright.append(1)
+            nucX.append((rnd() - 0.5) * 14)
+            nucY.append((rnd() - 0.5) * 14)
+        }
+        brightTarget = bright
+        fx = Array(repeating: 0, count: n); fy = fx
+        level = Array(repeating: 3, count: n)
+        zOrder = Array(0..<n).sorted { depthZ[$0] < depthZ[$1] }
+
+        // Welcome: arrival time by hop distance from the hub.
+        var hop = Array(repeating: -1, count: n); hop[hub] = 0
+        var queue = [hub], qi = 0
+        while qi < queue.count {
+            let i = queue[qi]; qi += 1
+            for e in adjacency[i] {
+                let o = ea[e] == i ? eb[e] : ea[e]
+                if hop[o] < 0 { hop[o] = hop[i] + 1; queue.append(o) }
+            }
+        }
+        var W = PM(97)
+        arrival = (0..<n).map { i in
+            let hh = Double(hop[i] < 0 ? 6 : min(6, hop[i]))
+            return i == hub ? 0.2 : 0.42 + hh * 0.27 + W.next() * 0.55 + (core[i] ? -0.08 : 0)
+        }
+        app = Array(repeating: 0, count: n)
+        arrived = Array(repeating: false, count: n)
+
+        buildDust()
+    }
+
+    /// Refresh the data without losing where the user was looking.
+    func reload(graph: WikiGraphData) {
+        let savedRot = rot, savedSpin = spin, savedPanX = panX, savedPanY = panY, savedZ = Z
+        let selectedPath = selected.flatMap { paths.indices.contains($0) ? paths[$0] : nil }
+        load(graph: graph)
+        rot = savedRot; spin = savedSpin
+        panX = savedPanX; panY = savedPanY; Z = savedZ
+        ti = 99; IE = 1; IB = 1; tagOpacity = 1; labelAlpha = 1
+        for i in app.indices { app[i] = 1; arrived[i] = true }
+        if let selectedPath, let index = paths.firstIndex(of: selectedPath) { select(index) }
+    }
+
+    private func resetGraphState() {
+        rx = []; ry = []; x = []; y = []; vx = []; vy = []; fx = []; fy = []
+        radius = []; phase = []; mass = []; depthZ = []
+        topic = []; spot = []; core = []; name = []; degree = []; paths = []
+        glow = []; tf = []; tp = []; bright = []; brightTarget = []; nucX = []; nucY = []
+        ea = []; eb = []; rest = []; kind = []; bend = []
+        adjacency = []; groups = []; zOrder = []
+        truncated = false
+        dA = []; dR = []; dSize = []; dAlpha = []; dPh = []; dTopic = []
+    }
+
+    private func buildLabelOrder(hub: Int) {
+        var order = Array(0..<rx.count)
+        order.sort { a, b in
+            if (a == hub) != (b == hub) { return a == hub }
+            if core[a] != core[b] { return core[a] }
+            if degree[a] != degree[b] { return degree[a] > degree[b] }
+            return a < b
+        }
+        labelOrder = order
+    }
+
+    private func buildDust() {
+        var R = PM(41)
+        for _ in 0..<900 {
+            let a = R.next() * 6.283
+            let rr = Self.ringRadius * (0.55 + 0.45 * sqrt(R.next())) + R.gauss() * 5
+            let size = 0.4 + R.next() * 0.55
+            let ti = R.next() < 0.72 ? -1 : Int(R.next() * 9)
+            dA.append(a); dR.append(rr); dSize.append(size)
+            dAlpha.append((0.22 + R.next() * 0.38) * max(0, 1 - max(0, rr - Self.ringRadius * 0.8) / (Self.ringRadius * 0.3)))
+            dPh.append(R.next() * 6.28); dTopic.append(ti)
+        }
+    }
+
     private func addEdge(_ a: Int, _ b: Int, _ r: Double, _ k: Int, _ bd: Double) {
         ea.append(a); eb.append(b); rest.append(r); kind.append(k); bend.append(bd)
     }
@@ -423,6 +664,7 @@ final class WikiGraphSim: ObservableObject {
         lastTime = now
         guard dt > 0 else { return }
         welcome(dt)
+        labelAlpha = smooth((ti - 2.8) / 0.7)
         // The intro nebula fades away on its own; the sheet switch follows.
         // `advance` runs inside a view update, so publish outside of it.
         if autoFadeNebula, t > 5 {
@@ -500,7 +742,7 @@ final class WikiGraphSim: ObservableObject {
     }
 
     private func life(_ dt: Double) {
-        guard !reduceMotion else { return }
+        guard !reduceMotion, !glow.isEmpty else { return }
         let decay = pow(0.18, dt), follow = min(1, dt * 2.2)
         for i in glow.indices {
             if rnd() < dt * 0.9 { brightTarget[i] = 0.62 + rnd() * 0.55 }
@@ -598,7 +840,7 @@ final class WikiGraphSim: ObservableObject {
             drag = .node(i: i, x: (p.p.x - originX) / Z, y: (p.p.y - originY) / Z); select(i)
         } else {
             // Infinite canvas: one finger on empty space always pans, at any
-            // zoom, with no bounds and no recentring.
+            // zoom; at or below fit the settle then eases it back to centre.
             drag = .pan(px: p.p.x, py: p.p.y)
         }
     }
@@ -651,7 +893,7 @@ final class WikiGraphSim: ObservableObject {
         if pointers.isEmpty { drag = nil; pinched = false }
     }
 
-    func displayName(_ i: Int) -> String { name[i].isEmpty ? "\(wikiGraphTopics[topic[i]].name) · 笔记 \(i)" : name[i] }
+    func displayName(_ i: Int) -> String { name[i].isEmpty ? "\(topics[topic[i]].name) · 笔记 \(i)" : name[i] }
 
     /// Deduplicated neighbours of one note, sorted by name.
     func linkedNotes(_ i: Int) -> [Int] {
@@ -668,7 +910,7 @@ final class WikiGraphSim: ObservableObject {
     var selectedLinks: Int { selected.map { adjacency[$0].count } ?? 0 }
     var noteCount: Int { rx.count }
     var edgeCount: Int { ea.count }
-    func nodeColor(_ i: Int) -> RGB { i == hub ? (dark ? hubDarkStar : hubLight) : (dark ? wikiGraphTopics[topic[i]].dark : wikiGraphTopics[topic[i]].rgb) }
+    func nodeColor(_ i: Int) -> RGB { i == hub ? (dark ? hubDarkStar : hubLight) : (dark ? topics[topic[i]].dark : topics[topic[i]].rgb) }
 }
 
 // MARK: - Texture cache
@@ -812,7 +1054,7 @@ private struct Painter {
             }
             for (k, sp) in s.spots.enumerated() {
                 let px = sp.dx * c - sp.dy * sn, py = sp.dx * sn + sp.dy * c, br = rm ? 1 : 1 + 0.04 * sin(t * 0.8 + s.topicPhase[k])
-                texture(tex.nebulae[k], px, py, sp.r * 3.4 * br, s.nebRot[k].rot + s.rot + t * s.nebRot[k].dr, 0.5 * gas * fd, blend: .plusLighter)
+                texture(tex.nebulae[k], px, py, sp.r * 3.4 * br, s.nebRot[k].rot + s.rot + t * s.nebRot[k].dr, 0.5 * gas * fd * s.spotAlpha[k], blend: .plusLighter)
             }
             let dl: [(Double, Double, Double)] = [(420, 0.6, 0.005), (300, 2.4, -0.007)]
             for (k, d) in dl.enumerated() { texture(tex.dust[k], 0, 0, d.0, d.1 + t * d.2 + s.rot * 0.7, 0.75 * s.nebA * (0.6 + 0.4 * gas), blend: .normal) }
@@ -826,7 +1068,7 @@ private struct Painter {
         do {
             var c2 = ctx; c2.opacity = s.IE
             for (key, path) in mesh {
-                let col = wikiGraphTopics[key / 2].dark, lit = key % 2 == 1
+                let col = s.topics[key / 2].dark, lit = key % 2 == 1
                 let al = lit ? 0.11 + 0.1 * s.focus : 0.11 * (1 - 0.85 * s.focus)
                 if clear > 0.01 { c2.stroke(path, with: .color(col.color(al * 0.28 * clear)), lineWidth: 2.4 * zl) }
                 c2.stroke(path, with: .color(col.color(al * (1 + 0.6 * clear))), lineWidth: 0.45 * zl)
@@ -856,11 +1098,11 @@ private struct Painter {
             for m in s.motes {
                 let sp = s.spots[m.k], ox = m.ox + sin(t * m.sp + m.ph + m.oy * 0.05) * 6, oy = m.oy + cos(t * m.sp * 0.8 + m.ph + m.ox * 0.05) * 6
                 let br = 1 + 0.04 * sin(t * 0.8 + s.topicPhase[m.k]), lx = sp.dx + ox * br, ly = sp.dy + oy * br
-                sprite(tex.bloom(wikiGraphTopics[sp.topic].dark), lx * c - ly * sn, lx * sn + ly * c, 1.6 * zc, (0.12 + 0.1 * sin(t * 1.7 + m.ph)) * gas * fd)
+                sprite(tex.bloom(wikiGraphTopics[sp.topic].dark), lx * c - ly * sn, lx * sn + ly * c, 1.6 * zc, (0.12 + 0.1 * sin(t * 1.7 + m.ph)) * gas * fd * s.spotAlpha[m.k])
             }
         }
         // firing
-        for q in s.pulses { pulse(q, q.from == s.hub ? hubDarkStar : wikiGraphTopics[s.topic[q.from]].dark, width: 1.1 * zl, alpha: 1) }
+        for q in s.pulses { pulse(q, q.from == s.hub ? hubDarkStar : s.topics[s.topic[q.from]].dark, width: 1.1 * zl, alpha: 1) }
         // notes as stars: bloom + crisp core, scintillating; the brightest carry diffraction spikes; up close a clean disc
         let crisp = min(1, max(0, (Z - 1.15) / 1.2))
         for i in s.rx.indices {
@@ -902,15 +1144,17 @@ private struct Painter {
     }
 
     /// 渐进式节点标签（屏幕空间）：hub / 核心 / 高度数优先，静止时最多 30 个；
-    /// 放大到 1.2× 后按视口补到 60 个；重叠就跳过低优先级的。字号固定 9pt。
+    /// 放大到 1.2× 后按视口补到 60 个；重叠就跳过低优先级的。字号固定 8pt。
     mutating func drawLabels(_ base: GraphicsContext, size: CGSize) {
         let s = sim
         guard s.labelsOn else { return }
         let cap = s.Z >= 1.2 ? 60 : 30
-        let baseFont = UIFont(name: "AnthropicSansMobileVariable-TextRegular", size: 9)
-            ?? UIFont.systemFont(ofSize: 9)
+        let baseFont = UIFont(name: "AnthropicSansMobileVariable-TextRegular", size: 8)
+            ?? UIFont.systemFont(ofSize: 8)
         let font = UIFontMetrics(forTextStyle: .body).scaledFont(for: baseFont)
-        let color = s.dark ? Color.white.opacity(0.82) : Color(white: 0.12).opacity(0.75)
+        let alpha = s.labelAlpha
+        guard alpha > 0.02 else { return }
+        let color = s.dark ? Color.white.opacity(0.82 * alpha) : Color(white: 0.12).opacity(0.75 * alpha)
         // Keep canvas labels clear of the selected note's paper card.
         var occupied: [CGRect] = []
         if let card = s.labelRect { occupied.append(card) }
@@ -933,7 +1177,11 @@ private struct Painter {
             if occupied.contains(where: { $0.intersects(rect) }) { continue }
             occupied.append(rect)
             var canvas = base
-            let text = canvas.resolve(Text(name).font(WikiStyle.font(9)).foregroundColor(color))
+            // Only the dark starfield needs a halo; the light paper reads fine.
+            if s.dark {
+                canvas.addFilter(.shadow(color: .black.opacity(0.8), radius: 1.4, x: 0, y: 0.5))
+            }
+            let text = canvas.resolve(Text(name).font(WikiStyle.font(8)).foregroundColor(color))
             canvas.draw(text, at: origin, anchor: .topLeading)
             drawn += 1
         }
@@ -950,7 +1198,7 @@ private struct Painter {
             for (k, sp) in s.spots.enumerated() {
                 let px = sp.dx * cos(s.rot) - sp.dy * sin(s.rot), py = sp.dx * sin(s.rot) + sp.dy * cos(s.rot)
                 let br = rm ? 1 : 1 + 0.035 * sin(t * 0.8 + s.topicPhase[k])
-                texture(tex.stains[k], px, py, sp.r * 3.1 * br, Double(k) * 1.3 + s.rot, 0.32 * (1 - 0.5 * s.focus) * s.cellA, blend: .multiply)
+                texture(tex.stains[k], px, py, sp.r * 3.1 * br, Double(k) * 1.3 + s.rot, 0.32 * (1 - 0.5 * s.focus) * s.cellA * s.spotAlpha[k], blend: .multiply)
             }
         }
         if s.cellA < 0.99 {   // calm pastel washes for the clear-dot look
@@ -958,7 +1206,7 @@ private struct Painter {
             for (k, sp) in s.spots.enumerated() {
                 let px = sp.dx * cos(s.rot) - sp.dy * sin(s.rot), py = sp.dx * sin(s.rot) + sp.dy * cos(s.rot)
                 let R0 = sp.r * 1.7 * (rm ? 1 : 1 + 0.04 * sin(t * 0.8 + s.topicPhase[k])), col = wikiGraphTopics[sp.topic].rgb
-                let a = (1 - s.cellA) * (1 - 0.5 * s.focus)
+                let a = (1 - s.cellA) * (1 - 0.5 * s.focus) * s.spotAlpha[k]
                 c.fill(Path(ellipseIn: CGRect(x: px - R0, y: py - R0, width: R0 * 2, height: R0 * 2)),
                        with: .radialGradient(Gradient(stops: [.init(color: col.color(0.11 * a), location: 0), .init(color: col.color(0.04 * a), location: 0.6), .init(color: col.color(0), location: 1)]),
                                              center: CGPoint(x: px, y: py), startRadius: 0, endRadius: R0))
@@ -974,7 +1222,7 @@ private struct Painter {
             var c = ctx; c.opacity = s.IE; c.blendMode = .multiply
             for (key, path) in mesh {
                 let lit = key % 2 == 1
-                c.stroke(path, with: .color(wikiGraphTopics[key / 2].rgb.color(lit ? 0.3 + 0.15 * s.focus : 0.3 * (1 - 0.85 * s.focus))), lineWidth: 0.42)
+                c.stroke(path, with: .color(s.topics[key / 2].rgb.color(lit ? 0.3 + 0.15 * s.focus : 0.3 * (1 - 0.85 * s.focus))), lineWidth: 0.42)
             }
         }
         for e in s.ea.indices where s.kind[e] == 1 {
@@ -1009,20 +1257,20 @@ private struct Painter {
         }
         // firing: cells warm their links; clear dots just get a faint ink line
         if s.cellA > 0.01 {
-            for q in s.pulses { pulse(q, q.from == s.hub ? hubLight : wikiGraphTopics[s.topic[q.from]].rgb, width: 1, alpha: s.cellA) }
+            for q in s.pulses { pulse(q, q.from == s.hub ? hubLight : s.topics[s.topic[q.from]].rgb, width: 1, alpha: s.cellA) }
         }
         if s.cellA < 0.99 {
             for q in s.pulses {
                 let env = pow(sin(.pi * min(1, q.p)), 2) * q.amp * min(s.wN(q.from), s.wN(q.to)) * (1 - s.cellA)
                 guard env > 0.02 else { continue }
-                let col = (q.from == s.hub ? hubLight : wikiGraphTopics[s.topic[q.from]].rgb).scaled(0.62)
+                let col = (q.from == s.hub ? hubLight : s.topics[s.topic[q.from]].rgb).scaled(0.62)
                 ctx.stroke(line(pt(q.from), pt(q.to)), with: .color(col.color(0.22 * env)), style: StrokeStyle(lineWidth: 0.6, lineCap: .round))
             }
         }
         // notes: living cells, far ones first, or clear flat dots
         for i in s.zOrder where i != s.hub {
             let w = s.wN(i); if w < 0.03 { continue }
-            let nc = wikiGraphTopics[s.topic[i]].rgb, g = s.glow[i], sel = i == s.selected
+            let nc = s.topics[s.topic[i]].rgb, g = s.glow[i], sel = i == s.selected
             let tw = rm ? 0 : sin(t * s.tf[i] + s.tp[i]) * 0.5 + sin(t * s.tf[i] * 2.3 + s.tp[i] * 1.7) * 0.5
             if s.cellA > 0.01 {
                 let rad = s.radius[i] * 2.25 * (1 + 0.14 * s.depthZ[i]) * (1 + 0.04 * tw) * (1 + 0.22 * g) * (sel ? 1.45 : 1)
@@ -1077,12 +1325,12 @@ private struct Painter {
 // MARK: - Graph canvas with touch handling
 
 /// UIKit touch view, so pinch, drag and tap follow exactly the same rules as the Page.
-private struct TouchLayer: UIViewRepresentable {
+struct TouchLayer: UIViewRepresentable {
     let sim: WikiGraphSim
     func makeUIView(context: Context) -> TouchView { let v = TouchView(); v.sim = sim; v.isMultipleTouchEnabled = true; v.backgroundColor = .clear; return v }
     func updateUIView(_ v: TouchView, context: Context) { v.sim = sim }
 
-    final class TouchView: UIView {
+    final class TouchView: UIView, SidebarDrawerPanExcluding {
         weak var sim: WikiGraphSim?
         private weak var scroll: UIScrollView?
         private weak var popGesture: UIGestureRecognizer?
@@ -1206,8 +1454,9 @@ struct WikiGraphCanvas: View {
                     }
                     TouchLayer(sim: sim)
                     // 标签的点击由触摸层的 labelRect 命中处理（UIKit 层在上）。
-                    if let sel = sim.selected, sim.Z >= 0.35 {
+                    if let sel = sim.selected, sim.Z >= 0.35, sim.labelAlpha > 0.02 {
                         selectedLabel(sel)
+                            .opacity(sim.labelAlpha)
                             .offset(
                                 x: sim.originX + sim.x[sel] * sim.Z + 10,
                                 y: sim.originY + sim.y[sel] * sim.Z + 12
@@ -1220,6 +1469,7 @@ struct WikiGraphCanvas: View {
             sim.reduceMotion = reduceMotion
             sim.onOpen = onOpen
         }
+        .onDisappear { sim.onOpen = nil }
         .onChange(of: reduceMotion) { _, v in sim.reduceMotion = v }
         .accessibilityElement()
         .accessibilityLabel("关系图谱，\(sim.noteCount) 篇笔记")
@@ -1239,6 +1489,8 @@ struct WikiGraphCanvas: View {
             .font(WikiStyle.font(11, weight: .medium))
             .foregroundStyle(WikiStyle.ink(scheme))
             .lineLimit(1)
+            .truncationMode(.middle)
+            .frame(maxWidth: 240, alignment: .leading)
             .padding(.horizontal, 9)
             .padding(.vertical, 5)
             .background(
@@ -1260,13 +1512,12 @@ struct WikiGraphCanvas: View {
                 x: 0,
                 y: 2
             )
-            .fixedSize()
             .allowsHitTesting(false)
     }
 
     /// Keep the touch layer's tap target in sync with the drawn card.
     private func updateLabelRect() {
-        guard let sel = sim.selected, sim.Z >= 0.35 else {
+        guard let sel = sim.selected, sim.Z >= 0.35, sim.labelAlpha > 0.02 else {
             sim.labelRect = nil
             return
         }
@@ -1274,7 +1525,7 @@ struct WikiGraphCanvas: View {
         let base = UIFont(name: "AnthropicSansMobileVariable-TextRegular", size: 11)
             ?? UIFont.systemFont(ofSize: 11, weight: .medium)
         let font = UIFontMetrics(forTextStyle: .body).scaledFont(for: base)
-        let width = text.size(withAttributes: [.font: font]).width
+        let width = min(text.size(withAttributes: [.font: font]).width, 240)
         sim.labelRect = CGRect(
             x: CGFloat(sim.originX + sim.x[sel] * sim.Z + 6),
             y: CGFloat(sim.originY + sim.y[sel] * sim.Z + 8),

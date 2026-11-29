@@ -12,6 +12,9 @@ struct WikiHomeScreen: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.shellTabVisible) private var shellTabVisible
     @State private var query = ""
+    /// Note waiting for the delete confirmation. Only notes can be deleted;
+    /// folders have no delete path in the connector.
+    @State private var pendingDelete: WikiNoteSummary?
 
     private var searching: Bool {
         !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -24,7 +27,7 @@ struct WikiHomeScreen: View {
                     loadingState
                 } else if let message = model.scanErrorMessage, model.notes.isEmpty {
                     errorState(message)
-                } else if model.hasLoadedOnce && model.notes.isEmpty {
+                } else if model.hasLoadedOnce && model.notes.isEmpty && model.domainNodes.isEmpty {
                     emptyState
                 } else if searching {
                     searchSheet
@@ -50,6 +53,7 @@ struct WikiHomeScreen: View {
             placement: .navigationBarDrawer(displayMode: .always),
             prompt: String(localized: "搜索笔记")
         )
+        .wikiDeleteNoteConfirmation(model: model, note: $pendingDelete)
     }
 
     // MARK: - Index
@@ -89,10 +93,14 @@ struct WikiHomeScreen: View {
                         WikiLooseNoteCard(
                             note: note,
                             preview: model.preview(for: note.path),
-                            scheme: scheme
-                        ) {
-                            path.append(.note(note.path))
-                        }
+                            scheme: scheme,
+                            action: {
+                                path.append(.note(note.path))
+                            },
+                            onDelete: {
+                                pendingDelete = note
+                            }
+                        )
                     }
                 }
             }
@@ -153,6 +161,16 @@ struct WikiHomeScreen: View {
                             searchRow(note)
                         }
                         .buttonStyle(WikiPressStyle())
+                        .contextMenu {
+                            Button(role: .destructive) {
+                                Task { @MainActor in
+                                    try? await Task.sleep(for: .milliseconds(280))
+                                    pendingDelete = note
+                                }
+                            } label: {
+                                Label("删除", menuSymbol: "anthropicon.trash", destructive: true)
+                            }
+                        }
                         if index < results.count - 1 {
                             Rectangle()
                                 .fill(WikiStyle.hairline(scheme))
@@ -390,6 +408,9 @@ struct WikiLooseNoteCard: View {
     let preview: String?
     let scheme: ColorScheme
     let action: () -> Void
+    /// Long-press delete. The card defers like the folder cards so the menu
+    /// finishes dismissing before the confirmation appears.
+    let onDelete: () -> Void
 
     var body: some View {
         Button(action: action) {
@@ -452,6 +473,16 @@ struct WikiLooseNoteCard: View {
             .contentShape(RoundedRectangle(cornerRadius: WikiStyle.cardRadius, style: .continuous))
         }
         .buttonStyle(WikiFolderPressStyle())
+        .contextMenu {
+            Button(role: .destructive) {
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(280))
+                    onDelete()
+                }
+            } label: {
+                Label("删除", menuSymbol: "anthropicon.trash", destructive: true)
+            }
+        }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(
             Text("\(note.title)，\(note.modified.formatted(.relative(presentation: .named)))")

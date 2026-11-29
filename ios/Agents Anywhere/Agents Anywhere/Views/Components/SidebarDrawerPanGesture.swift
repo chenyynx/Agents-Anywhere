@@ -2,6 +2,10 @@
 import SwiftUI
 import UIKit
 
+/// Marks a view subtree that owns horizontal drags (the Wiki relationship
+/// graph); the drawer pan must not begin on touches inside it.
+protocol SidebarDrawerPanExcluding: AnyObject {}
+
 // Establishes horizontal intent before recognition so drawer pans cancel row taps without stealing vertical scrolling.
 struct SidebarDrawerPanGesture: UIGestureRecognizerRepresentable {
     let progress: CGFloat
@@ -124,10 +128,22 @@ struct SidebarDrawerPanGesture: UIGestureRecognizerRepresentable {
             shouldReceive touch: UITouch
         ) -> Bool {
             guard progress <= 0.001 else { return true }
+            if Self.isInsideExcludingSurface(touch.view, upTo: gestureRecognizer.view) {
+                return false
+            }
             return !Self.isInsideHorizontallyScrollableSurface(
                 touch.view,
                 upTo: gestureRecognizer.view
             )
+        }
+
+        private static func isInsideExcludingSurface(_ view: UIView?, upTo host: UIView?) -> Bool {
+            var current = view
+            while let candidate = current, candidate !== host {
+                if candidate is SidebarDrawerPanExcluding { return true }
+                current = candidate.superview
+            }
+            return false
         }
 
         /// Matches the official drawer: the system edge-back gesture and

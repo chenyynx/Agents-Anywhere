@@ -62,26 +62,39 @@ struct WikiHomeScreen: View {
 
     private var indexContent: some View {
         VStack(alignment: .leading, spacing: 18) {
-            LazyVGrid(
-                columns: [
-                    GridItem(.flexible(), spacing: 24),
-                    GridItem(.flexible(), spacing: 24)
-                ],
-                alignment: .leading,
-                spacing: 14
-            ) {
-                ForEach(model.domainNodes) { node in
-                    WikiDomainCard(
-                        node: node,
-                        scheme: scheme,
-                        action: { path.append(.domain(node.path)) },
-                        onCompose: onCompose
-                    )
-                }
-            }
+            VStack(alignment: .leading, spacing: 10) {
+                rootHeader
 
-            if !model.looseNotes.isEmpty {
-                looseSection
+                LazyVGrid(
+                    columns: [
+                        GridItem(.flexible(), spacing: 24),
+                        GridItem(.flexible(), spacing: 24)
+                    ],
+                    alignment: .leading,
+                    spacing: 14
+                ) {
+                    ForEach(model.domainNodes) { node in
+                        WikiDomainCard(
+                            node: node,
+                            scheme: scheme,
+                            action: { path.append(.domain(node.path)) },
+                            onCompose: onCompose
+                        )
+                    }
+
+                    // Root-level notes are the same layer as the top-level
+                    // folders, so they continue the same grid and row rhythm
+                    // instead of starting a second section.
+                    ForEach(model.looseNotes) { note in
+                        WikiLooseNoteCard(
+                            note: note,
+                            preview: model.preview(for: note.path),
+                            scheme: scheme
+                        ) {
+                            path.append(.note(note.path))
+                        }
+                    }
+                }
             }
 
             WikiCountsFooter(model: model)
@@ -91,38 +104,19 @@ struct WikiHomeScreen: View {
         .padding(.horizontal, 8)
     }
 
-    private var looseSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 6) {
-                Text("散页")
-                    .font(WikiStyle.font(13, weight: .medium))
-                    .foregroundStyle(WikiStyle.header(scheme))
-                Spacer(minLength: 8)
-                Text("\(model.looseNotes.count)")
-                    .font(WikiStyle.font(10.5, weight: .medium))
-                    .foregroundStyle(WikiStyle.secondary(scheme).opacity(0.7))
-            }
-
-            LazyVGrid(
-                columns: [
-                    GridItem(.flexible(), spacing: 24),
-                    GridItem(.flexible(), spacing: 24)
-                ],
-                alignment: .leading,
-                spacing: 14
-            ) {
-                ForEach(model.looseNotes) { note in
-                    WikiLooseNoteCard(
-                        note: note,
-                        preview: model.preview(for: note.path),
-                        scheme: scheme
-                    ) {
-                        path.append(.note(note.path))
-                    }
-                }
-            }
+    /// The page is the vault's root layer: its own folders and root files,
+    /// nothing deeper. The counts therefore describe this layer, not the
+    /// whole vault (the footer keeps the vault totals).
+    private var rootHeader: some View {
+        HStack(spacing: 6) {
+            Text("根层")
+                .font(WikiStyle.font(13, weight: .medium))
+                .foregroundStyle(WikiStyle.header(scheme))
+            Spacer(minLength: 8)
+            Text("\(model.domainNodes.count) 个文件夹 · \(model.looseNotes.count) 个文件")
+                .font(WikiStyle.font(10.5, weight: .medium))
+                .foregroundStyle(WikiStyle.secondary(scheme).opacity(0.7))
         }
-        .padding(.top, 4)
     }
 
     // MARK: - Search

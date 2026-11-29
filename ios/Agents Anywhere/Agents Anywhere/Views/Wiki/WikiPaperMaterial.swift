@@ -106,14 +106,12 @@ struct WikiFolderSurface<S: Shape>: View {
     var shadowed: Bool = true
     /// 前片：纸色上沿受光、向下渐深（后片是左上到右下）。
     var front: Bool = false
-    /// 中性白纸面（首页领域卡/散页），不沿用文件夹的米色。
-    var whitePaper: Bool = false
 
     var body: some View {
         let dark = scheme == .dark
 
         shape
-            .fill(paperFill)
+            .fill(front ? WikiStyle.folderFrontGradient(scheme) : WikiStyle.folderGradient(scheme))
             .overlay {
                 WikiPaperGrain(scheme: scheme, seed: seed)
                     .clipShape(shape)
@@ -175,15 +173,6 @@ struct WikiFolderSurface<S: Shape>: View {
                 x: 0,
                 y: ambientY
             )
-    }
-
-    private var paperFill: AnyShapeStyle {
-        if whitePaper {
-            return AnyShapeStyle(WikiStyle.paperGradient(scheme))
-        }
-        return AnyShapeStyle(
-            front ? WikiStyle.folderFrontGradient(scheme) : WikiStyle.folderGradient(scheme)
-        )
     }
 
     private var ambientRadius: CGFloat {

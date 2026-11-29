@@ -220,24 +220,6 @@ struct WikiHomeScreen: View {
 /// One top-level folder as a rounded square on the desk's paper surface. The
 /// outer silhouette stays square; the folder identity is the official folder
 /// glyph, the warm paper tone and the count, not an external tab.
-/// A white paper card: neutral paper gradient, grain, top light and inner
-/// shadow, without the beige folder colour or the extra stacked sheet.
-struct WikiCardPaper: View {
-    let scheme: ColorScheme
-    var seed: UInt64 = 3
-
-    var body: some View {
-        WikiFolderSurface(
-            shape: RoundedRectangle(cornerRadius: WikiStyle.cardRadius, style: .continuous),
-            scheme: scheme,
-            elevation: .rest,
-            bodyTop: nil,
-            seed: seed,
-            whitePaper: true
-        )
-    }
-}
-
 struct WikiDomainCard: View {
     let node: WikiTreeNode
     let scheme: ColorScheme
@@ -318,7 +300,7 @@ struct WikiDomainCard: View {
                 .frame(width: proxy.size.width, height: proxy.size.height, alignment: .topLeading)
             }
             .aspectRatio(1, contentMode: .fit)
-            .background { WikiCardPaper(scheme: scheme, seed: 3) }
+            .background { WikiPaperCard(scheme: scheme, ruled: false, grain: false) }
             .overlay {
                 RoundedRectangle(cornerRadius: WikiStyle.cardRadius, style: .continuous)
                     .strokeBorder(WikiStyle.cardBorder(scheme), lineWidth: 1)
@@ -373,7 +355,7 @@ struct WikiLooseNotesCard: View {
             }
         }
         .padding(16)
-        .background { WikiCardPaper(scheme: scheme, seed: 5) }
+        .background { WikiPaperCard(scheme: scheme, ruled: false, grain: false) }
         .overlay {
             RoundedRectangle(cornerRadius: WikiStyle.cardRadius, style: .continuous)
                 .strokeBorder(WikiStyle.cardBorder(scheme), lineWidth: 1)

@@ -36,6 +36,13 @@ import Testing
         #expect(WikiLinkParser.targets(in: text).isEmpty)
     }
 
+    @Test func combiningMarksBreakLinkAndCodeDelimiters() {
+        // Swift compares grapheme clusters; the combining mark makes the
+        // bracket/backtick part of a larger character, so neither is a link.
+        #expect(WikiLinkParser.targets(in: "[[\u{0301}X]]").isEmpty)
+        #expect(WikiLinkParser.targets(in: "`\u{0301}x` [[A]]").isEmpty)
+    }
+
     @Test func targetsDedupeAndNormalize() {
         let refs = WikiLinkParser.targets(in: "[[A]] [[a.md]] [[Folder/B#标题|别名]]")
         #expect(refs.map(\.normalized) == ["a", "folder/b"])

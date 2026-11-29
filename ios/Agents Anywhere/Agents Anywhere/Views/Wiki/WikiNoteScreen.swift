@@ -294,6 +294,7 @@ struct WikiEditorView: View {
     @State private var text: String
     @State private var saving = false
     @State private var saveError: String?
+    @State private var showsDiscard = false
     @FocusState private var editorFocused: Bool
 
     init(title: String, text: String, onSave: @escaping (String) async -> String?) {
@@ -327,6 +328,10 @@ struct WikiEditorView: View {
             } message: {
                 Text(saveError ?? "")
             }
+            .alert("放弃这次修改？", isPresented: $showsDiscard) {
+                Button("放弃", role: .destructive) { dismiss() }
+                Button("继续编辑", role: .cancel) {}
+            }
             .task {
                 try? await Task.sleep(for: .milliseconds(320))
                 guard !Task.isCancelled else { return }
@@ -339,13 +344,19 @@ struct WikiEditorView: View {
     /// cover after the connector confirms the write.
     private var actionBar: some View {
         HStack(spacing: 14) {
-            Button(String(localized: "Cancel")) { dismiss() }
-                .font(WikiStyle.font(15))
-                .foregroundStyle(WikiStyle.secondary(scheme))
-                .buttonStyle(.plain)
-                .frame(minWidth: 64, minHeight: 46, alignment: .leading)
-                .contentShape(.rect)
-                .disabled(saving)
+            Button(String(localized: "Cancel")) {
+                if text == initialText {
+                    dismiss()
+                } else {
+                    showsDiscard = true
+                }
+            }
+            .font(WikiStyle.font(15))
+            .foregroundStyle(WikiStyle.secondary(scheme))
+            .buttonStyle(.plain)
+            .frame(minWidth: 64, minHeight: 46, alignment: .leading)
+            .contentShape(.rect)
+            .disabled(saving)
 
             Spacer(minLength: 8)
 

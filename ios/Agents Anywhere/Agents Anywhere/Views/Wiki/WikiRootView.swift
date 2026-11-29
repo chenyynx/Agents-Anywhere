@@ -389,7 +389,7 @@ struct WikiNoteListScreen: View {
         // Long-press a folder to start a note directly inside it.
         .contextMenu {
             Button {
-                onCompose(section.folder)
+                composeAfterMenu(section.folder)
             } label: {
                 Label(
                     section.folder.isEmpty
@@ -424,7 +424,7 @@ struct WikiNoteListScreen: View {
         .buttonStyle(WikiPressStyle())
         .contextMenu {
             Button {
-                onCompose(note.folder)
+                composeAfterMenu(note.folder)
             } label: {
                 Label(
                     note.folder.isEmpty
@@ -434,18 +434,41 @@ struct WikiNoteListScreen: View {
                 )
             }
             Button {
-                renameTarget = note
-                renameDraft = note.title
-                showsRename = true
+                requestRename(note)
             } label: {
                 Label(String(localized: "Rename"), systemImage: "pencil")
             }
             Button(role: .destructive) {
-                deleteTarget = note
-                showsDelete = true
+                requestDelete(note)
             } label: {
                 Label(String(localized: "Delete"), systemImage: "trash")
             }
+        }
+    }
+
+    /// Context-menu actions run while the menu is still dismissing; give it a
+    /// beat before presenting, or the cover/alert can be swallowed.
+    private func composeAfterMenu(_ folder: String) {
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(280))
+            onCompose(folder)
+        }
+    }
+
+    private func requestRename(_ note: WikiNoteSummary) {
+        renameTarget = note
+        renameDraft = note.title
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(280))
+            showsRename = true
+        }
+    }
+
+    private func requestDelete(_ note: WikiNoteSummary) {
+        deleteTarget = note
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(280))
+            showsDelete = true
         }
     }
 

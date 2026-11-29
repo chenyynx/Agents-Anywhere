@@ -134,7 +134,7 @@ struct WikiHomeScreen: View {
                     .foregroundStyle(WikiStyle.header(scheme))
                 Spacer(minLength: 8)
                 Text("\(results.count)")
-                    .font(WikiStyle.mono(10))
+                    .font(WikiStyle.font(10.5, weight: .medium))
                     .foregroundStyle(WikiStyle.secondary(scheme).opacity(0.7))
             }
             .padding(.bottom, 6)

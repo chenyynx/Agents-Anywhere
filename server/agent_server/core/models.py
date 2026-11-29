@@ -1395,6 +1395,12 @@ class FsWalkRequest(BaseModel):
     extensions: list[str] | None = None
     maxFiles: int = Field(default=20_000, ge=1, le=20_000)
     skipHidden: bool = True
+    # Opt-in extras for the Wiki graph: `includeLinks` asks the connector to
+    # parse each file's raw `[[...]]` targets into `links`; `includeDirs` adds
+    # the empty directories to `dirs`. Both stay out of the connector params
+    # when false so older connectors see the exact same request as before.
+    includeLinks: bool = False
+    includeDirs: bool = False
 
 
 class FsMkdirRequest(BaseModel):

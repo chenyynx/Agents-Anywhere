@@ -11666,6 +11666,37 @@ def test_wiki_fs_rpc_forwards_walk_move_and_trash(tmp_path):
     ]
 
 
+def test_wiki_fs_walk_forwards_include_links_and_dirs_only_when_true(tmp_path):
+    client = make_client(tmp_path)
+    connector_id, _, _, headers = create_connector_and_session(client)
+    fake_rpc = FakeLocalRpc()
+    client.app.state.rpc = fake_rpc
+    asyncio.run(client.app.state.store.set_connector_status(connector_id, "online"))
+
+    default_response = client.post(
+        f"/connectors/{connector_id}/fs/walk?root=/vault",
+        headers=headers,
+        json={"path": ".", "includeLinks": False, "includeDirs": False},
+    )
+    opt_in_response = client.post(
+        f"/connectors/{connector_id}/fs/walk?root=/vault",
+        headers=headers,
+        json={"path": ".", "includeLinks": True, "includeDirs": True},
+    )
+
+    assert default_response.status_code == 200
+    assert opt_in_response.status_code == 200
+    walk_params = [
+        request[2] for request in fake_rpc.requests if request[1] == "fs.walk"
+    ]
+    assert len(walk_params) == 2
+    # False must not reach the connector, so old connectors see the same params.
+    assert "includeLinks" not in walk_params[0]
+    assert "includeDirs" not in walk_params[0]
+    assert walk_params[1]["includeLinks"] is True
+    assert walk_params[1]["includeDirs"] is True
+
+
 def test_fs_and_shell_rpc_forward_windows_workspace_params(tmp_path):
     client = make_client(tmp_path)
     connector_id, _, _, headers = create_connector_and_session(client)

@@ -410,6 +410,10 @@ async def connector_fs_walk(
     }
     if payload.extensions is not None:
         params["extensions"] = payload.extensions
+    if payload.includeLinks:
+        params["includeLinks"] = payload.includeLinks
+    if payload.includeDirs:
+        params["includeDirs"] = payload.includeDirs
     result = await request_connector(
         manager, connector_id, "fs.walk", params, timeout=60
     )

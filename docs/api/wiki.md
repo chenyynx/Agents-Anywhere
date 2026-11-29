@@ -31,7 +31,9 @@ Wiki 是一个由 connector 主机拥有的 markdown 文件夹。文件是唯一
   "path": ".",
   "extensions": ["md"],
   "maxFiles": 20000,
-  "skipHidden": true
+  "skipHidden": true,
+  "includeLinks": false,
+  "includeDirs": false
 }
 ```
 
@@ -59,6 +61,31 @@ Wiki 是一个由 connector 主机拥有的 markdown 文件夹。文件是唯一
 - `skipHidden` 跳过 `.obsidian`、`.trash`、`.git` 等隐藏目录；
 - 不跟随符号链接；`node_modules` 永远跳过；
 - 达到 `maxFiles` 时返回 `truncated: true`。
+
+两个可选字段默认都是 `false`，`false` 时服务端不会把它们放进发往 connector 的
+`fs.walk` 参数，旧 connector 收到的请求与之前完全一致；响应也保持兼容——
+不请求就不出现下面的新增字段。
+
+- `includeLinks: true`：connector 从每个 `.md` 文件的原文解析 `[[...]]` 目标，
+  返回的文件对象多一个 `links: [string]`。`[[目标|别名]]`、`[[目标#标题]]` 只取
+  目标部分；不做存在性校验；按归一化目标去重并保留第一次出现的原始写法；
+  代码块和行内代码里的 `[[...]]` 不算。分隔符按 Unicode 字素簇判断（与 iOS
+  `WikiLinkParser` 一致）：组合符紧跟 `[`、`]` 或反引号时不构成分隔符。
+  单文件超过 8 MB 时跳过 `links`。非 `.md` 文件或读取失败的文件没有
+  `links` 键（读取失败不会让该文件从结果里消失）：
+
+  ```json
+  { "relativePath": "笔记/A.md", "links": ["另一篇笔记", "笔记/B.md"] }
+  ```
+
+- `includeDirs: true`：结果多一个 `dirs: [{path, relativePath}]`，包含空目录
+  （隐藏目录与 `node_modules` 仍按上面的规则跳过；不包含 walk 根目录）：
+
+  ```json
+  { "dirs": [{ "path": "/home/user/AgentsAnywhere/wiki/空目录", "relativePath": "空目录" }] }
+  ```
+
+`links` 由 connector 从文件原文解析；Server 只透传，不改写内容。
 
 ### `POST /connectors/{id}/fs/mkdir?root=`
 

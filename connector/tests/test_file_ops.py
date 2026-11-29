@@ -129,6 +129,143 @@ def test_walk_reports_truncation_when_the_cap_is_hit(tmp_path) -> None:
     assert result["truncated"] is True
 
 
+def test_walk_without_extras_keeps_the_original_shape(tmp_path) -> None:
+    notes = tmp_path / "notes"
+    notes.mkdir()
+    (notes / "A.md").write_text("[[B]]\n")
+    (notes / "image.png").write_bytes(b"\x89PNG")
+
+    result = walk(tmp_path)
+
+    assert set(result) == {"path", "files", "truncated"}
+    expected_keys = {"path", "relativePath", "name", "size", "modifiedMs"}
+    assert all(set(item) == expected_keys for item in result["files"])
+
+
+def test_walk_rejects_non_boolean_extras(tmp_path) -> None:
+    with pytest.raises(ValueError):
+        walk(tmp_path, includeLinks="yes")
+    with pytest.raises(ValueError):
+        walk(tmp_path, includeDirs=1)
+
+
+def test_walk_include_links_parses_wikilinks_like_ios(tmp_path) -> None:
+    (tmp_path / "Note.md").write_text(
+        "[[Alpha]]\n"
+        "[[Beta|shown alias]]\n"
+        "[[Gamma#Heading]]\n"
+        "[[alpha.md]]\n"
+        "[[./Alpha.md]]\n"
+        "[[Base\\Path\\Note.md]]\n"
+        "[[#only-heading]]\n"
+        "[[]]\n"
+        "[[ |alias-only]]\n"
+        "[[Missing Page]]\n"
+        "inline `[[CodeSpan]]` text\n"
+        "``x `[[InnerTick]]` y`` [[AfterSpan]]\n"
+        "```\n"
+        "[[Fenced]]\n"
+        "```\n"
+        "~~~\n"
+        "[[TildeFenced]]\n"
+        "~~~\n"
+    )
+    (tmp_path / "UPPER.MD").write_text("[[Upper]]\n")
+    (tmp_path / "image.png").write_bytes(b"\x89PNG")
+    (tmp_path / "Broken.md").write_bytes(b"\xff\xfe[[Still Linked]]\x00")
+
+    result = walk(tmp_path, includeLinks=True)
+
+    by_name = {item["name"]: item for item in result["files"]}
+    assert by_name["Note.md"]["links"] == [
+        "Alpha",
+        "Beta",
+        "Gamma",
+        "Base\\Path\\Note.md",
+        "Missing Page",
+        "AfterSpan",
+    ]
+    assert by_name["UPPER.MD"]["links"] == ["Upper"]
+    assert by_name["Broken.md"]["links"] == ["Still Linked"]
+    assert "links" not in by_name["image.png"]
+
+
+def test_walk_include_links_trims_like_swift_whitespaces(tmp_path) -> None:
+    # Form feed must not be trimmed (Swift's .whitespaces does not strip it):
+    # the first line is text, so the fence only opens on line 3 and swallows B.
+    (tmp_path / "FormFeed.md").write_text("\x0c```\n[[A]]\n```\n[[B]]\n", encoding="utf-8")
+
+    result = walk(tmp_path, includeLinks=True)
+
+    by_name = {item["name"]: item for item in result["files"]}
+    assert by_name["FormFeed.md"]["links"] == ["A"]
+
+
+def test_walk_include_links_matches_ios_grapheme_delimiters(tmp_path) -> None:
+    # Swift compares grapheme clusters: a bracket/backtick followed by a
+    # combining mark is not a standalone delimiter, so neither form is a link.
+    (tmp_path / "Combining.md").write_text("[[\u0301X]]\n", encoding="utf-8")
+    (tmp_path / "Tick.md").write_text("`\u0301x` [[A]]\n", encoding="utf-8")
+
+    result = walk(tmp_path, includeLinks=True)
+
+    by_name = {item["name"]: item for item in result["files"]}
+    assert by_name["Combining.md"]["links"] == []
+    assert by_name["Tick.md"]["links"] == []
+
+
+def _make_directory_tree(tmp_path) -> None:
+    (tmp_path / "empty").mkdir()
+    (tmp_path / "notes" / "deep").mkdir(parents=True)
+    (tmp_path / "notes" / "A.md").write_text("[[B]]\n")
+    (tmp_path / ".hidden").mkdir()
+    (tmp_path / ".hidden" / "inside.md").write_text("x")
+    (tmp_path / "node_modules").mkdir()
+    (tmp_path / "node_modules" / "dep.md").write_text("x")
+
+
+def test_walk_include_dirs_lists_visited_directories(tmp_path) -> None:
+    _make_directory_tree(tmp_path)
+
+    result = walk(tmp_path, includeDirs=True)
+
+    assert [item["relativePath"] for item in result["dirs"]] == [
+        "empty",
+        "notes",
+        "notes/deep",
+    ]
+    assert result["dirs"][0]["path"] == str((tmp_path / "empty").resolve())
+    assert result["dirs"][1]["path"] == str((tmp_path / "notes").resolve())
+    assert result["dirs"][2]["path"] == str((tmp_path / "notes" / "deep").resolve())
+    assert all(item["path"] != str(tmp_path.resolve()) for item in result["dirs"])
+    assert walk(tmp_path, includeDirs=True)["dirs"] == result["dirs"]
+
+
+def test_walk_include_dirs_honors_skip_hidden(tmp_path) -> None:
+    _make_directory_tree(tmp_path)
+
+    visible = walk(tmp_path, includeDirs=True, skipHidden=False)
+
+    assert [item["relativePath"] for item in visible["dirs"]] == [
+        ".hidden",
+        "empty",
+        "notes",
+        "notes/deep",
+    ]
+
+
+def test_walk_include_dirs_stops_collecting_after_truncation(tmp_path) -> None:
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    (tmp_path / "a" / "one.md").write_text("x")
+    (tmp_path / "b" / "two.md").write_text("x")
+
+    result = walk(tmp_path, includeDirs=True, maxFiles=1)
+
+    assert result["truncated"] is True
+    assert [item["relativePath"] for item in result["dirs"]] == ["a"]
+
+
 def test_mkdir_creates_nested_directories_and_is_idempotent(tmp_path) -> None:
     result = mkdir(tmp_path, "vault/notes/deep")
 

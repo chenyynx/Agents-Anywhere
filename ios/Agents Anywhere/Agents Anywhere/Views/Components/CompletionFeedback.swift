@@ -32,7 +32,7 @@ private struct CompletionFeedback<Value: Equatable>: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .sensoryFeedback(.impact(flexibility: .rigid, intensity: 0.65), trigger: pulse)
+            .sensoryFeedback(.impact(weight: .light, intensity: 0.8), trigger: pulse)
             .onChange(of: trigger) { previous, current in
                 playback?.cancel()
                 // A completion is a passive status cue: when the user just

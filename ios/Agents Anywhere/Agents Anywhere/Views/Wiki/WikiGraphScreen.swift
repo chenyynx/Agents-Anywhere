@@ -344,8 +344,9 @@ struct WikiGraphScreen: View {
 
             Button { sim.labelsOn.toggle() } label: {
                 // No symbol: `textformat` renders as the localized 格式 in
-                // zh-Hans, which read as a second word next to 标签.
-                Text("标签")
+                // zh-Hans, which read as a second word next to 标签. The copy
+                // is the action — what a tap does, not the current state.
+                Text(sim.labelsOn ? String(localized: "隐藏标签") : String(localized: "显示标签"))
                     .font(WikiStyle.font(12, weight: sim.labelsOn ? .medium : .regular))
                     .foregroundStyle(sim.labelsOn ? WikiStyle.ink(scheme) : WikiStyle.secondary(scheme))
                     .padding(.horizontal, 12)
@@ -357,6 +358,7 @@ struct WikiGraphScreen: View {
             .overlay(paperChipBorder)
             .shadow(color: chipShadow, radius: 8, x: 0, y: 3)
             .accessibilityLabel(sim.labelsOn ? String(localized: "隐藏节点标签") : String(localized: "显示节点标签"))
+            .sensoryFeedback(.selection, trigger: sim.labelsOn)
         }
         .padding(.bottom, 8)
     }

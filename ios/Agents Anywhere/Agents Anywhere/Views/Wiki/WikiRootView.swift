@@ -323,14 +323,19 @@ private struct WikiVaultTitleMenu: View {
             : vault.name
     }
 
-    private func label(for vault: WikiVault) -> String {
-        var label = displayName(for: vault)
+    private func countLabel(for vault: WikiVault) -> String {
         if let notes = vault.noteCount, let folders = vault.folderCount {
-            label += " · \(notes) 篇 · \(folders) 个文件夹"
-        } else {
-            label += " · 未读取"
+            return "\(notes) 篇 · \(folders) 个文件夹"
         }
-        return label
+        return "未读取"
+    }
+
+    /// Name on the first line, counts as a small secondary subtitle below it.
+    private func twoLineLabel(_ vault: WikiVault) -> Text {
+        Text(displayName(for: vault))
+            + Text("\n" + countLabel(for: vault))
+                .font(.caption)
+                .foregroundColor(.secondary)
     }
 
     var body: some View {
@@ -345,9 +350,13 @@ private struct WikiVaultTitleMenu: View {
                     }
                 } label: {
                     if model.current?.id == vault.id {
-                        Label(label(for: vault), systemImage: "checkmark")
+                        Label {
+                            twoLineLabel(vault)
+                        } icon: {
+                            Image(systemName: "checkmark")
+                        }
                     } else {
-                        Text(label(for: vault))
+                        twoLineLabel(vault)
                     }
                 }
             }
@@ -407,7 +416,7 @@ private struct WikiSyncCloud: View {
     @State private var pulse = false
 
     var body: some View {
-        AppSymbol("anthropicon.cloud", size: 13)
+        AppSymbol("anthropicon.cloud", size: 15)
             .foregroundStyle(color)
             .scaleEffect(pulse ? 1.08 : 1)
             .opacity(pulse ? 0.72 : 1)

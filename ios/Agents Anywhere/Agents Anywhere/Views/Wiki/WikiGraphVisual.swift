@@ -266,7 +266,7 @@ final class WikiGraphSim: ObservableObject {
 
     static let ringRadius = 166.0
     /// Topic islands: centre x, centre y, radius, topic index.
-    static let spotTable: [(Double, Double, Double, Int)] = [(0, 0, 56, 0), (-66, -84, 44, 1), (24, -98, 46, 2), (90, -52, 44, 3), (100, 38, 44, 4), (56, 100, 44, 5),
+    static let spotTable: [(dx: Double, dy: Double, r: Double, topic: Int)] = [(0, 0, 56, 0), (-66, -84, 44, 1), (24, -98, 46, 2), (90, -52, 44, 3), (100, 38, 44, 4), (56, 100, 44, 5),
                                                              (-28, 108, 46, 6), (-100, 64, 42, 7), (-110, -16, 44, 8), (-42, -32, 40, 1), (40, 22, 40, 6), (-8, 54, 36, 2), (54, -18, 34, 7)]
 
     /// Production starts empty and waits for a real vault graph; the prototype

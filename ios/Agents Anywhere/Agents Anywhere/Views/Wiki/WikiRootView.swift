@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 nonisolated enum WikiRoute: Hashable {
     case domain(String)
@@ -331,6 +332,44 @@ private struct WikiVaultTitleMenu: View {
             : vault.name
     }
 
+    /// The leading toolbar item is sized by its label. An intrinsic-width
+    /// label re-lays out every time the vault name changes width, so the
+    /// switcher visibly bumped sideways on a switch; a slot sized to the
+    /// widest vault keeps the geometry still and only swaps the text.
+    private var titleSlotWidth: CGFloat {
+        let font = MarkdownFontFactory.font(
+            name: CodePageTheme.sansFontName, size: 15, weight: 550
+        )
+        let attributes: [NSAttributedString.Key: Any] = [.font: font]
+        let widest = model.vaults
+            .map { (displayName(for: $0) as NSString).size(withAttributes: attributes).width }
+            .max() ?? 0
+        // Cloud 15 + three 5 pt gaps + chevron 9, plus 2 pt of slack.
+        let content = ceil(widest) + 41
+        let cap = min(210, UIScreen.main.bounds.width * 0.45)
+        return min(max(120, content), cap)
+    }
+
+    #if AA_TIMELINE_PROBE
+    /// Probe-only: the title slot's global frame across a vault switch. If x
+    /// still moves here, the bump is the toolbar moving the item, not the
+    /// label changing width.
+    private func logTitleFrame(_ frame: CGRect, phase: String) {
+        ClientDiagnosticsLog.shared.record(
+            kind: "wiki.vault.title.frame",
+            detail: [
+                "phase": phase,
+                "x": String(format: "%.1f", frame.origin.x),
+                "y": String(format: "%.1f", frame.origin.y),
+                "w": String(format: "%.1f", frame.size.width),
+                "h": String(format: "%.1f", frame.size.height),
+                "vault": model.current?.id ?? ""
+            ],
+            dedupe: false
+        )
+    }
+    #endif
+
     var body: some View {
         Menu {
             ForEach(model.vaults) { vault in
@@ -380,43 +419,44 @@ private struct WikiVaultTitleMenu: View {
         } label: {
             HStack(spacing: 5) {
                 WikiSyncCloud(
-                    active: model.isLoading,
                     color: model.scanErrorMessage == nil
                         ? DevicePageStyle.success(scheme)
                         : WikiStyle.amber(scheme)
                 )
                 ChatToolbarTitle(title: model.current?.name ?? String(localized: "Wiki"))
+                Spacer(minLength: 0)
                 Image(systemName: "chevron.down")
                     .font(.system(size: 9, weight: .semibold))
                     .foregroundStyle(.secondary)
                     .accessibilityHidden(true)
             }
+            .frame(width: titleSlotWidth, alignment: .leading)
             .foregroundStyle(.primary)
+            #if AA_TIMELINE_PROBE
+            .background {
+                GeometryReader { proxy in
+                    let frame = proxy.frame(in: .global)
+                    Color.clear
+                        .onAppear { logTitleFrame(frame, phase: "appear") }
+                        .onChange(of: frame) { _, newFrame in
+                            logTitleFrame(newFrame, phase: "move")
+                        }
+                }
+            }
+            #endif
         }
     }
 }
 
-/// The synced cloud in front of the vault name. It pulses while a scan is in
-/// flight; green when healthy, amber when the last scan failed.
+/// The synced cloud in front of the vault name: green when healthy, amber
+/// when the last scan failed. It stays still on purpose — the pulse made the
+/// title area read as moving while a vault switch kicked off a scan.
 private struct WikiSyncCloud: View {
-    let active: Bool
     let color: Color
-
-    @State private var pulse = false
 
     var body: some View {
         AppSymbol("anthropicon.cloud", size: 15)
             .foregroundStyle(color)
-            .scaleEffect(pulse ? 1.08 : 1)
-            .opacity(pulse ? 0.72 : 1)
-            .animation(
-                active
-                    ? .easeInOut(duration: 0.9).repeatForever(autoreverses: true)
-                    : .easeOut(duration: 0.2),
-                value: pulse
-            )
-            .onAppear { pulse = active }
-            .onChange(of: active) { _, active in pulse = active }
             .accessibilityHidden(true)
     }
 }

@@ -783,21 +783,21 @@ struct WikiCreateFlowView: View {
         }
     }
 
-    /// 位置卡：透明底，只用一条发丝线勾边；三行带官方图标，图标统一一个颜色。
+    /// 位置卡：透明底，一条发丝线勾边；纯文字三行，不用图标、不用等宽。
     private var locationCard: some View {
         VStack(spacing: 0) {
             deviceRow
             hairline
-            locationRow(icon: "folder", label: "文件夹") {
+            locationRow("文件夹") {
                 TextField("~/AgentsAnywhere/wiki", text: $root)
-                    .font(WikiStyle.mono(13.5))
+                    .font(WikiStyle.font(15.5))
                     .foregroundStyle(WikiStyle.ink(scheme))
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .focused($focusedField, equals: .root)
             }
             hairline
-            locationRow(icon: "tag", label: "名称") {
+            locationRow("名称") {
                 TextField("我的 Wiki", text: $name)
                     .font(WikiStyle.font(15.5))
                     .foregroundStyle(WikiStyle.ink(scheme))
@@ -805,7 +805,7 @@ struct WikiCreateFlowView: View {
             }
         }
         .overlay {
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
+            RoundedRectangle(cornerRadius: 28, style: .continuous)
                 .strokeBorder(WikiStyle.cardBorder(scheme), lineWidth: 0.75)
         }
     }
@@ -825,8 +825,7 @@ struct WikiCreateFlowView: View {
                 }
             }
         } label: {
-            HStack(spacing: 12) {
-                WikiIconTile(tone: locationTone("desktopcomputer"), size: 32)
+            HStack(spacing: 8) {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("设备")
                         .font(WikiStyle.font(13))
@@ -850,7 +849,7 @@ struct WikiCreateFlowView: View {
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(WikiStyle.secondary(scheme))
             }
-            .padding(.horizontal, 16)
+            .padding(.horizontal, 20)
             .padding(.vertical, 12)
             .frame(minHeight: 62)
             .contentShape(.rect)
@@ -859,39 +858,26 @@ struct WikiCreateFlowView: View {
     }
 
     private func locationRow<Content: View>(
-        icon: String,
-        label: String,
+        _ label: String,
         @ViewBuilder content: () -> Content
     ) -> some View {
-        HStack(spacing: 12) {
-            WikiIconTile(tone: locationTone(icon), size: 32)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(label)
-                    .font(WikiStyle.font(13))
-                    .foregroundStyle(WikiStyle.header(scheme))
-                content()
-            }
-            Spacer(minLength: 8)
+        VStack(alignment: .leading, spacing: 3) {
+            Text(label)
+                .font(WikiStyle.font(13))
+                .foregroundStyle(WikiStyle.header(scheme))
+            content()
         }
-        .padding(.horizontal, 16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 20)
         .padding(.vertical, 12)
         .frame(minHeight: 62)
-    }
-
-    /// 三行图标共用一个颜色和同一个中性底，不按语义分色。
-    private func locationTone(_ icon: String) -> WikiFolderTone {
-        WikiFolderTone(
-            icon: icon,
-            color: WikiStyle.text300(scheme),
-            soft: WikiStyle.chip(scheme)
-        )
     }
 
     private var hairline: some View {
         Rectangle()
             .fill(WikiStyle.hairline(scheme))
             .frame(height: 0.5)
-            .padding(.leading, 60)
+            .padding(.leading, 20)
     }
 
     private var connectorName: String? {

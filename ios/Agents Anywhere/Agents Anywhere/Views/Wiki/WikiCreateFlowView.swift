@@ -816,7 +816,7 @@ struct WikiCreateFlowView: View {
         }
         .overlay {
             RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .strokeBorder(WikiStyle.cardBorder(scheme), lineWidth: 1)
+                .strokeBorder(WikiStyle.cardBorder(scheme), lineWidth: 1 / UIScreen.main.scale)
         }
     }
 
@@ -1392,7 +1392,7 @@ struct WikiEmptyStateView: View {
         }
         .overlay {
             RoundedRectangle(cornerRadius: WikiStyle.cardRadius, style: .continuous)
-                .strokeBorder(WikiStyle.cardBorder(scheme), lineWidth: 1)
+                .strokeBorder(WikiStyle.cardBorder(scheme), lineWidth: 1 / UIScreen.main.scale)
         }
         .opacity(appeared ? 1 : 0)
         .offset(y: appeared ? 0 : 8)

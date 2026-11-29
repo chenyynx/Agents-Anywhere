@@ -21,6 +21,7 @@ struct WikiGraphInfoPanel: View {
                 .foregroundStyle(WikiStyle.header(scheme))
             stats
             legend
+            labelToggle
             effectToggle
             Spacer(minLength: 0)
         }
@@ -69,17 +70,43 @@ struct WikiGraphInfoPanel: View {
         }
     }
 
+    @ViewBuilder private var labelToggle: some View {
+        Rectangle()
+            .fill(WikiStyle.cardBorder(scheme))
+            .frame(height: 1 / UIScreen.main.scale)
+        Toggle(isOn: $sim.labelsOn) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text("节点标签")
+                    .font(WikiStyle.font(14))
+                    .foregroundStyle(WikiStyle.ink(scheme))
+                Text("显示核心与高度数节点的名称")
+                    .font(WikiStyle.font(12))
+                    .foregroundStyle(WikiStyle.secondary(scheme))
+            }
+        }
+    }
+
     @ViewBuilder private var effectToggle: some View {
         Rectangle()
             .fill(WikiStyle.cardBorder(scheme))
             .frame(height: 1 / UIScreen.main.scale)
         if dark {
-            Toggle(isOn: $sim.nebulaOn) {
+            Toggle(isOn: Binding(get: { sim.nebulaOn }, set: { sim.setNebula($0) })) {
                 VStack(alignment: .leading, spacing: 1) {
                     Text("星云效果")
                         .font(WikiStyle.font(14))
                         .foregroundStyle(WikiStyle.ink(scheme))
                     Text("关闭后只保留星点与连线")
+                        .font(WikiStyle.font(12))
+                        .foregroundStyle(WikiStyle.secondary(scheme))
+                }
+            }
+            Toggle(isOn: $sim.starsOn) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("星点背景")
+                        .font(WikiStyle.font(14))
+                        .foregroundStyle(WikiStyle.ink(scheme))
+                    Text("关闭后不显示背景星、银河带与流星")
                         .font(WikiStyle.font(12))
                         .foregroundStyle(WikiStyle.secondary(scheme))
                 }
@@ -99,54 +126,45 @@ struct WikiGraphInfoPanel: View {
     }
 }
 
-// MARK: - Selection capsule
+// MARK: - Page
 
-/// 选中节点：底部居中的悬浮小胶囊，只留色点、标题和「打开 ›」，
-/// 系统液态玻璃，整颗可点。
-struct WikiGraphSelectionBar: View {
-    @ObservedObject var sim: WikiGraphSim
-    let onOpen: () -> Void
+/// 图谱是平移面：系统侧滑返回会在「从屏幕左缘往右拖节点」时抢手势，
+/// 把整页 pop 掉。图谱页显示期间禁用它；导航栏返回按钮照常可用。
+private struct WikiGraphPopGestureControl: UIViewControllerRepresentable {
+    func makeUIViewController(context: Context) -> Controller { Controller() }
+    func updateUIViewController(_ controller: Controller, context: Context) {
+        controller.setPopEnabled(false)
+    }
 
-    @Environment(\.colorScheme) private var scheme
+    final class Controller: UIViewController {
+        private weak var navigation: UINavigationController?
 
-    var body: some View {
-        if let selection = sim.selected {
-            HStack(spacing: 0) {
-                Spacer(minLength: 0)
-                Button(action: onOpen) {
-                    HStack(spacing: 8) {
-                        Circle()
-                            .fill(sim.nodeColor(selection).color())
-                            .frame(width: 7, height: 7)
-                        Text(sim.displayName(selection))
-                            .font(WikiStyle.font(13, weight: .medium))
-                            .foregroundStyle(WikiStyle.ink(scheme))
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                        HStack(spacing: 3) {
-                            Text("打开")
-                                .font(WikiStyle.font(13, weight: .medium))
-                            Image(systemName: "chevron.right")
-                                .font(.system(size: 10, weight: .semibold))
-                        }
-                        .foregroundStyle(WikiStyle.accent)
-                        .padding(.leading, 6)
-                    }
-                    .padding(.horizontal, 14)
-                    .frame(height: 40)
-                    .glassEffect(.regular.interactive(), in: .capsule)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("打开笔记 \(sim.displayName(selection))")
-                Spacer(minLength: 0)
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            setPopEnabled(false)
+        }
+
+        override func viewWillDisappear(_ animated: Bool) {
+            super.viewWillDisappear(animated)
+            navigation?.interactivePopGestureRecognizer?.isEnabled = true
+        }
+
+        func setPopEnabled(_ enabled: Bool) {
+            if navigation == nil { navigation = enclosingNavigation() }
+            navigation?.interactivePopGestureRecognizer?.isEnabled = enabled
+        }
+
+        private func enclosingNavigation() -> UINavigationController? {
+            var current: UIViewController? = self
+            while let vc = current {
+                if let nav = vc as? UINavigationController { return nav }
+                if let nav = vc.navigationController { return nav }
+                current = vc.parent
             }
-            .padding(.horizontal, 16)
-            .padding(.bottom, 8)
+            return nil
         }
     }
 }
-
-// MARK: - Page
 
 struct WikiGraphScreen: View {
     @StateObject private var sim = WikiGraphSim()
@@ -157,6 +175,7 @@ struct WikiGraphScreen: View {
     @State private var appeared = false
     @State private var showsDemoNotice = false
     @State private var showsLegend = false
+    @State private var showsRelated = false
 
     /// 常驻壳不会自动停离屏页面：页面在栈顶、tab 可见、app 在前台、图例 sheet
     /// 没盖住图谱，四者同时成立才驱动。
@@ -165,15 +184,17 @@ struct WikiGraphScreen: View {
     }
 
     var body: some View {
+        // Full bleed: the canvas draws under the floating navigation bar and
+        // the system tab bar, which stay glass over the graph. The selected
+        // note's card label is the open action; the counts float at the bottom.
         ZStack(alignment: .bottom) {
-            // Full bleed: the canvas draws under the floating navigation bar
-            // and the system tab bar, which stay glass over the graph.
-            WikiGraphCanvas(sim: sim, isActive: isActive)
+            WikiGraphCanvas(sim: sim, isActive: isActive) { _ in showsDemoNotice = true }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .ignoresSafeArea()
-            WikiGraphSelectionBar(sim: sim) { showsDemoNotice = true }
+            statsChip
         }
         .background(WikiStyle.background(scheme).ignoresSafeArea())
+        .background(WikiGraphPopGestureControl())
         .navigationTitle("关系图谱")
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(.hidden, for: .navigationBar)
@@ -189,8 +210,24 @@ struct WikiGraphScreen: View {
         }
         .sheet(isPresented: $showsLegend) {
             WikiGraphInfoPanel(sim: sim)
-                .presentationDetents([.height(360), .medium])
+                // Same switch tint as the Settings rows; the sheet otherwise
+                // inherits the page's primary (white in dark) tint.
+                .tint(SettingsStyle.controlTint(scheme))
+                .presentationDetents([.height(500), .medium])
                 .presentationDragIndicator(.visible)
+        }
+        .sheet(isPresented: $showsRelated) {
+            if let selection = sim.selected {
+                WikiGraphRelatedSheet(sim: sim, index: selection) { _ in
+                    showsRelated = false
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(300))
+                        showsDemoNotice = true
+                    }
+                }
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+            }
         }
         .onAppear { appeared = true }
         .onDisappear { appeared = false }
@@ -200,6 +237,148 @@ struct WikiGraphScreen: View {
         } message: {
             Text("接入真实数据后，这里会打开选中的笔记。")
         }
+    }
+
+    /// 底部统计：白纸卡 + 1 物理像素发丝 + 轻影（深色为深纸底 + 白 14% 发丝）。
+    /// 选中节点后追加「· 关联 X 篇」，整张卡可点开关联笔记。
+    private var statsChip: some View {
+        Group {
+            if let selection = sim.selected {
+                Button { showsRelated = true } label: {
+                    statsChipContent
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("查看 \(sim.displayName(selection)) 的关联笔记")
+            } else {
+                statsChipContent.allowsHitTesting(false)
+            }
+        }
+        .padding(.bottom, 8)
+    }
+
+    private var statsChipContent: some View {
+        HStack(spacing: 0) {
+            (Text("\(sim.noteCount)")
+                .font(WikiStyle.font(12, weight: .medium))
+                .foregroundColor(WikiStyle.ink(scheme))
+             + Text(" 篇笔记 · ")
+                .font(WikiStyle.font(12))
+                .foregroundColor(WikiStyle.secondary(scheme))
+             + Text("\(sim.edgeCount)")
+                .font(WikiStyle.font(12, weight: .medium))
+                .foregroundColor(WikiStyle.ink(scheme))
+             + Text(" 条链接")
+                .font(WikiStyle.font(12))
+                .foregroundColor(WikiStyle.secondary(scheme)))
+            if sim.selected != nil {
+                Text(" · 关联 ")
+                    .font(WikiStyle.font(12))
+                    .foregroundColor(WikiStyle.secondary(scheme))
+                Text("\(sim.selectedLinks)")
+                    .font(WikiStyle.font(12, weight: .medium))
+                    .foregroundColor(WikiStyle.ink(scheme))
+                Text(" 篇")
+                    .font(WikiStyle.font(12))
+                    .foregroundColor(WikiStyle.secondary(scheme))
+            }
+        }
+        .animation(.easeInOut(duration: 0.2), value: sim.selected)
+        .padding(.horizontal, 14)
+        .frame(height: 36)
+        .background(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(WikiStyle.card(scheme))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(
+                    scheme == .dark
+                        ? Color.white.opacity(0.14)
+                        : WikiStyle.cardBorder(scheme),
+                    lineWidth: 1 / UIScreen.main.scale
+                )
+        )
+        .shadow(
+            color: .black.opacity(scheme == .dark ? 0.40 : 0.07),
+            radius: 8,
+            x: 0,
+            y: 3
+        )
+    }
+}
+
+// MARK: - Related notes
+
+/// 选中节点的关联笔记列表；点一行打开（演示版由页面弹提示）。
+struct WikiGraphRelatedSheet: View {
+    @ObservedObject var sim: WikiGraphSim
+    let index: Int
+    let onOpen: (Int) -> Void
+
+    @Environment(\.colorScheme) private var scheme
+
+    private var links: [Int] { sim.linkedNotes(index) }
+    private var hairline: Color {
+        scheme == .dark ? Color.white.opacity(0.12) : WikiStyle.cardBorder(scheme)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 6) {
+                Text("关联笔记")
+                    .font(WikiStyle.font(15))
+                    .foregroundStyle(WikiStyle.header(scheme))
+                Text("\(links.count) 篇")
+                    .font(WikiStyle.font(13))
+                    .foregroundStyle(WikiStyle.secondary(scheme))
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 20)
+            .padding(.top, 20)
+            .padding(.bottom, 10)
+
+            if links.isEmpty {
+                Text("这篇笔记还没有关联")
+                    .font(WikiStyle.font(14))
+                    .foregroundStyle(WikiStyle.secondary(scheme))
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 30)
+                Spacer(minLength: 0)
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 0) {
+                        ForEach(links, id: \.self) { i in
+                            Button { onOpen(i) } label: {
+                                HStack(spacing: 10) {
+                                    Circle()
+                                        .fill(sim.nodeColor(i).color())
+                                        .frame(width: 8, height: 8)
+                                    Text(sim.displayName(i))
+                                        .font(WikiStyle.font(15))
+                                        .foregroundStyle(WikiStyle.ink(scheme))
+                                        .lineLimit(1)
+                                    Spacer(minLength: 8)
+                                    Text(wikiGraphTopics[sim.topic[i]].name)
+                                        .font(WikiStyle.font(12))
+                                        .foregroundStyle(WikiStyle.secondary(scheme))
+                                        .lineLimit(1)
+                                }
+                                .padding(.horizontal, 20)
+                                .frame(height: 50)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            Rectangle()
+                                .fill(hairline)
+                                .frame(height: 1 / UIScreen.main.scale)
+                                .padding(.leading, 38)
+                        }
+                    }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(WikiStyle.background(scheme))
     }
 }
 

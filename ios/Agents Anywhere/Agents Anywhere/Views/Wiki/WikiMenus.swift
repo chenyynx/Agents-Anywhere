@@ -37,7 +37,7 @@ struct WikiMoreMenu: View {
             }
 
             Button(action: onCreate) {
-                Label("新建笔记", menuSymbol: "anthropicon.fileAdd")
+                Label("新建笔记", systemImage: "square.and.pencil")
             }
 
             if let onGraph {

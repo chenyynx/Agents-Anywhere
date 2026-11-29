@@ -198,11 +198,6 @@ struct WikiNoteScreen: View {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
                     Button {
-                        beginEditing()
-                    } label: {
-                        Label("编辑", menuSymbol: "anthropicon.edit")
-                    }
-                    Button {
                         renameTitle = note?.title ?? ""
                         showsRename = true
                     } label: {

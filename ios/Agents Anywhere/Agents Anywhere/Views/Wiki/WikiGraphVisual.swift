@@ -207,6 +207,21 @@ final class WikiGraphSim: ObservableObject {
     @Published private(set) var selected: Int?
     @Published var nebulaOn = true
     @Published var cellsOn = true
+    /// Dark-mode star field: background stars, the galactic band and meteors.
+    @Published var starsOn = true
+    var starA = 1.0
+    /// 渐进式节点标签开关。
+    @Published var labelsOn = true
+    /// 首次打开时星云先出现，几秒后自动淡出；用户手动改过开关后不再自动。
+    var autoFadeNebula = true
+
+    func setNebula(_ on: Bool) {
+        autoFadeNebula = false
+        nebulaOn = on
+    }
+
+    /// Label priority: hub, core, then degree. Built once in init.
+    var labelOrder: [Int] = []
 
     // view state
     var rot = -0.55, spin = 0.38, panX = 0.0, panY = 0.0, t = 0.0, Z = 1.0
@@ -303,6 +318,14 @@ final class WikiGraphSim: ObservableObject {
         adjacency = Array(repeating: [], count: n)
         for e in ea.indices { degree[ea[e]] += 1; degree[eb[e]] += 1; adjacency[ea[e]].append(e); adjacency[eb[e]].append(e) }
         mass = degree.map { max(1, Double($0) / 4) }
+        var order = Array(0..<n)
+        order.sort { a, b in
+            if (a == h) != (b == h) { return a == h }
+            if core[a] != core[b] { return core[a] }
+            if degree[a] != degree[b] { return degree[a] > degree[b] }
+            return a < b
+        }
+        labelOrder = order
         for _ in 0..<n { depthZ.append(R.next() * 2 - 1); tf.append(0.5 + R.next() * 1.4); tp.append(R.next() * 6.28) }
         topicPhase = spots.map { _ in R.next() * 6.28 }
         fx = Array(repeating: 0, count: n); fy = fx; glow = fx; bright = Array(repeating: 1, count: n); brightTarget = bright
@@ -400,10 +423,17 @@ final class WikiGraphSim: ObservableObject {
         lastTime = now
         guard dt > 0 else { return }
         welcome(dt)
+        // The intro nebula fades away on its own; the sheet switch follows.
+        // `advance` runs inside a view update, so publish outside of it.
+        if autoFadeNebula, t > 5 {
+            autoFadeNebula = false
+            DispatchQueue.main.async { [weak self] in self?.nebulaOn = false }
+        }
         focus += (focusTarget - focus) * min(1, dt * (reduceMotion ? 30 : 5.5))
         let k = min(1, dt * (reduceMotion ? 30 : 4))
         nebA += ((nebulaOn ? 1 : 0) - nebA) * k
         cellA += ((cellsOn ? 1 : 0) - cellA) * k
+        starA += ((starsOn ? 1 : 0) - starA) * k
         for _ in 0..<3 { step(dt / 3) }
         life(dt)
         settle(dt)
@@ -422,10 +452,13 @@ final class WikiGraphSim: ObservableObject {
     private func settle(_ dt: Double) {
         let f = dt * 60
         if let zt = zoomTarget {
-            // Only the explicit double-tap reset recentres; normal zoom/pan
-            // never decays, so the infinite canvas stays where the user put it.
+            // Explicit double-tap reset: ease zoom back to 1× and recentre.
             Z += (zt - Z) * (1 - pow(1 - 0.14, f)); panX *= pow(0.86, f); panY *= pow(0.86, f)
             if abs(Z - zt) < 0.002 { Z = zt; zoomTarget = nil }
+        } else if pinch == nil, Z <= 1.05 {
+            // At or below fit, the whole graph is in view: let go and it eases
+            // back to centre (the prototype's settle). Zoomed in keeps the pan.
+            if case .pan = drag {} else { panX *= pow(0.92, f); panY *= pow(0.92, f) }
         }
     }
 
@@ -518,9 +551,12 @@ final class WikiGraphSim: ObservableObject {
     enum Drag { case node(i: Int, x: Double, y: Double), pan(px: Double, py: Double) }
     var drag: Drag?
     var pointers: [ObjectIdentifier: CGPoint] = [:], pointerOrder: [ObjectIdentifier] = []
-    var pinch: (d0: Double, z0: Double)?
+    var pinch: (d0: Double, z0: Double, mx: Double, my: Double, px: Double, py: Double)?
     var pending: (p: CGPoint, time: Date, hit: Int?)?
     var pinched = false, lastTap: Date?
+    /// 选中标签在屏幕上的命中矩形（由画布每帧写入），以及点标签的回调。
+    var labelRect: CGRect?
+    var onOpen: ((Int) -> Void)?
     @Published var hintHidden = false
 
     func hitTest(_ p: CGPoint) -> Int? {
@@ -546,7 +582,8 @@ final class WikiGraphSim: ObservableObject {
         if ti < 3 { ti = max(ti, 3); welcome(0.0001) }
         if let pr = pinchState() {
             let (a, b) = pr
-            pinch = (max(1, hypot(b.x - a.x, b.y - a.y)), Z)
+            let mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2
+            pinch = (max(1, hypot(b.x - a.x, b.y - a.y)), Z, mx, my, panX, panY)
             pending = nil; drag = nil; pinched = true
             return
         }
@@ -571,9 +608,12 @@ final class WikiGraphSim: ObservableObject {
         pointers[id] = p
         if let pc = pinch, let pr = pinchState() {
             let (a, b) = pr
-            // Zoom around the graph centre: pan stays untouched, so a hard
-            // pinch can never throw the graph off screen.
+            let mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2
+            // Scale around the graph centre, but let the centroid move the
+            // graph: two fingers moving together pan 1:1.
             Z = min(8, max(0.12, pc.z0 * hypot(b.x - a.x, b.y - a.y) / pc.d0))
+            panX = pc.px + (mx - pc.mx)
+            panY = pc.py + (my - pc.my)
             return
         }
         if pinched { return }
@@ -590,7 +630,11 @@ final class WikiGraphSim: ObservableObject {
     func touchUp(_ id: ObjectIdentifier) {
         pointers[id] = nil; pointerOrder.removeAll { $0 == id }
         if let pd = pending, !pinched, Date.now.timeIntervalSince(pd.time) < 0.4 {   // a tap
-            if let i = pd.hit {
+            if let rect = labelRect, rect.contains(pd.p), let sel = selected {
+                // Tapping the selected note's card label opens it, even though
+                // the UIKit touch layer owns the touch.
+                onOpen?(sel)
+            } else if let i = pd.hit {
                 select(i); glow[i] = 1
                 if !reduceMotion { for k in 0..<4 { fire(i, depth: 1, delay: Double(k) * 0.05) } }
             } else {
@@ -608,6 +652,19 @@ final class WikiGraphSim: ObservableObject {
     }
 
     func displayName(_ i: Int) -> String { name[i].isEmpty ? "\(wikiGraphTopics[topic[i]].name) · 笔记 \(i)" : name[i] }
+
+    /// Deduplicated neighbours of one note, sorted by name.
+    func linkedNotes(_ i: Int) -> [Int] {
+        var seen = Set<Int>()
+        var result: [Int] = []
+        for e in adjacency[i] {
+            let o = ea[e] == i ? eb[e] : ea[e]
+            if seen.insert(o).inserted { result.append(o) }
+        }
+        return result.sorted {
+            displayName($0).localizedStandardCompare(displayName($1)) == .orderedAscending
+        }
+    }
     var selectedLinks: Int { selected.map { adjacency[$0].count } ?? 0 }
     var noteCount: Int { rx.count }
     var edgeCount: Int { ea.count }
@@ -693,24 +750,36 @@ private struct Painter {
                                                                     .init(color: Color(red: 2 / 255, green: 2 / 255, blue: 4 / 255), location: 1)]),
                                                    center: CGPoint(x: X, y: Y), startRadius: 0, endRadius: R))
         let base = ctx
-        ctx.translateBy(x: X, y: Y); ctx.scaleBy(x: Z, y: Z)
+        let clear = (1 - s.nebA) * s.IB
+        // The star field is a sky, not part of the graph: draw it in screen
+        // space so panning or zooming out never reveals its edge.
+        let skySpan = hypot(size.width, size.height)
+        let skyScale = skySpan / 660
+        let bandScale = skySpan / 720
+        let cx = Double(size.width) / 2, cy = Double(size.height) / 2 + 4
         ctx.blendMode = .plusLighter
-
         // far stars turn slower than the graph: parallax depth
         for st in s.bgStars {
-            let a = st.a + s.rot * st.layer, px = cos(a) * st.rr * (1 + st.layer * 0.08), py = sin(a) * st.rr * 0.92
+            let a = st.a + s.rot * st.layer
             let tw = rm ? 1 : 0.7 + 0.3 * sin(t * st.sf + st.ph) * sin(t * st.sf * 0.37 + st.ph * 2.1)
-            sprite(tex.star(temps[st.temp]), px, py, 1.2 + st.m * 7, (0.18 + st.m * 0.82) * tw * (0.5 + st.layer) * s.IB)
+            sprite(tex.star(temps[st.temp]),
+                   cx + cos(a) * st.rr * (1 + st.layer * 0.08) * skyScale,
+                   cy + sin(a) * st.rr * 0.92 * skyScale,
+                   1.2 + st.m * 7,
+                   (0.18 + st.m * 0.82) * tw * (0.5 + st.layer) * s.IB * s.starA)
         }
         // clear sky: a band of countless tiny stars, and now and then a meteor
-        let clear = (1 - s.nebA) * s.IB
         if clear > 0.01 {
             let br = s.rot * 0.35, cb = cos(br), sb = sin(br)
             for p in s.band {
                 let tw = rm ? 1 : 0.65 + 0.35 * sin(t * p.sf + p.ph)
-                sprite(tex.star(temps[p.temp]), p.x * cb - p.y * sb, p.x * sb + p.y * cb, 0.55 + p.m * 4.2, clear * (0.12 + p.m * 0.88) * tw)
+                sprite(tex.star(temps[p.temp]),
+                       cx + (p.x * cb - p.y * sb) * bandScale,
+                       cy + (p.x * sb + p.y * cb) * bandScale,
+                       0.55 + p.m * 4.2,
+                       clear * (0.12 + p.m * 0.88) * tw * s.starA)
             }
-            if !rm {
+            if !rm && s.starsOn {
                 if rnd() < 0.0025 && s.meteors.count < 2 {
                     s.meteors.append(.init(x: (rnd() - 0.5) * 300, y: -150 + rnd() * 120, a: -0.5 - rnd() * 0.6, len: 60 + rnd() * 80, age: 0, life: 0.9 + rnd() * 0.6))
                 }
@@ -719,17 +788,22 @@ private struct Painter {
                     s.meteors[k].age += 1 / 60
                     let m = s.meteors[k]
                     if m.age > m.life { s.meteors.remove(at: k); k -= 1; continue }
-                    let pr = m.age / m.life, hx = m.x + cos(m.a) * pr * 260, hy = m.y - sin(m.a) * pr * 260
-                    let tx = hx + cos(m.a) * m.len, ty = hy + sin(m.a) * m.len, al = clear * sin(.pi * pr)
+                    let pr = m.age / m.life
+                    let hx = cx + (m.x + cos(m.a) * pr * 260) * bandScale
+                    let hy = cy + (m.y - sin(m.a) * pr * 260) * bandScale
+                    let tx = hx + cos(m.a) * m.len * bandScale
+                    let ty = hy + sin(m.a) * m.len * bandScale
+                    let al = clear * sin(.pi * pr) * s.starA
                     let g = Gradient(stops: [.init(color: .white.opacity(0.9 * al), location: 0),
                                              .init(color: RGB(190, 210, 255).color(0.35 * al), location: 0.25),
                                              .init(color: RGB(190, 210, 255).color(0), location: 1)])
                     ctx.stroke(line(CGPoint(x: hx, y: hy), CGPoint(x: tx, y: ty)), with: .linearGradient(g, startPoint: CGPoint(x: hx, y: hy), endPoint: CGPoint(x: tx, y: ty)),
-                               style: StrokeStyle(lineWidth: 1.1 * zl, lineCap: .round))
+                               style: StrokeStyle(lineWidth: 1.1, lineCap: .round))
                     k -= 1
                 }
             }
         }
+        ctx.translateBy(x: X, y: Y); ctx.scaleBy(x: Z, y: Z)
         // galactic gas, each topic's breathing nebula, and dust lanes cutting dark veins through them
         if s.nebA > 0.01 {
             let big: [(Double, Double, Double, Double)] = [(520, 0, 0.004, 0.55), (460, 2, -0.006, 0.45), (380, 4, 0.008, 0.35)]
@@ -824,12 +898,52 @@ private struct Painter {
         v.fill(Path(full), with: .radialGradient(Gradient(colors: [.black.opacity(0), .black.opacity(0.55)]),
                                                  center: CGPoint(x: size.width / 2, y: size.height / 2),
                                                  startRadius: min(size.width, size.height) * 0.35, endRadius: max(size.width, size.height) * 0.72))
+        drawLabels(base, size: size)
+    }
+
+    /// 渐进式节点标签（屏幕空间）：hub / 核心 / 高度数优先，静止时最多 30 个；
+    /// 放大到 1.2× 后按视口补到 60 个；重叠就跳过低优先级的。字号固定 9pt。
+    mutating func drawLabels(_ base: GraphicsContext, size: CGSize) {
+        let s = sim
+        guard s.labelsOn else { return }
+        let cap = s.Z >= 1.2 ? 60 : 30
+        let baseFont = UIFont(name: "AnthropicSansMobileVariable-TextRegular", size: 9)
+            ?? UIFont.systemFont(ofSize: 9)
+        let font = UIFontMetrics(forTextStyle: .body).scaledFont(for: baseFont)
+        let color = s.dark ? Color.white.opacity(0.82) : Color(white: 0.12).opacity(0.75)
+        // Keep canvas labels clear of the selected note's paper card.
+        var occupied: [CGRect] = []
+        if let card = s.labelRect { occupied.append(card) }
+        var drawn = 0
+        for i in s.labelOrder {
+            if drawn >= cap { break }
+            if i == s.selected { continue }
+            let isCore = s.core[i] || i == s.hub
+            if s.Z < 1.2 && !isCore { break }
+            if s.app[i] < 0.4 || s.wN(i) < 0.06 { continue }
+            let sx = CGFloat(s.originX + s.x[i] * s.Z), sy = CGFloat(s.originY + s.y[i] * s.Z)
+            let margin: CGFloat = 40
+            if s.Z >= 1.2 && (sx < -margin || sx > size.width + margin || sy < -margin || sy > size.height + margin) { continue }
+            var name = s.displayName(i)
+            if name.count > 14 { name = String(name.prefix(13)) + "…" }
+            let width = (name as NSString).size(withAttributes: [.font: font]).width
+            let origin = CGPoint(x: sx + 5, y: sy + 4)
+            let rect = CGRect(x: origin.x - 2, y: origin.y - 2, width: width + 8, height: font.lineHeight + 4)
+            if rect.maxX < 0 || rect.minX > size.width || rect.maxY < 0 || rect.minY > size.height { continue }
+            if occupied.contains(where: { $0.intersects(rect) }) { continue }
+            occupied.append(rect)
+            var canvas = base
+            let text = canvas.resolve(Text(name).font(WikiStyle.font(9)).foregroundColor(color))
+            canvas.draw(text, at: origin, anchor: .topLeading)
+            drawn += 1
+        }
     }
 
     // MARK: light: cells, or clear dots
 
     mutating func drawLight(size: CGSize) {
         let s = sim, Z = s.Z, t = s.t, rm = s.reduceMotion
+        let base = ctx
         ctx.translateBy(x: s.originX, y: s.originY); ctx.scaleBy(x: Z, y: Z)
         // stain: each topic sits in a soft wash of its own dye
         if s.cellA > 0.01 {
@@ -932,6 +1046,7 @@ private struct Painter {
         }
         if s.cellA > 0.01 { drawCell(h, hr, hubCell, hubNucleus, s.wN(h) * s.cellA) }
         if s.cellA < 0.99 { drawDot(h, s.radius[h], hubLight, s.wN(h) * (1 - s.cellA), s.glow[h] * 0.6) }
+        drawLabels(base, size: size)
     }
 
     mutating func drawCell(_ i: Int, _ rad: Double, _ rgb: RGB, _ nucleus: RGB, _ alpha: Double) {
@@ -970,8 +1085,42 @@ private struct TouchLayer: UIViewRepresentable {
     final class TouchView: UIView {
         weak var sim: WikiGraphSim?
         private weak var scroll: UIScrollView?
+        private weak var popGesture: UIGestureRecognizer?
         private func enclosingScroll() -> UIScrollView? { var v = superview; while let s = v { if let sc = s as? UIScrollView { return sc }; v = s.superview }; return nil }
+
+        /// The graph is a pan surface: the system edge-swipe back must not
+        /// steal a drag that starts near the left edge and pop the page.
+        private func disablePopGesture() {
+            if popGesture == nil {
+                var responder: UIResponder? = self
+                while let current = responder {
+                    if let nav = current as? UINavigationController {
+                        popGesture = nav.interactivePopGestureRecognizer
+                        break
+                    }
+                    if let vc = current as? UIViewController,
+                       let nav = vc.navigationController {
+                        popGesture = nav.interactivePopGestureRecognizer
+                        break
+                    }
+                    responder = current.next
+                }
+            }
+            popGesture?.isEnabled = false
+        }
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            if window == nil {
+                popGesture?.isEnabled = true
+                popGesture = nil
+            } else {
+                disablePopGesture()
+            }
+        }
+
         override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+            disablePopGesture()
             if scroll == nil { scroll = enclosingScroll() }
             scroll?.isScrollEnabled = false   // the graph owns this gesture
             for t in touches { sim?.touchDown(ObjectIdentifier(t), t.location(in: self)) }
@@ -1037,6 +1186,7 @@ final class WikiGraphFrameProbe {
 struct WikiGraphCanvas: View {
     @ObservedObject var sim: WikiGraphSim
     let isActive: Bool
+    let onOpen: (Int) -> Void
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var frameProbe = WikiGraphFrameProbe()
@@ -1045,6 +1195,7 @@ struct WikiGraphCanvas: View {
         GeometryReader { geo in
             TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: !isActive)) { tl in
                 let _ = sim.prepare(size: geo.size, dark: scheme == .dark, now: tl.date)
+                let _ = updateLabelRect()
                 ZStack(alignment: .topLeading) {
                     Canvas { ctx, size in
                         if isActive {
@@ -1053,6 +1204,8 @@ struct WikiGraphCanvas: View {
                         var p = Painter(sim: sim, ctx: ctx)
                         if sim.dark { p.drawCosmos(size: size) } else { p.drawLight(size: size) }
                     }
+                    TouchLayer(sim: sim)
+                    // 标签的点击由触摸层的 labelRect 命中处理（UIKit 层在上）。
                     if let sel = sim.selected, sim.Z >= 0.35 {
                         selectedLabel(sel)
                             .offset(
@@ -1062,9 +1215,11 @@ struct WikiGraphCanvas: View {
                     }
                 }
             }
-            .overlay(TouchLayer(sim: sim))
         }
-        .onAppear { sim.reduceMotion = reduceMotion }
+        .onAppear {
+            sim.reduceMotion = reduceMotion
+            sim.onOpen = onOpen
+        }
         .onChange(of: reduceMotion) { _, v in sim.reduceMotion = v }
         .accessibilityElement()
         .accessibilityLabel("关系图谱，\(sim.noteCount) 篇笔记")
@@ -1072,19 +1227,60 @@ struct WikiGraphCanvas: View {
             sim.selected.map { "已选中 \(sim.displayName($0))，链接 \(sim.selectedLinks) 篇" }
                 ?? "未选中笔记"
         )
+        .accessibilityAction(named: Text("打开笔记")) {
+            if let sel = sim.selected { onOpen(sel) }
+        }
         .accessibilityAddTraits(.allowsDirectInteraction)
     }
 
-    /// 选中节点的标签：我们自己的字体 + 系统液态玻璃胶囊，贴着节点走。
-    @ViewBuilder private func selectedLabel(_ i: Int) -> some View {
+    /// 选中节点的标签：纸卡 + 1 物理像素发丝线，贴节点走。
+    private func selectedLabel(_ i: Int) -> some View {
         Text(sim.displayName(i))
             .font(WikiStyle.font(11, weight: .medium))
             .foregroundStyle(WikiStyle.ink(scheme))
+            .lineLimit(1)
             .padding(.horizontal, 9)
             .padding(.vertical, 5)
-            .glassEffect(.regular, in: Capsule())
+            .background(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(WikiStyle.card(scheme))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(
+                        scheme == .dark
+                            ? Color.white.opacity(0.16)
+                            : WikiStyle.cardBorder(scheme),
+                        lineWidth: 1 / UIScreen.main.scale
+                    )
+            )
+            .shadow(
+                color: .black.opacity(scheme == .dark ? 0.35 : 0.07),
+                radius: 5,
+                x: 0,
+                y: 2
+            )
             .fixedSize()
             .allowsHitTesting(false)
+    }
+
+    /// Keep the touch layer's tap target in sync with the drawn card.
+    private func updateLabelRect() {
+        guard let sel = sim.selected, sim.Z >= 0.35 else {
+            sim.labelRect = nil
+            return
+        }
+        let text = sim.displayName(sel) as NSString
+        let base = UIFont(name: "AnthropicSansMobileVariable-TextRegular", size: 11)
+            ?? UIFont.systemFont(ofSize: 11, weight: .medium)
+        let font = UIFontMetrics(forTextStyle: .body).scaledFont(for: base)
+        let width = text.size(withAttributes: [.font: font]).width
+        sim.labelRect = CGRect(
+            x: CGFloat(sim.originX + sim.x[sel] * sim.Z + 6),
+            y: CGFloat(sim.originY + sim.y[sel] * sim.Z + 8),
+            width: width + 26,
+            height: font.lineHeight + 16
+        )
     }
 }
 

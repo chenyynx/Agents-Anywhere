@@ -368,7 +368,7 @@ struct WikiDomainCard: View {
                     onCompose(node.path)
                 }
             } label: {
-                Label("在「\(node.name)」里新建笔记", menuSymbol: "anthropicon.fileAdd")
+                Label("在「\(node.name)」里新建笔记", systemImage: "square.and.pencil")
             }
         }
         .accessibilityElement(children: .ignore)

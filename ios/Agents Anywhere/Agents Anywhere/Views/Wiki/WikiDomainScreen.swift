@@ -70,12 +70,10 @@ struct WikiDomainScreen: View {
     private var header: some View {
         HStack(spacing: 6) {
             Text("\(model.subtreeNoteCount(in: folder)) 篇")
-                .font(WikiStyle.mono(10.5))
             Circle()
                 .fill(WikiStyle.secondary(scheme).opacity(0.4))
                 .frame(width: 3, height: 3)
             Text("\(model.subtreeFolderCount(in: folder)) 个文件夹")
-                .font(WikiStyle.mono(10.5))
             Spacer(minLength: 8)
         }
         .font(WikiStyle.font(10.5, weight: .medium))
@@ -132,7 +130,7 @@ struct WikiDomainScreen: View {
             Button {
                 onCompose(node.path)
             } label: {
-                Label("在「\(node.name)」里新建笔记", menuSymbol: "anthropicon.fileAdd")
+                Label("在「\(node.name)」里新建笔记", systemImage: "square.and.pencil")
             }
             Button {
                 withAnimation(.snappy) {

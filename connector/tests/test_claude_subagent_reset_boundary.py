@@ -44,7 +44,10 @@ from test_claude_runtime import (
 )
 
 from connector.runtimes.claude.domain.session import ClaudeSession
-from connector.runtimes.claude.timeline.messages import ClaudeMessageProjector
+from connector.runtimes.claude.timeline.messages import (
+    ClaudeMessageProjector,
+    stable_message_item_id,
+)
 from connector.runtimes.claude.timeline.stream import ClaudeStreamAccumulator
 
 DISPATCH_TUID = "call_00_subagent_reset_probe"
@@ -168,6 +171,61 @@ def test_subagent_assistant_frame_does_not_drop_main_text() -> None:
             assert any(
                 (r.content or {}).get("text") == "MAIN-TEXT" for r in text_rows
             ), f"the main text delta was dropped: {[r.content for r in text_rows]}"
+        finally:
+            await runtime.stop()
+
+    asyncio.run(run())
+
+
+def _published_message_id_pairs(
+    host: _RecordingHost,
+) -> list[tuple[str, str, str]]:
+    """``(event, item id, source.itemId)`` for every published message row."""
+
+    pairs: list[tuple[str, str, str]] = []
+    for item in host.timeline_item_upserts:
+        if item.type != "message":
+            continue
+        native = item.source.get("itemId")
+        if not isinstance(native, str) or not native:
+            continue
+        event = item.source.get("event")
+        pairs.append((event if isinstance(event, str) else "", item.id, native))
+    return pairs
+
+
+def test_subagent_aggregated_frame_keeps_its_own_stable_id() -> None:
+    """No published row may pair the main message's id with another message.
+
+    Every assistant frame -- a background subagent's aggregated frame included
+    -- is published through one block in ``drive_turn`` that takes the row id
+    from ``stream_accumulator.final_item_id()`` (the MAIN chain's open
+    ``partial_message_id``) while the native id comes from the frame itself.
+    A parented frame landing while the main message is open therefore pairs the
+    main item id with the SUBAGENT's ``source.itemId``. The Server groups rows
+    by ``source`` ids, so that row joins the subagent's message group and its
+    RBT repack moves the main body below the dispatch cards (device
+    2026-11-30 04:09: the prose row was renumbered 3017 -> 3032 under the
+    "思考 1 次 · 正在运行 3 个智能体" group).
+    """
+
+    async def run() -> None:
+        client = _MainStreamInterruptedBySubagentFrameClient()
+        host = _RecordingHost()
+        runtime = _runtime_with(host, _single_client_factory(client))
+        try:
+            await runtime.start_turn("mixid", None, "go")
+            await asyncio.wait_for(runtime._sessions["mixid"].active_task, 5)
+            session = runtime._sessions["mixid"]
+            mismatched = [
+                (event, item_id, native)
+                for event, item_id, native in _published_message_id_pairs(host)
+                if item_id != stable_message_item_id(session, native)
+            ]
+            assert not mismatched, (
+                "a published message row's id does not belong to its own "
+                f"source.itemId: {mismatched}"
+            )
         finally:
             await runtime.stop()
 

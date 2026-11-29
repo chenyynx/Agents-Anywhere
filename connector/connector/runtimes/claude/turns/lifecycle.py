@@ -3960,10 +3960,23 @@ class ClaudeTurnRunner:
                                 text=text,
                                 event=f"claude.turn.{role}",
                                 native_item_id=message_id(message),
+                                # A parented (sidechain) frame's row belongs to
+                                # the SUBAGENT's message. Borrowing the main
+                                # chain's ``final_item_id`` here pairs the main
+                                # item id with the subagent's native id; the
+                                # Server groups rows by that native id, so the
+                                # main body then joins the subagent's message
+                                # group and its RBT repack moves the body below
+                                # the dispatch cards (device 2026-11-30 04:09:
+                                # prose row renumbered 3017 -> 3032 under
+                                # "思考 1 次 · 正在运行 3 个智能体"). Same
+                                # main-chain guard as the usage block above and
+                                # the reset below.
                                 item_id=stream_accumulator.final_item_id(
                                     session, turn_id
                                 )
                                 if role == "assistant"
+                                and frame_parent_tool_use_id is None
                                 else None,
                                 revision=stream_accumulator.next_final_revision()
                                 if role == "assistant"

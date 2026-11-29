@@ -389,17 +389,20 @@ struct WikiCreateFlowView: View {
             }
             selectionTrigger += 1
         } label: {
-            cardIndexSheet(option, selected: selected)
+            // 选中抬 3pt；按住再抬 2pt（纸被「抽出来」一点），松手才进预览。
+            WikiIndexCardLift(selected: selected, scheme: scheme) {
+                cardIndexSheet(option, selected: selected)
+            }
                 .padding(EdgeInsets(top: 33, leading: 9, bottom: 9, trailing: 9))
                 .frame(width: 228, height: 208, alignment: .topLeading)
                 .background(alignment: .topLeading) {
-                    shape.fill(WikiStyle.folderGradient(scheme))
-                        .shadow(
-                            color: Color.black.opacity(scheme == .dark ? 0.34 : (selected ? 0.09 : 0.05)),
-                            radius: selected ? 18 : 12,
-                            x: 0,
-                            y: selected ? 10 : 6
-                        )
+                    WikiFolderSurface(
+                        shape: shape,
+                        scheme: scheme,
+                        elevation: selected ? .lifted : .rest,
+                        bodyTop: 24,
+                        seed: UInt64(index)
+                    )
                 }
                 .overlay(alignment: .topLeading) {
                     Text(String(format: "%02d", index))
@@ -416,7 +419,7 @@ struct WikiCreateFlowView: View {
                 }
                 .contentShape(shape)
         }
-        .buttonStyle(WikiPressStyle())
+        .buttonStyle(WikiFolderPressStyle())
         .scrollTransition(.interactive, axis: .horizontal) { content, phase in
             content
                 .scaleEffect(phase.isIdentity ? 1 : 0.95)
@@ -433,7 +436,7 @@ struct WikiCreateFlowView: View {
             in: templateNamespace,
             isSource: previewTemplate == nil
         )
-        .animation(.easeOut(duration: 0.2), value: selected)
+        .animation(.spring(response: 0.38, dampingFraction: 0.78), value: selected)
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
@@ -470,11 +473,18 @@ struct WikiCreateFlowView: View {
                     RoundedRectangle(cornerRadius: 16, style: .continuous)
                         .strokeBorder(WikiStyle.cardBorder(scheme), lineWidth: 1 / UIScreen.main.scale)
                 }
+                // 接触影：卡贴着文件夹底；选中抬起后，影子拉长变软。
                 .shadow(
-                    color: Color.black.opacity(scheme == .dark ? 0.30 : 0.05),
-                    radius: 3,
+                    color: Color.black.opacity(scheme == .dark ? 0.30 : 0.07),
+                    radius: selected ? 1.5 : 1,
                     x: 0,
-                    y: 1
+                    y: selected ? 1.5 : 0.8
+                )
+                .shadow(
+                    color: Color.black.opacity(scheme == .dark ? 0.26 : (selected ? 0.10 : 0.045)),
+                    radius: selected ? 7 : 3,
+                    x: 0,
+                    y: selected ? 4 : 1.5
                 )
         }
     }
@@ -566,8 +576,12 @@ struct WikiCreateFlowView: View {
                 .padding(.horizontal, 20)
                 .onAppear {
                     previewRowsVisible = false
-                    withAnimation(.easeOut(duration: 0.35).delay(0.12)) {
+                    if reduceMotion {
                         previewRowsVisible = true
+                    } else {
+                        withAnimation(.easeOut(duration: 0.35).delay(0.12)) {
+                            previewRowsVisible = true
+                        }
                     }
                 }
         }
@@ -582,8 +596,13 @@ struct WikiCreateFlowView: View {
             .padding(EdgeInsets(top: 36, leading: 10, bottom: 10, trailing: 10))
             .frame(width: 336)
             .background(alignment: .topLeading) {
-                shape.fill(WikiStyle.folderGradient(scheme))
-                    .shadow(color: Color.black.opacity(scheme == .dark ? 0.42 : 0.18), radius: 30, y: 16)
+                WikiFolderSurface(
+                    shape: shape,
+                    scheme: scheme,
+                    elevation: .floating,
+                    bodyTop: 26,
+                    seed: UInt64(index)
+                )
             }
             .overlay(alignment: .topLeading) {
                 Text(String(format: "%02d", index))
@@ -653,10 +672,15 @@ struct WikiCreateFlowView: View {
                     } else {
                         ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
                             previewRow(row)
+                                // 纸从文件夹里往上露出来：起点 9pt，前 8 行错开 25ms，
+                                // 后面的行跟第 8 行一起出现（总等待 ≤ 0.2s）。
                                 .opacity(previewRowsVisible ? 1 : 0)
-                                .offset(y: previewRowsVisible ? 0 : 4)
+                                .offset(y: previewRowsVisible || reduceMotion ? 0 : 9)
                                 .animation(
-                                    .easeOut(duration: 0.3).delay(Double(index) * 0.03),
+                                    reduceMotion
+                                        ? nil
+                                        : .spring(response: 0.38, dampingFraction: 0.86)
+                                            .delay(Double(min(index, 8)) * 0.025),
                                     value: previewRowsVisible
                                 )
                         }
@@ -849,9 +873,9 @@ struct WikiCreateFlowView: View {
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(WikiStyle.secondary(scheme))
             }
-            .padding(.horizontal, 20)
-            .padding(.vertical, 12)
-            .frame(minHeight: 62)
+            .padding(.horizontal, 18)
+            .padding(.vertical, 8)
+            .frame(minHeight: 54)
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
@@ -868,16 +892,16 @@ struct WikiCreateFlowView: View {
             content()
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 20)
-        .padding(.vertical, 12)
-        .frame(minHeight: 62)
+        .padding(.horizontal, 18)
+        .padding(.vertical, 8)
+        .frame(minHeight: 54)
     }
 
     private var hairline: some View {
         Rectangle()
             .fill(WikiStyle.hairline(scheme))
             .frame(height: 0.5)
-            .padding(.leading, 20)
+            .padding(.leading, 18)
     }
 
     private var connectorName: String? {
@@ -996,6 +1020,13 @@ private struct WikiOnboardingDemo: View {
         ZStack(alignment: .topLeading) {
             folderBack
             noteSheet
+                // 封蜡落下的一瞬，纸被压下去 0.8pt 再弹回来。
+                .keyframeAnimator(initialValue: CGFloat(0), trigger: syncPulse) { view, dy in
+                    view.offset(y: reduceMotion ? 0 : dy)
+                } keyframes: { _ in
+                    CubicKeyframe(0.8, duration: 0.07)
+                    SpringKeyframe(0, duration: 0.45, spring: Spring(duration: 0.35, bounce: 0.45))
+                }
                 .offset(y: sheetOffset)
         }
         .frame(width: 280, height: sheetOffset + sheetHeight, alignment: .topLeading)
@@ -1005,8 +1036,13 @@ private struct WikiOnboardingDemo: View {
 
     private var folderBack: some View {
         let shape = WikiFolderShape()
-        return shape
-            .fill(WikiStyle.folderGradient(scheme))
+        return WikiFolderSurface(
+            shape: shape,
+            scheme: scheme,
+            bodyTop: 24,
+            seed: 5,
+            rimInset: 0.75
+        )
             .overlay {
                 shape.stroke(WikiStyle.inkLine(scheme), lineWidth: 1.5)
             }
@@ -1014,12 +1050,13 @@ private struct WikiOnboardingDemo: View {
                 Text("wiki")
                     .font(WikiStyle.mono(9, weight: .medium))
                     .foregroundStyle(WikiStyle.secondary(scheme))
+                    // 压印字：下沿一线亮边。
+                    .shadow(color: Color.white.opacity(scheme == .dark ? 0 : 0.6), radius: 0, x: 0, y: 0.6)
                     .padding(.leading, 15)
                     .frame(height: 24)
             }
             .frame(width: 264, height: 178)
             .offset(x: 16)
-            .shadow(color: Color.black.opacity(0.05), radius: 12, x: 0, y: 6)
     }
 
     private var noteSheet: some View {
@@ -1064,6 +1101,15 @@ private struct WikiOnboardingDemo: View {
         .frame(width: sheetWidth, height: sheetHeight, alignment: .topLeading)
         .background {
             shape.fill(WikiStyle.card(scheme))
+                // 纸的厚度：下沿露出 1.2pt 纸边。
+                .wikiPaperEdge(shape, scheme: scheme, depth: 1.2)
+                // 接触影（纸压在文件夹上）+ 环境影（纸与桌面之间）。
+                .shadow(
+                    color: Color.black.opacity(scheme == .dark ? 0.34 : 0.08),
+                    radius: 1.2,
+                    x: 0,
+                    y: 1
+                )
                 .shadow(
                     color: Color.black.opacity(scheme == .dark ? 0.40 : 0.07),
                     radius: 16,
@@ -1075,13 +1121,11 @@ private struct WikiOnboardingDemo: View {
             shape.strokeBorder(WikiStyle.hairline(scheme), lineWidth: 0.5)
         }
         .overlay(alignment: .topTrailing) {
-            WikiFoldFlapShape()
-                .fill(WikiStyle.foldPaper(scheme))
-                .overlay {
-                    WikiFoldFlapShape()
-                        .stroke(WikiStyle.hairline(scheme), lineWidth: 0.5)
-                }
-                .frame(width: 26, height: 26)
+            WikiFoldFlap(
+                scheme: scheme,
+                size: 26,
+                edge: WikiStyle.hairline(scheme)
+            )
         }
         .overlay(alignment: .topTrailing) {
             if showsSync {
@@ -1111,10 +1155,18 @@ private struct WikiOnboardingDemo: View {
                         Text(typed)
                             .font(WikiStyle.font(13.5))
                             .foregroundStyle(WikiStyle.accent)
-                        if writer == .agent && !showsSync && !reduceMotion {
-                            WikiCaret(color: WikiStyle.accent)
-                                .padding(.top, 1)
-                        }
+                            .overlay(alignment: .bottomTrailing) {
+                                // 笔尖跟在字尾：每写一个字轻点一下，写完收进纸里（再盖封蜡）。
+                                // 放在 overlay 里，不占宽度，不会让这行折行。
+                                if writer == .agent && !showsSync && !reduceMotion {
+                                    WikiPenNib(tick: typed.count)
+                                        .offset(x: 6, y: 2)
+                                        .transition(
+                                            .scale(scale: 0.2, anchor: .bottomLeading)
+                                                .combined(with: .opacity)
+                                        )
+                                }
+                            }
                     }
                 }
             }
@@ -1253,6 +1305,45 @@ private struct WikiOnboardingDemo: View {
             }
             syncPulse += 1
         }
+    }
+}
+
+/// 笔尖：钢笔尖朝左下，每多写一个字就轻轻点一下纸。
+private struct WikiPenNib: View {
+    /// 已写字数；变化一次点一下。
+    let tick: Int
+
+    var body: some View {
+        let down = tick.isMultiple(of: 2)
+        WikiPenNibShape()
+            .fill(WikiStyle.accent)
+            .overlay {
+                // 笔尖中缝。
+                Capsule()
+                    .fill(Color.white.opacity(0.55))
+                    .frame(width: 0.6, height: 5)
+                    .offset(y: 1.5)
+            }
+            .frame(width: 7, height: 11)
+            .rotationEffect(.degrees(down ? 26 : 31), anchor: .bottom)
+            .offset(y: down ? 0 : -1.6)
+            .animation(.spring(response: 0.14, dampingFraction: 0.55), value: tick)
+            .accessibilityHidden(true)
+    }
+}
+
+private struct WikiPenNibShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        let w = rect.width
+        let h = rect.height
+        var path = Path()
+        path.move(to: CGPoint(x: rect.minX + w * 0.5, y: rect.maxY))
+        path.addLine(to: CGPoint(x: rect.minX, y: rect.minY + h * 0.45))
+        path.addLine(to: CGPoint(x: rect.minX + w * 0.18, y: rect.minY))
+        path.addLine(to: CGPoint(x: rect.minX + w * 0.82, y: rect.minY))
+        path.addLine(to: CGPoint(x: rect.maxX, y: rect.minY + h * 0.45))
+        path.closeSubpath()
+        return path
     }
 }
 

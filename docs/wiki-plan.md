@@ -161,6 +161,7 @@ Views/Wiki/         WikiRootView、WikiVaultList、WikiNoteList、WikiNoteView�
   封蜡盖章），空状态改成文件夹插画 + 居中标题 + 编号步骤卡 + 蓝色
   下划线链接；位置表单去掉图标块，路径用等宽字体、设备行带在线点。
   文件夹与纸页用受光渐变，封蜡落在折角上。
+- 第十三版（2026-11-29）：合并其他 AI 的质感增强包——新增 `WikiPaperMaterial.swift`（固定种子纸纹、`WikiFolderSurface` 受光/凹槽/双层影、`WikiFoldFlap`、`WikiPageEdge`、`WikiFolderPressStyle`/`WikiIndexCardLift`）；`WikiIllustrations.swift` 整文件替换（封蜡径向受光+压痕、纸页环境遮蔽+视差呼吸、干湿墨字迹、连续曲率圆角、标签页 S 形斜肩）；`WikiCreateFlowView.swift` 整文件替换（模板卡选中抬起 3pt、笔尖 `WikiPenNib`、盖章 keyframe 压纸、目录逐行 spring）；位置卡再缩（行 54、padding 18/8）；对方未编译，待 CI 验证。
 - 第十二版（2026-11-29）：位置卡去掉图标（pp：「算了 去掉图标」）、卡片内不用等宽（路径改正文族 15.5）、圆角 20→28（pp：「太方」）；透明底 + 0.75pt 单发丝线勾边保留。
 - 第十一版（2026-11-29）：位置卡改成「透明底 + 单条 0.75pt 发丝线勾边」，三行都带官方图标（desktopcomputer / folder / tag），图标统一 `text300` + 中性 chip 底，不按语义分色；不填充、不投影；行内分隔线从文字列（60）开始。
 - 第十版（2026-11-29）：①步骤卡/位置卡的 1pt 描边被 pp 判「太粗」→ 回退到代码块同款 1 物理像素（`ChatPalette.codeCardBorder` / `1 / UIScreen.main.scale`）；②位置区「白卡 + 米色标签带」被判「太丑了…不要用白卡片了」→ 改成平面行（label 左、值右）+ 中间一条 44 高的米色路径条（folder glyph + mono 13.5），无卡片、无描边；

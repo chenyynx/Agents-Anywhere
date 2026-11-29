@@ -51,11 +51,11 @@ struct WikiHomeScreen: View {
 
             LazyVGrid(
                 columns: [
-                    GridItem(.flexible(), spacing: 12),
-                    GridItem(.flexible(), spacing: 12)
+                    GridItem(.flexible(), spacing: 24),
+                    GridItem(.flexible(), spacing: 24)
                 ],
                 alignment: .leading,
-                spacing: 12
+                spacing: 14
             ) {
                 ForEach(model.domainNodes) { node in
                     WikiDomainCard(node: node, scheme: scheme) {
@@ -70,9 +70,9 @@ struct WikiHomeScreen: View {
                 }
             }
         }
-        // A wider gutter trims the squares without turning the grid into a
-        // different layout; status, cards and loose notes stay on one line.
-        .padding(.horizontal, 12)
+        // Match the column gap to the outer gutters: the old 28/12 pair read
+        // as a narrow middle between wide sides.
+        .padding(.horizontal, 8)
     }
 
     // MARK: - Search

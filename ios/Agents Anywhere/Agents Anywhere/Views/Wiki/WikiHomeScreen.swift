@@ -220,38 +220,21 @@ struct WikiHomeScreen: View {
 /// One top-level folder as a rounded square on the desk's paper surface. The
 /// outer silhouette stays square; the folder identity is the official folder
 /// glyph, the warm paper tone and the count, not an external tab.
-/// A white paper card with a thin sheet stacked behind it: the domain cards
-/// need the physical paper feel the flat white fill lost, without returning
-/// to the beige folder colour.
+/// A white paper card: neutral paper gradient, grain, top light and inner
+/// shadow, without the beige folder colour or the extra stacked sheet.
 struct WikiCardPaper: View {
     let scheme: ColorScheme
     var seed: UInt64 = 3
 
     var body: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: WikiStyle.cardRadius, style: .continuous)
-                .fill(WikiStyle.chip(scheme))
-                .overlay {
-                    RoundedRectangle(cornerRadius: WikiStyle.cardRadius, style: .continuous)
-                        .strokeBorder(WikiStyle.cardBorder(scheme), lineWidth: 0.75)
-                }
-                .offset(y: 4)
-                .shadow(
-                    color: .black.opacity(scheme == .dark ? 0.35 : 0.06),
-                    radius: 3,
-                    x: 0,
-                    y: 2
-                )
-
-            WikiFolderSurface(
-                shape: RoundedRectangle(cornerRadius: WikiStyle.cardRadius, style: .continuous),
-                scheme: scheme,
-                elevation: .rest,
-                bodyTop: nil,
-                seed: seed,
-                whitePaper: true
-            )
-        }
+        WikiFolderSurface(
+            shape: RoundedRectangle(cornerRadius: WikiStyle.cardRadius, style: .continuous),
+            scheme: scheme,
+            elevation: .rest,
+            bodyTop: nil,
+            seed: seed,
+            whitePaper: true
+        )
     }
 }
 
@@ -282,20 +265,17 @@ struct WikiDomainCard: View {
             GeometryReader { proxy in
                 VStack(alignment: .leading, spacing: 0) {
                     HStack(alignment: .center, spacing: 8) {
-                        HStack(spacing: 4) {
-                            AppSymbol("anthropicon.folder", size: 11)
-                            Text("\(node.noteCount) 篇")
-                                .font(WikiStyle.font(11, weight: .medium))
-                        }
-                        .foregroundStyle(WikiStyle.secondary(scheme))
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(Capsule().fill(WikiStyle.chip(scheme).opacity(0.55)))
-                        .overlay {
-                            Capsule()
-                                .strokeBorder(WikiStyle.cardBorder(scheme), lineWidth: 1)
-                        }
-                        .accessibilityHidden(true)
+                        Text("\(node.noteCount) 篇")
+                            .font(WikiStyle.font(11, weight: .medium))
+                            .foregroundStyle(WikiStyle.secondary(scheme))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(Capsule().fill(WikiStyle.card(scheme)))
+                            .overlay {
+                                Capsule()
+                                    .strokeBorder(WikiStyle.cardBorder(scheme), lineWidth: 1)
+                            }
+                            .accessibilityHidden(true)
 
                         Spacer(minLength: 0)
                     }

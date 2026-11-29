@@ -346,4 +346,10 @@ nonisolated struct WikiVaultRegistry {
     func saveLastVaultID(_ id: String) {
         defaults.set(id, forKey: Self.lastVaultKey)
     }
+
+    /// Called when the last vault leaves the registry; the empty string is a
+    /// valid "no vault" marker, but a missing key reads more honestly.
+    func clearLastVaultID() {
+        defaults.removeObject(forKey: Self.lastVaultKey)
+    }
 }

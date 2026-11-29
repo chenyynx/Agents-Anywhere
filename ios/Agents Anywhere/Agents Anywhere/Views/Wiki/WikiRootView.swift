@@ -1,7 +1,7 @@
 import SwiftUI
 
 nonisolated enum WikiRoute: Hashable {
-    case vaults
+    case domain(String)
     case note(String)
     /// A note that was just created: open the editor as soon as the page loads.
     case newNote(String)
@@ -13,9 +13,9 @@ nonisolated struct WikiComposeTarget: Identifiable {
     let folder: String
 }
 
-/// The Wiki tab. Lands on the current vault's note list; the vault list is a
-/// pushed management page. First launch shows the guide once, then never again
-/// (it stays reachable from the menu and the empty state).
+/// The Wiki tab. Lands on the current vault's domain cards; the vault switcher
+/// is a system menu on the title, not a management page. Pushed pages are the
+/// domain tree and the note itself.
 struct WikiRootView: View {
     let onMenu: () -> Void
     /// Switches to Chat's new-session page with the kickoff draft.
@@ -34,6 +34,7 @@ struct WikiRootView: View {
     @State private var composeTarget: WikiComposeTarget?
     @State private var createdNotePath: String?
     @State private var createdNotice: String?
+    @State private var removeTarget: WikiVault?
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -49,19 +50,22 @@ struct WikiRootView: View {
             .modifier(
                 ChatPageToolbar(
                     title: model?.current?.name ?? String(localized: "Wiki"),
-                    onMenu: onMenu,
-                    titleAction: model?.current == nil ? nil : { path.append(.vaults) }
+                    onMenu: onMenu
                 )
             )
-            .toolbar { toolbar }
+            .toolbar { titleToolbar }
+            .toolbar { trailingToolbar }
             .navigationDestination(for: WikiRoute.self) { route in
                 if let model {
                     switch route {
-                    case .vaults:
-                        WikiVaultListScreen(
+                    case .domain(let folder):
+                        WikiDomainScreen(
                             model: model,
-                            onCreate: { startFlow(atSetup: true) },
-                            onLearn: { startFlow(atSetup: false) }
+                            folder: folder,
+                            path: $path,
+                            onCompose: { target in
+                                composeFromMenu(target)
+                            }
                         )
                     case .note(let notePath):
                         WikiNoteScreen(model: model, path: notePath, navigation: $path)
@@ -78,13 +82,13 @@ struct WikiRootView: View {
         }
         .task { await prepare() }
         .sensoryFeedback(.selection, trigger: path.count)
-        // M1 substitute for the realtime watcher: re-scan whenever the tab is
-        // back in front, even if the first scan was cancelled by the create
-        // flow's jump to Chat.
+        // M1 substitute for the realtime watcher: re-scan when the tab comes
+        // back, unless the last walk is still fresh; pull/⋮/retry force a scan.
+        // Re-walking a few hundred files on every switch is a tab-switch cost.
         .onChange(of: shellTabVisible) { _, visible in
             guard visible, let model else { return }
             model.updateClient(appState.makeWikiClient())
-            Task { await model.refresh() }
+            Task { await model.refreshIfStale() }
         }
         .fullScreenCover(isPresented: $showsFlow) { flowCover }
         .fullScreenCover(item: $composeTarget, onDismiss: {
@@ -106,6 +110,53 @@ struct WikiRootView: View {
         } message: {
             Text(createdNotice ?? "")
         }
+        .confirmationDialog(
+            "移除 Wiki 库",
+            isPresented: removeBinding,
+            titleVisibility: .visible,
+            presenting: removeTarget
+        ) { vault in
+            Button("移除", role: .destructive) {
+                Task {
+                    if let model { await model.removeVault(vault) }
+                }
+            }
+            Button("取消", role: .cancel) { removeTarget = nil }
+        } message: { vault in
+            Text("从列表移除「\(vault.name)」？只从这台手机移除，设备上的文件不受影响；以后可以用同一路径重新添加。")
+        }
+    }
+
+    // MARK: - Toolbar
+
+    @ToolbarContentBuilder private var titleToolbar: some ToolbarContent {
+        if let model, !model.vaults.isEmpty {
+            ToolbarItem(placement: .principal) {
+                WikiVaultTitleMenu(
+                    model: model,
+                    onNew: { startFlowFromMenu(atSetup: true) },
+                    onLearn: { startFlowFromMenu(atSetup: false) },
+                    onRemove: requestRemove
+                )
+            }
+            .sharedBackgroundVisibility(.hidden)
+        }
+    }
+
+    @ToolbarContentBuilder private var trailingToolbar: some ToolbarContent {
+        if let model, model.current != nil {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                WikiMoreMenu(model: model) {
+                    composeFromMenu("")
+                }
+                Button {
+                    composeTarget = WikiComposeTarget(folder: "")
+                } label: {
+                    Image(systemName: "square.and.pencil")
+                }
+                .accessibilityLabel(String(localized: "New Note"))
+            }
+        }
     }
 
     // MARK: - Content
@@ -125,27 +176,13 @@ struct WikiRootView: View {
                 onLearn: { startFlow(atSetup: false) }
             )
         } else {
-            WikiNoteListScreen(
+            WikiHomeScreen(
                 model: model,
                 path: $path,
                 onCompose: { folder in
                     composeTarget = WikiComposeTarget(folder: folder)
                 }
             )
-        }
-    }
-
-    private var toolbar: some ToolbarContent {
-        ToolbarItem(placement: .topBarTrailing) {
-            // Creation is the one action worth a direct button; vault
-            // management lives one tap away behind the title.
-            Button {
-                composeTarget = WikiComposeTarget(folder: "")
-            } label: {
-                Image(systemName: "square.and.pencil")
-            }
-            .disabled(model?.current == nil)
-            .accessibilityLabel(String(localized: "New Note"))
         }
     }
 
@@ -161,19 +198,56 @@ struct WikiRootView: View {
         }
     }
 
+    // MARK: - Bindings
+
     private var createdNoticeBinding: Binding<Bool> {
         Binding(get: { createdNotice != nil }, set: { if !$0 { createdNotice = nil } })
     }
+
+    private var removeBinding: Binding<Bool> {
+        Binding(get: { removeTarget != nil }, set: { if !$0 { removeTarget = nil } })
+    }
+
+    // MARK: - Actions
 
     private func startFlow(atSetup: Bool) {
         flowAtSetup = atSetup
         showsFlow = true
     }
 
+    /// Menu actions run while the menu is still dismissing; presenting a cover
+    /// in the same update can be swallowed. Give it the same beat the old
+    /// context menus used.
+    private func startFlowFromMenu(atSetup: Bool) {
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(280))
+            startFlow(atSetup: atSetup)
+        }
+    }
+
+    private func composeFromMenu(_ folder: String) {
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(280))
+            composeTarget = WikiComposeTarget(folder: folder)
+        }
+    }
+
+    /// The menu is still dismissing when its action runs; give it a beat before
+    /// presenting the confirmation, or the dialog is swallowed.
+    private func requestRemove(_ vault: WikiVault) {
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(280))
+            removeTarget = vault
+        }
+    }
+
     /// 创建成功后跳新会话页；输入框已有草稿时不覆盖，留在 Wiki 里提示路径。
     private func handleCreated(_ vault: WikiVault) {
         showsFlow = false
         showsFirstRun = false
+        // The scaffold scan happened before the agent wrote anything; do not
+        // show an empty vault as "fresh" when the user comes back.
+        model?.invalidateScanFreshness()
         if onStartSession(kickoff(for: vault)) { return }
         let message = "Wiki 已创建：\(vault.root)。输入框已有内容，草稿未改动。"
         Task { @MainActor in
@@ -212,428 +286,71 @@ struct WikiRootView: View {
     }
 }
 
-// MARK: - Note list
+// MARK: - Vault title menu
 
-/// The vault as one index sheet: a masthead, then folder sections and their
-/// notes inside a single paper card. No per-folder white cards, no colored
-/// icon tiles, no stat capsule.
-struct WikiNoteListScreen: View {
+/// The vault switcher: a native menu on the title. Switching is one tap; the
+/// destructive remove action lives one level down so a crowded menu cannot
+/// drop a library by accident.
+private struct WikiVaultTitleMenu: View {
     let model: WikiModel
-    @Binding var path: [WikiRoute]
-    /// Opens the blank note page in the given folder ("" is the vault root).
-    var onCompose: (String) -> Void
+    let onNew: () -> Void
+    let onLearn: () -> Void
+    let onRemove: (WikiVault) -> Void
 
-    @Environment(\.colorScheme) private var scheme
-    @State private var query = ""
-    @State private var renameTarget: WikiNoteSummary?
-    @State private var renameDraft = ""
-    @State private var showsRename = false
-    @State private var deleteTarget: WikiNoteSummary?
-    @State private var showsDelete = false
-    @State private var actionError: String?
-
-    private var searching: Bool {
-        !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    /// Two vaults may share a display name; the menu has no subtitle slot, so
+    /// duplicate names (and only those) grow the root path as a suffix.
+    private func label(for vault: WikiVault) -> String {
+        model.vaults.filter { $0.name == vault.name }.count > 1
+            ? "\(vault.name) · \(vault.root)"
+            : vault.name
     }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 0) {
-                content
-            }
-            .padding(.horizontal, WikiStyle.inset)
-            .padding(.top, 10)
-            .padding(.bottom, 28)
-        }
-        .background(WikiStyle.background(scheme).ignoresSafeArea())
-        .refreshable { await model.refresh() }
-        .searchable(
-            text: $query,
-            placement: .navigationBarDrawer(displayMode: .always),
-            prompt: String(localized: "Search notes")
-        )
-        .task {
-            if !model.hasLoadedOnce {
-                await model.refresh()
-            }
-        }
-        .alert("重命名", isPresented: $showsRename) {
-            TextField(String(localized: "Title"), text: $renameDraft)
-            Button(String(localized: "Rename")) {
-                guard let target = renameTarget else { return }
-                let title = renameDraft
-                renameTarget = nil
-                Task { await rename(target, to: title) }
-            }
-            Button(String(localized: "Cancel"), role: .cancel) { renameTarget = nil }
-        }
-        .alert("移到废纸篓？", isPresented: $showsDelete) {
-            Button(String(localized: "Delete"), role: .destructive) {
-                guard let target = deleteTarget else { return }
-                deleteTarget = nil
-                Task { await delete(target) }
-            }
-            Button(String(localized: "Cancel"), role: .cancel) { deleteTarget = nil }
-        } message: {
-            Text("文件会移到库内的 .trash。")
-        }
-        .alert("没成功", isPresented: actionErrorBinding) {
-            Button(String(localized: "OK"), role: .cancel) { actionError = nil }
-        } message: {
-            Text(actionError ?? "")
-        }
-    }
-
-    private var actionErrorBinding: Binding<Bool> {
-        Binding(get: { actionError != nil }, set: { if !$0 { actionError = nil } })
-    }
-
-    @ViewBuilder private var content: some View {
-        if model.isLoading && model.notes.isEmpty {
-            loadingState
-        } else if let message = model.errorMessage, model.notes.isEmpty {
-            errorState(message)
-        } else if model.hasLoadedOnce && model.notes.isEmpty {
-            emptyState
-        } else if searching {
-            searchSheet
-        } else if model.notes.isEmpty {
-            loadingState
-        } else {
-            indexSheet
-        }
-    }
-
-    // MARK: Sheet
-
-    private var indexSheet: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            masthead
-            Rectangle()
-                .fill(WikiStyle.hairline(scheme))
-                .frame(height: 0.5)
-                .padding(.top, 10)
-
-            ForEach(Array(model.sections.enumerated()), id: \.element.id) { index, section in
-                sectionHeader(section, isFirst: index == 0)
-                ForEach(Array(section.notes.enumerated()), id: \.element.id) { noteIndex, note in
-                    row(note)
-                    if noteIndex < section.notes.count - 1 {
-                        Rectangle()
-                            .fill(WikiStyle.hairline(scheme))
-                            .frame(height: 0.5)
+        Menu {
+            ForEach(model.vaults) { vault in
+                Button {
+                    Task { await model.open(vault) }
+                } label: {
+                    if model.current?.id == vault.id {
+                        Label(label(for: vault), systemImage: "checkmark")
+                    } else {
+                        Text(label(for: vault))
                     }
                 }
             }
-        }
-        .padding(.horizontal, 18)
-        .padding(.top, 16)
-        .padding(.bottom, 18)
-        .background { WikiPaperCard(scheme: scheme, ruled: false) }
-    }
 
-    private var masthead: some View {
-        HStack(spacing: 6) {
-            Text("\(model.notes.count) 篇").font(WikiStyle.mono(10.5))
-            separatorDot
-            Text("\(model.sections.count) 个文件夹").font(WikiStyle.mono(10.5))
-            Spacer(minLength: 8)
-            if model.errorMessage != nil {
-                HStack(spacing: 4) {
-                    Circle()
-                        .fill(WikiStyle.amber(scheme))
-                        .frame(width: 5, height: 5)
-                    Text("同步没完成")
-                    Button("重试") {
-                        Task { await model.refresh() }
+            Divider()
+
+            Button(action: onNew) {
+                Label("新建 Wiki 库", menuSymbol: "anthropicon.add")
+            }
+            Button(action: onLearn) {
+                Label("了解 Wiki", menuSymbol: "anthropicon.info")
+            }
+
+            if !model.vaults.isEmpty {
+                Divider()
+                Menu {
+                    ForEach(model.vaults) { vault in
+                        Button(role: .destructive) {
+                            onRemove(vault)
+                        } label: {
+                            Text(vault.id == model.current?.id ? "\(label(for: vault))（当前）" : label(for: vault))
+                        }
                     }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(WikiStyle.blue(scheme))
+                } label: {
+                    Label("移除库", menuSymbol: "anthropicon.trash")
                 }
-                .foregroundStyle(WikiStyle.amber(scheme))
-            } else if model.hasLoadedOnce {
-                HStack(spacing: 4) {
-                    Image(systemName: "checkmark")
-                        .font(.system(size: 9, weight: .bold))
-                    Text("已同步")
-                }
-                .foregroundStyle(WikiStyle.green(scheme))
             }
-        }
-        .font(WikiStyle.font(10.5, weight: .medium))
-        .foregroundStyle(WikiStyle.secondary(scheme))
-    }
-
-    private var separatorDot: some View {
-        Circle()
-            .fill(WikiStyle.secondary(scheme).opacity(0.4))
-            .frame(width: 3, height: 3)
-    }
-
-    private func sectionHeader(_ section: WikiSection, isFirst: Bool) -> some View {
-        HStack(spacing: 7) {
-            Image(systemName: "folder")
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(WikiStyle.text300(scheme).opacity(0.75))
-            Text(section.title)
-                .font(WikiStyle.font(13, weight: .medium))
-                .foregroundStyle(WikiStyle.header(scheme))
-            Spacer(minLength: 8)
-            Text("\(section.notes.count)")
-                .font(WikiStyle.mono(10))
-                .foregroundStyle(WikiStyle.secondary(scheme).opacity(0.7))
-        }
-        .padding(.top, isFirst ? 14 : 20)
-        .padding(.bottom, 2)
-        .contentShape(.rect)
-        // Long-press a folder to start a note directly inside it.
-        .contextMenu {
-            Button {
-                composeAfterMenu(section.folder)
-            } label: {
-                Label(
-                    section.folder.isEmpty
-                        ? "在根目录新建笔记"
-                        : "在「\(section.title)」里新建笔记",
-                    systemImage: "square.and.pencil"
-                )
-            }
-        }
-    }
-
-    private func row(_ note: WikiNoteSummary) -> some View {
-        Button {
-            path.append(.note(note.path))
         } label: {
-            HStack(spacing: 10) {
-                Text(note.title)
-                    .font(WikiStyle.font(17))
-                    .foregroundStyle(WikiStyle.ink(scheme))
-                    .lineLimit(1)
-                Spacer(minLength: 8)
-                Text(time(note.modified))
-                    .font(WikiStyle.font(11.5))
-                    .foregroundStyle(WikiStyle.secondary(scheme).opacity(0.8))
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(WikiStyle.secondary(scheme).opacity(0.4))
+            HStack(spacing: 3) {
+                ChatToolbarTitle(title: model.current?.name ?? String(localized: "Wiki"))
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
             }
-            .frame(minHeight: 50)
-            .contentShape(.rect)
+            .foregroundStyle(.primary)
         }
-        .buttonStyle(WikiPressStyle())
-        .contextMenu {
-            Button {
-                composeAfterMenu(note.folder)
-            } label: {
-                Label(
-                    note.folder.isEmpty
-                        ? "在根目录新建笔记"
-                        : "在「\(note.folder)」里新建笔记",
-                    systemImage: "square.and.pencil"
-                )
-            }
-            Button {
-                requestRename(note)
-            } label: {
-                Label(String(localized: "Rename"), systemImage: "pencil")
-            }
-            Button(role: .destructive) {
-                requestDelete(note)
-            } label: {
-                Label(String(localized: "Delete"), systemImage: "trash")
-            }
-        }
-    }
-
-    /// Context-menu actions run while the menu is still dismissing; give it a
-    /// beat before presenting, or the cover/alert can be swallowed.
-    private func composeAfterMenu(_ folder: String) {
-        Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(280))
-            onCompose(folder)
-        }
-    }
-
-    private func requestRename(_ note: WikiNoteSummary) {
-        renameTarget = note
-        renameDraft = note.title
-        Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(280))
-            showsRename = true
-        }
-    }
-
-    private func requestDelete(_ note: WikiNoteSummary) {
-        deleteTarget = note
-        Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(280))
-            showsDelete = true
-        }
-    }
-
-    private func rename(_ target: WikiNoteSummary, to draft: String) async {
-        let title = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !title.isEmpty else { return }
-        if await model.rename(path: target.path, to: title) == nil {
-            actionError = model.errorMessage ?? "检查设备连接后重试。"
-        }
-    }
-
-    private func delete(_ target: WikiNoteSummary) async {
-        await model.delete(path: target.path)
-        if let message = model.errorMessage {
-            actionError = message
-        }
-    }
-
-    private var searchSheet: some View {
-        let results = model.search(query)
-        return VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 8) {
-                Text("搜索结果")
-                    .font(WikiStyle.font(13, weight: .medium))
-                    .foregroundStyle(WikiStyle.header(scheme))
-                Spacer(minLength: 8)
-                Text("\(results.count)")
-                    .font(WikiStyle.mono(10))
-                    .foregroundStyle(WikiStyle.secondary(scheme).opacity(0.7))
-            }
-            .padding(.bottom, 4)
-
-            if results.isEmpty {
-                Text("没找到匹配的笔记")
-                    .font(WikiStyle.font(13))
-                    .foregroundStyle(WikiStyle.secondary(scheme))
-                    .padding(.vertical, 20)
-            } else {
-                ForEach(Array(results.enumerated()), id: \.element.id) { index, note in
-                    row(note)
-                    if index < results.count - 1 {
-                        Rectangle()
-                            .fill(WikiStyle.hairline(scheme))
-                            .frame(height: 0.5)
-                    }
-                }
-            }
-        }
-        .padding(.horizontal, 18)
-        .padding(.top, 16)
-        .padding(.bottom, 18)
-        .background { WikiPaperCard(scheme: scheme, ruled: false) }
-    }
-
-    // MARK: States
-
-    private var loadingState: some View {
-        VStack(spacing: 12) {
-            ProgressView()
-                .tint(WikiStyle.accent)
-            Text("正在读取…")
-                .font(WikiStyle.font(13))
-                .foregroundStyle(WikiStyle.secondary(scheme))
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.top, 80)
-    }
-
-    private func errorState(_ message: String) -> some View {
-        VStack(spacing: 16) {
-            WikiBlankSheetMark(scheme: scheme)
-            VStack(spacing: 6) {
-                Text("没能读取这个库")
-                    .font(WikiStyle.font(17, weight: .medium))
-                    .foregroundStyle(WikiStyle.ink(scheme))
-                Text(message)
-                    .font(WikiStyle.font(13))
-                    .foregroundStyle(WikiStyle.secondary(scheme))
-                    .multilineTextAlignment(.center)
-            }
-            Button("重试") {
-                Task { await model.refresh() }
-            }
-            .font(WikiStyle.font(13, weight: .medium))
-            .foregroundStyle(WikiStyle.blue(scheme))
-            .underline()
-            .buttonStyle(.plain)
-            .frame(minHeight: 32)
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.top, 64)
-        .padding(.horizontal, 24)
-    }
-
-    private var emptyState: some View {
-        VStack(spacing: 16) {
-            WikiBlankSheetMark(scheme: scheme)
-            VStack(spacing: 6) {
-                Text("这个库还是空的")
-                    .font(WikiStyle.font(17, weight: .medium))
-                    .foregroundStyle(WikiStyle.ink(scheme))
-                Text("新建一篇笔记，或让 Agent 写一篇。")
-                    .font(WikiStyle.font(13))
-                    .foregroundStyle(WikiStyle.secondary(scheme))
-                    .multilineTextAlignment(.center)
-            }
-            Button {
-                onCompose("")
-            } label: {
-                Text("新建笔记")
-                    .font(WikiStyle.font(14, weight: .medium))
-                    .foregroundStyle(WikiStyle.prominentLabel(scheme))
-                    .padding(.horizontal, 20)
-                    .frame(height: 44)
-                    .background(Capsule().fill(WikiStyle.prominentFill(scheme)))
-            }
-            .buttonStyle(WikiPressStyle())
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.top, 64)
-    }
-
-    private func time(_ date: Date) -> String {
-        date.formatted(.relative(presentation: .named))
-    }
-}
-
-// MARK: - Blank sheet mark
-
-/// 一张带折角的空白纸：空态/错误态的小插画，替代彩色图标块。
-struct WikiBlankSheetMark: View {
-    let scheme: ColorScheme
-
-    var body: some View {
-        let shape = WikiSheetShape(fold: 18, corner: 14)
-        ZStack(alignment: .topLeading) {
-            shape
-                .fill(WikiStyle.card(scheme))
-                .shadow(
-                    color: .black.opacity(scheme == .dark ? 0.30 : 0.06),
-                    radius: 8,
-                    x: 0,
-                    y: 4
-                )
-            shape.strokeBorder(
-                WikiStyle.cardBorder(scheme),
-                lineWidth: 1 / UIScreen.main.scale
-            )
-            VStack(alignment: .leading, spacing: 7) {
-                Capsule()
-                    .fill(WikiStyle.inkLine(scheme))
-                    .frame(width: 44, height: 3)
-                Capsule()
-                    .fill(WikiStyle.inkLine(scheme).opacity(0.55))
-                    .frame(width: 56, height: 2)
-                Capsule()
-                    .fill(WikiStyle.accent.opacity(0.85))
-                    .frame(width: 34, height: 2.5)
-            }
-            .padding(14)
-        }
-        .frame(width: 92, height: 116)
-        .overlay(alignment: .topTrailing) {
-            WikiFoldFlap(scheme: scheme, size: 18, edge: WikiStyle.hairline(scheme))
-        }
-        .accessibilityHidden(true)
     }
 }

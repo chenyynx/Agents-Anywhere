@@ -16,27 +16,146 @@ nonisolated struct WikiSection: Identifiable, Equatable, Sendable {
 final class WikiModel {
     private(set) var vaults: [WikiVault]
     private(set) var current: WikiVault?
-    private(set) var notes: [WikiNoteSummary] = []
+    private(set) var notes: [WikiNoteSummary] = [] {
+        didSet { rebuildDerived() }
+    }
+    private(set) var sortOrder: WikiSortOrder
+    private(set) var expandedFolders: Set<String> = []
+    /// Cached root-page data; rebuilt whenever the scan or the sort order changes.
+    private(set) var domainNodes: [WikiTreeNode] = []
+    private(set) var looseNotes: [WikiNoteSummary] = []
+    private(set) var folderTotal = 0
     private(set) var isLoading = false
     private(set) var hasLoadedOnce = false
+    /// Scan failures only. Action failures (open/save/rename) use
+    /// `errorMessage`, so a missing note never paints the home as "sync failed".
+    private(set) var scanErrorMessage: String?
     var errorMessage: String?
 
     private let registry: WikiVaultRegistry
+    private let defaults: UserDefaults
     private var client: WikiClient?
+    /// Monotonic token for scans. A→B→A switches can otherwise let the first
+    /// A scan land after the second one and overwrite fresh data with stale.
+    private var scanGeneration = 0
+    /// The tab-visible hook used to re-walk the whole vault on every visit.
+    /// With a few hundred files that is a per-tab-switch cost; a short window
+    /// keeps the list fresh without re-scanning on every switch.
+    private var lastScanAt: Date?
+    private var lastScanStartedAt: Date?
 
-    init(client: WikiClient?, registry: WikiVaultRegistry = WikiVaultRegistry()) {
+    static let sortKey = "aa.wiki.sortOrder"
+
+    init(
+        client: WikiClient?,
+        registry: WikiVaultRegistry = WikiVaultRegistry(),
+        defaults: UserDefaults = .standard
+    ) {
         self.client = client
         self.registry = registry
+        self.defaults = defaults
+        sortOrder = WikiSortOrder(rawValue: defaults.string(forKey: Self.sortKey) ?? "")
+            ?? .nameAscending
         let stored = registry.load()
         vaults = stored
         let lastID = registry.lastVaultID()
         current = stored.first { $0.id == lastID } ?? stored.first
+        expandedFolders = Self.loadExpanded(defaults: defaults, vaultID: current?.id)
     }
 
     /// Reattaches the client after sign-in; the view model outlives the
     /// account-scoped services, which are rebuilt on auth changes.
     func updateClient(_ client: WikiClient?) {
         self.client = client
+        if client == nil {
+            // Signing out must also invalidate a scan that is still in flight,
+            // or its result repaints the wiki after the account is gone.
+            scanGeneration += 1
+            isLoading = false
+        }
+    }
+
+    // MARK: - View preferences
+
+    private static func expandedKey(_ vaultID: String) -> String {
+        "aa.wiki.expanded." + vaultID
+    }
+
+    private static func loadExpanded(defaults: UserDefaults, vaultID: String?) -> Set<String> {
+        guard let vaultID else { return [] }
+        return Set(defaults.stringArray(forKey: expandedKey(vaultID)) ?? [])
+    }
+
+    private func loadExpandedForCurrent() {
+        expandedFolders = Self.loadExpanded(defaults: defaults, vaultID: current?.id)
+    }
+
+    private func persistExpanded() {
+        guard let id = current?.id else { return }
+        defaults.set(Array(expandedFolders).sorted(), forKey: Self.expandedKey(id))
+    }
+
+    private func rebuildDerived() {
+        // The whole tree is built once per scan, not per view body. The visible
+        // wiki tab stays mounted while the user is in Chat, and the shell
+        // re-evaluates offscreen bodies on every tab switch; a per-body tree or
+        // sort here is exactly the 2026-11-26 tab-lag bug.
+        domainNodes = WikiTree.nodes(notes: notes, base: "", sort: sortOrder)
+        looseNotes = sortOrder.notes(notes.filter { $0.folder.isEmpty })
+        // Same denominator as the cards and the domain header: folders that
+        // exist in the tree, including intermediate path-only folders. The
+        // vault root is not a folder.
+        folderTotal = domainNodes.count + domainNodes.reduce(0) { $0 + $1.folderCount }
+    }
+
+    func setSortOrder(_ order: WikiSortOrder) {
+        guard order != sortOrder else { return }
+        sortOrder = order
+        defaults.set(order.rawValue, forKey: Self.sortKey)
+        rebuildDerived()
+    }
+
+    func toggleFolder(_ path: String) {
+        guard !path.isEmpty else { return }
+        if expandedFolders.contains(path) {
+            expandedFolders.remove(path)
+        } else {
+            expandedFolders.insert(path)
+        }
+        persistExpanded()
+    }
+
+    /// Opens every descendant folder. `includeSelf` is for a folder row's
+    /// context menu: the row itself must open too, or the action looks dead.
+    func expandAll(in folder: String, includeSelf: Bool = false) {
+        if includeSelf, !folder.isEmpty {
+            expandedFolders.insert(folder)
+        }
+        let baseParts = folder.isEmpty ? [] : folder.split(separator: "/").map(String.init)
+        let prefix = folder.isEmpty ? "" : folder + "/"
+
+        for note in notes {
+            guard note.folder == folder || note.folder.hasPrefix(prefix) else { continue }
+            let parts = note.folder.split(separator: "/").map(String.init)
+            guard parts.count > baseParts.count else { continue }
+            var path = folder
+            for part in parts.dropFirst(baseParts.count) {
+                path = path.isEmpty ? part : path + "/" + part
+                expandedFolders.insert(path)
+            }
+        }
+        persistExpanded()
+    }
+
+    func collapseAll(in folder: String) {
+        if folder.isEmpty {
+            expandedFolders.removeAll()
+        } else {
+            expandedFolders = Set(expandedFolders.filter {
+                $0 != folder && !$0.hasPrefix(folder + "/")
+            })
+        }
+        persistExpanded()
     }
 
     var sections: [WikiSection] {
@@ -62,25 +181,68 @@ final class WikiModel {
         await refresh()
     }
 
+    /// Called when the Wiki tab comes back to the front. A full refresh is
+    /// still available through pull-to-refresh, the ⋯ menu, and retry.
+    func refreshIfStale(maxAge: TimeInterval = 10) async {
+        if isLoading, let lastScanStartedAt,
+           Date().timeIntervalSince(lastScanStartedAt) < 30 {
+            return
+        }
+        if let lastScanAt, Date().timeIntervalSince(lastScanAt) < maxAge { return }
+        await refresh()
+    }
+
+    /// A freshly created vault is scanned before the agent writes anything;
+    /// make the next tab return scan again instead of trusting that snapshot.
+    func invalidateScanFreshness() {
+        lastScanAt = nil
+    }
+
     func refresh() async {
         guard let client else {
+            scanGeneration += 1
+            isLoading = false
             notes = []
-            errorMessage = String(localized: "Sign in and connect a device first.")
+            scanErrorMessage = String(localized: "Sign in and connect a device first.")
             return
         }
         guard let vault = current else {
+            scanGeneration += 1
+            isLoading = false
             notes = []
             return
         }
+
+        scanGeneration += 1
+        let generation = scanGeneration
+        let vaultID = vault.id
+        lastScanStartedAt = Date()
         isLoading = true
-        defer { isLoading = false }
+        defer {
+            // Switching vaults, removing the current one, or a newer scan
+            // makes this request stale; it must not clear the new spinner.
+            if generation == scanGeneration, current?.id == vaultID {
+                isLoading = false
+            }
+        }
+
         do {
-            notes = try await client.scan(vault)
+            let scanned = try await client.scan(vault)
+            // A slow scan must never paint over a newer one (A→B→A included)
+            // or over the vault the user switched to while it was in flight.
+            guard generation == scanGeneration, current?.id == vaultID else { return }
+            notes = scanned
             hasLoadedOnce = true
-            errorMessage = nil
+            scanErrorMessage = nil
+            // Only a completed scan counts as fresh; a cancellation or failure
+            // must not make the next tab visit skip its retry.
+            lastScanAt = Date()
         } catch {
-            guard !Self.isCancellation(error) else { return }
-            errorMessage = "检查设备连接后重试。"
+            guard !Self.isCancellation(error),
+                  generation == scanGeneration,
+                  current?.id == vaultID
+            else { return }
+            scanErrorMessage = "检查设备连接后重试。"
         }
     }
 
@@ -101,8 +263,11 @@ final class WikiModel {
         guard vault.id != current?.id else { return }
         current = vault
         registry.saveLastVaultID(vault.id)
+        loadExpandedForCurrent()
         notes = []
         hasLoadedOnce = false
+        errorMessage = nil
+        scanErrorMessage = nil
         await refresh()
     }
 
@@ -125,8 +290,10 @@ final class WikiModel {
         }) {
             current = existing
             registry.saveLastVaultID(existing.id)
+            loadExpandedForCurrent()
             notes = []
             hasLoadedOnce = false
+            scanErrorMessage = nil
             await refresh()
             return existing
         }
@@ -152,20 +319,37 @@ final class WikiModel {
         registry.save(vaults)
         registry.saveLastVaultID(vault.id)
         current = vault
+        loadExpandedForCurrent()
         notes = []
         hasLoadedOnce = false
+        scanErrorMessage = nil
         await refresh()
         return vault
     }
 
-    func removeVault(_ vault: WikiVault) {
+    /// Removes only the phone-side registry entry; the folder and its files on
+    /// the connector are untouched. Removing the current vault moves to the
+    /// first remaining one (or leaves the wiki empty) and loads it.
+    func removeVault(_ vault: WikiVault) async {
+        let wasCurrent = current?.id == vault.id
         vaults.removeAll { $0.id == vault.id }
         registry.save(vaults)
-        if current?.id == vault.id {
-            current = vaults.first
-            if let current { registry.saveLastVaultID(current.id) }
-            notes = []
-            hasLoadedOnce = false
+        guard wasCurrent else { return }
+
+        notes = []
+        hasLoadedOnce = false
+        errorMessage = nil
+        scanErrorMessage = nil
+        current = vaults.first
+
+        if let current {
+            registry.saveLastVaultID(current.id)
+            loadExpandedForCurrent()
+            await refresh()
+        } else {
+            registry.clearLastVaultID()
+            expandedFolders = []
+            isLoading = false
         }
     }
 
@@ -246,6 +430,38 @@ final class WikiModel {
     }
 
     // MARK: - Lookup
+
+    /// Finds a folder inside the cached tree. Every folder page was opened from
+    /// a node in that tree, so the path always resolves; a folder that vanished
+    /// after a rename simply yields an empty page.
+    func node(at folder: String) -> WikiTreeNode? {
+        guard !folder.isEmpty else { return nil }
+        let parts = folder.split(separator: "/").map(String.init)
+        guard let first = parts.first,
+              var node = domainNodes.first(where: { $0.name == first })
+        else { return nil }
+        for part in parts.dropFirst() {
+            guard let child = node.children.first(where: { $0.name == part }) else { return nil }
+            node = child
+        }
+        return node
+    }
+
+    func tree(in folder: String) -> [WikiTreeNode] {
+        node(at: folder)?.children ?? []
+    }
+
+    func directNotes(in folder: String) -> [WikiNoteSummary] {
+        node(at: folder)?.notes ?? []
+    }
+
+    func subtreeNoteCount(in folder: String) -> Int {
+        node(at: folder)?.noteCount ?? 0
+    }
+
+    func subtreeFolderCount(in folder: String) -> Int {
+        node(at: folder)?.folderCount ?? 0
+    }
 
     func search(_ query: String) -> [WikiNoteSummary] {
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)

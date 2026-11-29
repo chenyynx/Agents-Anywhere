@@ -72,10 +72,12 @@ Server 新增对应薄接口：
 ## 5. iOS 结构
 
 ```
-Models/Wiki/        WikiLinkParser、WikiVault、WikiNote、WikiModel
+Models/Wiki/        WikiLinkParser、WikiVault、WikiNote、WikiModel、
+                    WikiTree、WikiFrontmatter
 Repositories/Wiki/  WikiDatabase（GRDB 镜像）、WikiClient（connector fs API）
-Views/Wiki/         WikiRootView、WikiVaultList、WikiNoteList、WikiNoteView、
-                    WikiEditor、WikiMarkdownView、WikiOnboardingView
+Views/Wiki/         WikiRootView、WikiHomeScreen、WikiDomainScreen、
+                    WikiNoteScreen（阅读+原位编辑）、WikiMenus、
+                    WikiCreateFlowView、WikiMarkdownView
 ```
 
 改 `ShellTabsView.swift` 的 `.wiki` 分支；不动聊天/时间线。
@@ -149,8 +151,8 @@ Views/Wiki/         WikiRootView、WikiVaultList、WikiNoteList、WikiNoteView�
   `ifMatch=""` 改为 create-only；`tests/test_file_ops.py` 10 passed；
 - server：四个薄接口 + 请求模型 + 转发测试（passed）；
 - iOS：文件接口 DTO/API/service；`Models/Wiki`、`Repositories/Wiki`、
-  `Views/Wiki`；三个页面（笔记列表 / 笔记页 / 库列表）、编辑器、模板、
-  创建后跳新会话并在输入框预填；首次引导与创建合并为同一条两步流
+  `Views/Wiki`；页面（库首页领域卡 / 领域折叠树 / 笔记整页阅读+原位编辑）、
+  模板、创建后跳新会话并在输入框预填；首次引导与创建合并为同一条两步流
   （介绍/演示 → 模板+位置，进度点、返回、Reduce Motion）；
 - 本地化：新增的 `String(localized:)` 键都有 zh-Hans；
 - `aa-ios-check`：26 个变更文件通过。
@@ -164,6 +166,7 @@ Views/Wiki/         WikiRootView、WikiVaultList、WikiNoteList、WikiNoteView�
 - 第十四版（2026-11-29）：创建后三页全量重做——笔记列表改成一张库索引纸（masthead 计数 + 文件夹分组 + 单行笔记），去掉白卡分组、彩色图标和统计胶囊；库列表改平面文件夹行 + 底部黑胶囊/蓝链接；笔记页改路径面包屑 + 纸页（启用纸纹）；同时修复：扫描 `CancellationError` 被当错误弹原样 Swift 文案、创建后切回 tab 因 `hasLoadedOnce=false` 不重扫、根目录 section 显示成「笔记」。
 - 第十五版（2026-11-29，操作方式重做）：新建改成一张空白笔记页（标题 + 文件夹菜单 + 正文，一次写入完成创建，取消有放弃确认）；长按文件夹分组可在该文件夹新建笔记，长按笔记行有「新建到同文件夹 / 重命名 / 移到废纸篓」；笔记列表标题变成带 chevron 的库切换入口（一点进库列表），右上角只留新建按钮，去掉「…」菜单；笔记页底部加「编辑」黑胶囊，编辑页改成全屏 + 键盘上方取消/保存，保存失败留在编辑页显示原因（此前先 dismiss 会丢草稿）；创建完成后直接落到笔记页阅读。
 - 第十三版（2026-11-29）：合并其他 AI 的质感增强包——新增 `WikiPaperMaterial.swift`（固定种子纸纹、`WikiFolderSurface` 受光/凹槽/双层影、`WikiFoldFlap`、`WikiPageEdge`、`WikiFolderPressStyle`/`WikiIndexCardLift`）；`WikiIllustrations.swift` 整文件替换（封蜡径向受光+压痕、纸页环境遮蔽+视差呼吸、干湿墨字迹、连续曲率圆角、标签页 S 形斜肩）；`WikiCreateFlowView.swift` 整文件替换（模板卡选中抬起 3pt、笔尖 `WikiPenNib`、盖章 keyframe 压纸、目录逐行 spring）；位置卡再缩（行 54、padding 18/8）；对方未编译，待 CI 验证。
+- 第十六版（2026-11-29，浏览与阅读重做）：根页改为 2 列圆角正方形领域文件夹卡（`WikiFolderSurface`，官方 folder 图标 + 子树篇数 + 子文件夹数/最近修改）+ 底部「散页」宽卡；库切换改成标题上的系统菜单（当前库打勾、新建/了解、移除库二级菜单 + 确认，删除库列表页）；领域页改成折叠树（默认收起、按库持久化展开、官方 `anthropicon.caretRight` 旋转 90°、14pt 缩进 + 发丝引导线、子树计数、展开/收起全部、文件夹长按新建）；右上角 ⋯ 菜单统一排序（名称/修改时间升降）、刷新、新建笔记；笔记页整页铺纸（`WikiPaperPage`）、去掉卡片和编辑 FAB，默认阅读、点正文原位进入源码编辑，完成/取消进导航栏，删除底部保存条；frontmatter 在阅读态折叠为只读属性块；`refresh` 按 vaultID 丢弃迟到结果；新增 `WikiTree`/`WikiFrontmatter` 与单测。性能：根页不再渲染 363 行平铺列表；领域树用 LazyVStack，树/计数/直接笔记全部走 `WikiModel` 按 scan 缓存的节点（不在 body 里重建/排序）；搜索结果 LazyVStack；大纸面关闭 grain Canvas（避免离屏 body 重算时画巨大纹理）；切回 tab 的整库重扫加 10s 新鲜窗口（下拉/⋯/重试仍强制扫）。对应 2026-11-26「离屏设备页每次 panes 变化全量重建」与 2026-11-27「页面常驻壳」两条 Bug 的教训。待 CI 与真机验证（切 tab `shell.tabs.frame` 中位 ≤120ms、聊天流式时无 Wiki 离屏 hitches）。
 - 第十二版（2026-11-29）：位置卡去掉图标（pp：「算了 去掉图标」）、卡片内不用等宽（路径改正文族 15.5）、圆角 20→28（pp：「太方」）；透明底 + 0.75pt 单发丝线勾边保留。
 - 第十一版（2026-11-29）：位置卡改成「透明底 + 单条 0.75pt 发丝线勾边」，三行都带官方图标（desktopcomputer / folder / tag），图标统一 `text300` + 中性 chip 底，不按语义分色；不填充、不投影；行内分隔线从文字列（60）开始。
 - 第十版（2026-11-29）：①步骤卡/位置卡的 1pt 描边被 pp 判「太粗」→ 回退到代码块同款 1 物理像素（`ChatPalette.codeCardBorder` / `1 / UIScreen.main.scale`）；②位置区「白卡 + 米色标签带」被判「太丑了…不要用白卡片了」→ 改成平面行（label 左、值右）+ 中间一条 44 高的米色路径条（folder glyph + mono 13.5），无卡片、无描边；

@@ -93,6 +93,26 @@ enum WikiStyle {
 
 // MARK: - Paper
 
+/// 整页纸：笔记页/编辑页铺满屏幕的那一张，不带圆角、不带阴影。
+/// 与 `WikiPaperCard` 用同一套纸色、纸纹和横线，只是不再是一张浮在页面上的卡。
+struct WikiPaperPage: View {
+    let scheme: ColorScheme
+    var ruled: Bool = true
+
+    var body: some View {
+        ZStack {
+            WikiStyle.card(scheme)
+            WikiPaperGrain(scheme: scheme, seed: 23)
+            if ruled {
+                WikiRuledPaper(scheme: scheme)
+            }
+        }
+        .ignoresSafeArea()
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
 /// 一张有纸纹的白卡：极淡的横线 + 双层阴影 + 发丝边。
 struct WikiPaperCard: View {
     let scheme: ColorScheme

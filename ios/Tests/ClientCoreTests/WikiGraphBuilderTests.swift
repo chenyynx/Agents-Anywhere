@@ -79,9 +79,10 @@ import Testing
         let graph = WikiGraphBuilder.build(notes: notes, links: links)
 
         #expect(graph.nodes[1].inbound == [0, 2])
-        #expect(graph.backlinks[1] == [0])
-        #expect(graph.backlinks[2] == [0, 1])
+        // A -> B, B -> A, C -> B: A and C both link to B; C has no backlinks.
         #expect(graph.backlinks[0] == [1])
+        #expect(graph.backlinks[1] == [0, 2])
+        #expect(graph.backlinks[2] == nil)
         #expect(graph.edges.map { [$0.a, $0.b] } == [[0, 1], [1, 2]])
     }
 

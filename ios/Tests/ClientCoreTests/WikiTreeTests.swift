@@ -70,6 +70,84 @@ import Testing
     @Test func emptyInputProducesNoNodes() {
         #expect(WikiTree.nodes(notes: [], sort: .nameAscending).isEmpty)
     }
+
+    @Test func directoryParameterDefaultsToNotesOnly() {
+        let nodes = WikiTree.nodes(notes: [note("A/one.md")], sort: .nameAscending)
+        #expect(nodes.map(\.path) == ["A"])
+    }
+
+    @Test func emptyDirectoriesBecomeFolderNodes() throws {
+        let nodes = WikiTree.nodes(
+            notes: [note("A/one.md")],
+            sort: .nameAscending,
+            directories: ["Empty", "A/EmptyChild"]
+        )
+
+        #expect(nodes.map(\.path) == ["A", "Empty"])
+        let a = try #require(nodes.first)
+        #expect(a.children.map(\.path) == ["A/EmptyChild"])
+
+        let empty = try #require(nodes.last)
+        #expect(empty.notes.isEmpty)
+        #expect(empty.noteCount == 0)
+        #expect(empty.folderCount == 0)
+    }
+
+    @Test func aSingleDeepDirectoryCreatesTheWholeChain() throws {
+        let nodes = WikiTree.nodes(
+            notes: [],
+            sort: .nameAscending,
+            directories: ["X/Y/Z"]
+        )
+
+        #expect(nodes.map(\.path) == ["X"])
+        let x = try #require(nodes.first)
+        #expect(x.noteCount == 0)
+        #expect(x.folderCount == 2)
+
+        let y = try #require(x.children.first)
+        #expect(y.path == "X/Y")
+        #expect(y.children.map(\.path) == ["X/Y/Z"])
+    }
+
+    @Test func directoriesRespectTheBaseFolderAndSeparators() {
+        let nodes = WikiTree.nodes(
+            notes: [note("A/one.md")],
+            base: "A",
+            sort: .nameAscending,
+            directories: ["A\\B", "A", "Other/C"]
+        )
+
+        #expect(nodes.map(\.path) == ["A/B"])
+    }
+
+    @Test func aDirectoryAndItsNotesShareOneFolderNode() {
+        let nodes = WikiTree.nodes(
+            notes: [note("A/one.md")],
+            sort: .nameAscending,
+            directories: ["A", "A/"]
+        )
+
+        #expect(nodes.count == 1)
+        #expect(nodes[0].notes.map(\.title) == ["one"])
+        #expect(nodes[0].noteCount == 1)
+    }
+
+    @Test func emptyFoldersFollowTheSortOrder() {
+        let ascending = WikiTree.nodes(
+            notes: [],
+            sort: .nameAscending,
+            directories: ["B", "A"]
+        )
+        let descending = WikiTree.nodes(
+            notes: [],
+            sort: .nameDescending,
+            directories: ["B", "A"]
+        )
+
+        #expect(ascending.map(\.name) == ["A", "B"])
+        #expect(descending.map(\.name) == ["B", "A"])
+    }
 }
 
 @Suite struct WikiFrontmatterTests {

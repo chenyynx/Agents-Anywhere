@@ -77,6 +77,12 @@ nonisolated struct V2WorkspaceWalkRequest: Encodable, Hashable {
     let extensions: [String]?
     let maxFiles: Int
     let skipHidden: Bool
+    /// Opt-in: the connector also parses each `.md` file's raw `[[...]]` targets
+    /// into `links`. Off by default, so directory browsing never reads bodies.
+    var includeLinks: Bool = false
+    /// Opt-in: the result also carries every visited folder (empty ones too)
+    /// in `dirs`. Off by default to keep the old response shape.
+    var includeDirs: Bool = false
 }
 
 nonisolated struct V2WorkspaceWalkResponse: Decodable, Hashable {
@@ -89,6 +95,9 @@ nonisolated struct V2WorkspaceWalkResult: Decodable, Hashable {
     let path: String
     let files: [V2WorkspaceWalkFile]
     let truncated: Bool
+    /// Present only when the request asked for folders (`includeDirs`); an
+    /// older connector omits it even when asked.
+    let dirs: [V2WorkspaceWalkDir]?
 }
 
 nonisolated struct V2WorkspaceWalkFile: Decodable, Identifiable, Hashable {
@@ -97,8 +106,16 @@ nonisolated struct V2WorkspaceWalkFile: Decodable, Identifiable, Hashable {
     let name: String
     let size: Int
     let modifiedMs: Int64
+    /// Raw `[[...]]` targets, deduped by normalized form. Absent unless the
+    /// request asked for links or a file could not be read.
+    let links: [String]?
 
     var id: String { relativePath }
+}
+
+nonisolated struct V2WorkspaceWalkDir: Decodable, Hashable {
+    let path: String
+    let relativePath: String
 }
 
 nonisolated struct V2WorkspaceWriteRequest: Encodable, Hashable {

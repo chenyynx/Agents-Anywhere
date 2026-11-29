@@ -37,7 +37,9 @@ struct V2WorkspaceFilesService {
         connectorId: V2ConnectorID,
         root: String,
         path: String = ".",
-        extensions: [String]? = ["md"]
+        extensions: [String]? = ["md"],
+        includeLinks: Bool = false,
+        includeDirs: Bool = false
     ) async throws -> V2WorkspaceWalkResult {
         let response = try await connectorAPI.walkWorkspaceFiles(
             connectorId: connectorId,
@@ -46,7 +48,9 @@ struct V2WorkspaceFilesService {
                 path: path,
                 extensions: extensions,
                 maxFiles: 20_000,
-                skipHidden: true
+                skipHidden: true,
+                includeLinks: includeLinks,
+                includeDirs: includeDirs
             )
         )
         if let error = response.error, !response.ok { throw error }

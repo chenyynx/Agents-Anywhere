@@ -64,9 +64,19 @@ nonisolated enum WikiSortOrder: String, CaseIterable, Identifiable, Sendable {
                     : result == .orderedDescending
             }
         case .modifiedNewest:
-            return nodes.sorted { $0.latestModified > $1.latestModified }
+            return nodes.sorted {
+                if $0.latestModified != $1.latestModified {
+                    return $0.latestModified > $1.latestModified
+                }
+                return $0.path.localizedStandardCompare($1.path) == .orderedAscending
+            }
         case .modifiedOldest:
-            return nodes.sorted { $0.latestModified < $1.latestModified }
+            return nodes.sorted {
+                if $0.latestModified != $1.latestModified {
+                    return $0.latestModified < $1.latestModified
+                }
+                return $0.path.localizedStandardCompare($1.path) == .orderedAscending
+            }
         }
     }
 }
@@ -90,13 +100,18 @@ nonisolated struct WikiTreeNode: Identifiable, Equatable, Sendable {
 
 /// Builds the folder tree from the flat note scan. Folders that only exist as
 /// intermediate path components (no notes directly inside) still appear, which
-/// is what makes deep vaults readable. Folders with no markdown anywhere are
-/// invisible for now because the connector walk only returns `.md` files.
+/// is what makes deep vaults readable.
+///
+/// `directories` carries the folder-only paths from a directory-aware walk
+/// (`includeDirs`), relative to the vault root. Those folders appear even when
+/// they contain no notes. The default empty list keeps the notes-only tree
+/// exactly as before.
 nonisolated enum WikiTree {
     static func nodes(
         notes: [WikiNoteSummary],
         base: String = "",
-        sort: WikiSortOrder
+        sort: WikiSortOrder,
+        directories: [String] = []
     ) -> [WikiTreeNode] {
         final class Builder {
             let path: String
@@ -137,6 +152,31 @@ nonisolated enum WikiTree {
             node.notes.append(note)
         }
 
+        // Folders the file walk returned but that hold no notes. Walking the
+        // components creates any missing ancestors as well, so a single deep
+        // path is enough to make the whole chain visible.
+        for directory in directories {
+            let normalized = normalizedDirectory(directory)
+            guard !normalized.isEmpty, normalized != ".", normalized != base else { continue }
+            guard base.isEmpty || normalized.hasPrefix(prefix) else { continue }
+            let relative = base.isEmpty ? normalized : String(normalized.dropFirst(prefix.count))
+            guard !relative.isEmpty else { continue }
+
+            var node = root
+            var path = base
+            for component in relative.split(separator: "/") {
+                let name = String(component)
+                path = path.isEmpty ? name : path + "/" + name
+                if let child = node.children[name] {
+                    node = child
+                } else {
+                    let child = Builder(path: path, name: name)
+                    node.children[name] = child
+                    node = child
+                }
+            }
+        }
+
         func convert(_ builder: Builder) -> WikiTreeNode {
             let convertedChildren = builder.children.values.map { convert($0) }
             let directNotes = sort.notes(builder.notes)
@@ -160,5 +200,14 @@ nonisolated enum WikiTree {
         }
 
         return sort.folders(root.children.values.map { convert($0) })
+    }
+
+    /// The connector returns OS separators and may include a leading `./`;
+    /// the tree keys folders with `/` like the note scan does.
+    private static func normalizedDirectory(_ path: String) -> String {
+        var value = path.replacingOccurrences(of: "\\", with: "/")
+        while value.hasPrefix("./") { value.removeFirst(2) }
+        while value.hasSuffix("/") { value.removeLast() }
+        return value
     }
 }

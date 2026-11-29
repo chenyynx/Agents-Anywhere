@@ -6,28 +6,82 @@ import Foundation
 /// Wiki models. Writes are hash-guarded (`ifMatch`) so a note changed by the
 /// agent between read and save comes back as a conflict instead of being
 /// silently overwritten.
+nonisolated struct WikiScanResult: Sendable {
+    /// One metadata scan: the notes plus folder-only paths (empty folders
+    /// included, so an untouched 收件箱 still renders).
+    let notes: [WikiNoteSummary]
+    let directories: [String]
+}
+
 nonisolated struct WikiClient {
     let files: V2WorkspaceFilesService
 
     // MARK: - Reads
 
-    func scan(_ vault: WikiVault) async throws -> [WikiNoteSummary] {
+    func scan(_ vault: WikiVault) async throws -> WikiScanResult {
         let result = try await files.walk(
             connectorId: vault.connectorId,
             root: vault.root,
-            extensions: ["md"]
+            extensions: ["md"],
+            includeDirs: true
         )
-        return result.files
-            .map { file in
-                let relative = file.relativePath.replacingOccurrences(of: "\\", with: "/")
-                return WikiNoteSummary(
-                    path: relative,
-                    title: Self.title(for: relative),
-                    modified: Date(timeIntervalSince1970: Double(file.modifiedMs) / 1000),
-                    size: file.size
-                )
-            }
+        return Self.scanResult(from: result)
+    }
+
+    /// One directory-aware walk for the relationship graph: the raw files
+    /// (each with its `[[links]]`) plus the folder-only paths. Only the graph
+    /// pays for reading note bodies; `scan` stays the metadata-only read.
+    func graph(_ vault: WikiVault) async throws -> WikiGraphData {
+        let result = try await files.walk(
+            connectorId: vault.connectorId,
+            root: vault.root,
+            extensions: ["md"],
+            includeLinks: true,
+            includeDirs: true
+        )
+        return Self.graphData(from: result)
+    }
+
+    // MARK: - Wire mapping (pure, unit-tested without a transport)
+
+    static func scanResult(from result: V2WorkspaceWalkResult) -> WikiScanResult {
+        let notes = result.files
+            .map(Self.summary)
             .sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
+        let directories = (result.dirs ?? []).map {
+            $0.relativePath.replacingOccurrences(of: "\\", with: "/")
+        }
+        return WikiScanResult(notes: notes, directories: directories)
+    }
+
+    static func graphData(from result: V2WorkspaceWalkResult) -> WikiGraphData {
+        let notes = result.files
+            .map(Self.summary)
+            .sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
+        var links: [String: [String]] = [:]
+        for file in result.files {
+            let relative = file.relativePath.replacingOccurrences(of: "\\", with: "/")
+            links[relative] = file.links ?? []
+        }
+        let dirs = (result.dirs ?? []).map {
+            $0.relativePath.replacingOccurrences(of: "\\", with: "/")
+        }
+        return WikiGraphBuilder.build(
+            notes: notes,
+            links: links,
+            dirs: dirs,
+            truncated: result.truncated
+        )
+    }
+
+    private static func summary(_ file: V2WorkspaceWalkFile) -> WikiNoteSummary {
+        let relative = file.relativePath.replacingOccurrences(of: "\\", with: "/")
+        return WikiNoteSummary(
+            path: relative,
+            title: title(for: relative),
+            modified: Date(timeIntervalSince1970: Double(file.modifiedMs) / 1000),
+            size: file.size
+        )
     }
 
     func note(_ vault: WikiVault, path: String) async throws -> WikiNote {

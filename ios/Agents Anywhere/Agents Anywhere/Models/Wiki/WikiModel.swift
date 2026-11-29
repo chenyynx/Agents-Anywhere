@@ -30,6 +30,9 @@ final class WikiModel {
     private(set) var domainNodes: [WikiTreeNode] = []
     private(set) var looseNotes: [WikiNoteSummary] = []
     private(set) var folderTotal = 0
+    /// Folder-only paths from the latest scan (empty folders included), so the
+    /// tree can show folders that hold no notes yet.
+    private(set) var directoryPaths: [String] = []
     private(set) var isLoading = false
     private(set) var hasLoadedOnce = false
     /// Scan failures only. Action failures (open/save/rename) use
@@ -40,6 +43,8 @@ final class WikiModel {
     private let registry: WikiVaultRegistry
     private let defaults: UserDefaults
     private var client: WikiClient?
+    /// Last real graph per vault: paints instantly while a fresh walk runs.
+    private var graphCache: (vaultID: String, data: WikiGraphData)?
     /// Monotonic token for scans. A→B→A switches can otherwise let the first
     /// A scan land after the second one and overwrite fresh data with stale.
     private var scanGeneration = 0
@@ -120,7 +125,12 @@ final class WikiModel {
         // wiki tab stays mounted while the user is in Chat, and the shell
         // re-evaluates offscreen bodies on every tab switch; a per-body tree or
         // sort here is exactly the 2026-11-26 tab-lag bug.
-        var nodes = WikiTree.nodes(notes: notes, base: "", sort: sortOrder)
+        var nodes = WikiTree.nodes(
+            notes: notes,
+            base: "",
+            sort: sortOrder,
+            directories: directoryPaths
+        )
         if sortOrder == .manual, !manualOrder.isEmpty {
             let byPath = Dictionary(uniqueKeysWithValues: nodes.map { ($0.path, $0) })
             var ordered: [WikiTreeNode] = []
@@ -161,6 +171,23 @@ final class WikiModel {
         sortOrder = order
         defaults.set(order.rawValue, forKey: Self.sortKey)
         rebuildDerived()
+    }
+
+    func cachedGraphData() -> WikiGraphData? {
+        guard let current, graphCache?.vaultID == current.id else { return nil }
+        return graphCache?.data
+    }
+
+    /// One directory-aware scan + link parse for the relationship graph.
+    func graphData() async throws -> WikiGraphData {
+        guard let vault = current, let client else {
+            throw V2BusinessError.workspaceFilesUnavailable(
+                message: String(localized: "The workspace directory is unavailable.")
+            )
+        }
+        let data = try await client.graph(vault)
+        graphCache = (vault.id, data)
+        return data
     }
 
     func toggleFolder(_ path: String) {
@@ -250,6 +277,7 @@ final class WikiModel {
         guard let client else {
             scanGeneration += 1
             isLoading = false
+            directoryPaths = []
             notes = []
             scanErrorMessage = String(localized: "Sign in and connect a device first.")
             return
@@ -257,6 +285,7 @@ final class WikiModel {
         guard let vault = current else {
             scanGeneration += 1
             isLoading = false
+            directoryPaths = []
             notes = []
             return
         }
@@ -279,13 +308,16 @@ final class WikiModel {
             // A slow scan must never paint over a newer one (A→B→A included)
             // or over the vault the user switched to while it was in flight.
             guard generation == scanGeneration, current?.id == vaultID else { return }
-            notes = scanned
+            // Set the folder-only paths before the notes so the didSet rebuild
+            // sees both at once.
+            directoryPaths = scanned.directories
+            notes = scanned.notes
             hasLoadedOnce = true
             scanErrorMessage = nil
             // Only a completed scan counts as fresh; a cancellation or failure
             // must not make the next tab visit skip its retry.
             lastScanAt = Date()
-            updateVaultCounts(noteCount: scanned.count, vaultID: vaultID)
+            updateVaultCounts(noteCount: scanned.notes.count, vaultID: vaultID)
         } catch {
             guard !Self.isCancellation(error),
                   generation == scanGeneration,
@@ -331,6 +363,7 @@ final class WikiModel {
         loadOrderForCurrent()
         notePreviews = [:]
         previewStamps = [:]
+        directoryPaths = []
         notes = []
         hasLoadedOnce = false
         errorMessage = nil
@@ -361,6 +394,7 @@ final class WikiModel {
             loadOrderForCurrent()
             notePreviews = [:]
             previewStamps = [:]
+            directoryPaths = []
             notes = []
             hasLoadedOnce = false
             scanErrorMessage = nil
@@ -393,6 +427,7 @@ final class WikiModel {
         loadOrderForCurrent()
         notePreviews = [:]
         previewStamps = [:]
+        directoryPaths = []
         notes = []
         hasLoadedOnce = false
         scanErrorMessage = nil
@@ -409,6 +444,7 @@ final class WikiModel {
         registry.save(vaults)
         guard wasCurrent else { return }
 
+        directoryPaths = []
         notes = []
         hasLoadedOnce = false
         errorMessage = nil

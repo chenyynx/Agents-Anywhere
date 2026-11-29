@@ -8,6 +8,8 @@ struct WikiMoreMenu: View {
     var showsTreeActions = false
     /// Home only: open the drag-reorder sheet.
     var onReorder: (() -> Void)? = nil
+    /// Home only: push the relationship graph.
+    var onGraph: (() -> Void)? = nil
     let onCreate: () -> Void
 
     @Environment(\.colorScheme) private var scheme
@@ -36,6 +38,13 @@ struct WikiMoreMenu: View {
 
             Button(action: onCreate) {
                 Label("新建笔记", menuSymbol: "anthropicon.fileAdd")
+            }
+
+            if let onGraph {
+                Divider()
+                Button(action: onGraph) {
+                    Label("关系图谱", systemImage: "point.3.connected.trianglepath.dotted")
+                }
             }
 
             if let onReorder {

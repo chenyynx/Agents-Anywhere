@@ -6,6 +6,8 @@ nonisolated enum WikiRoute: Hashable {
     case note(String)
     /// A note that was just created: open the editor as soon as the page loads.
     case newNote(String)
+    /// The relationship graph over the current vault.
+    case graph
 }
 
 /// The folder a new note is being written into.
@@ -80,6 +82,8 @@ struct WikiRootView: View {
                             navigation: $path,
                             startsEditing: true
                         )
+                    case .graph:
+                        WikiGraphScreen()
                     }
                 }
             }
@@ -163,7 +167,8 @@ struct WikiRootView: View {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 WikiMoreMenu(
                     model: model,
-                    onReorder: showReorderFromMenu
+                    onReorder: showReorderFromMenu,
+                    onGraph: showGraphFromMenu
                 ) {
                     composeFromMenu("")
                 }
@@ -247,6 +252,15 @@ struct WikiRootView: View {
         Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(250))
             showsReorder = true
+        }
+    }
+
+    /// Same beat as the other menu actions: pushing while the menu is still
+    /// dismissing gets swallowed by the navigation update.
+    private func showGraphFromMenu() {
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(250))
+            path.append(.graph)
         }
     }
 

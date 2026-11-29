@@ -400,27 +400,43 @@ struct WikiLooseNoteCard: View {
     var body: some View {
         Button(action: action) {
             GeometryReader { proxy in
-                VStack(alignment: .leading, spacing: 0) {
-                    previewWell
+                ZStack(alignment: .bottomLeading) {
+                    previewContent
+                        .padding(.horizontal, 14)
+                        .padding(.top, 12)
+                        .padding(.bottom, 64)
+                        .frame(
+                            width: proxy.size.width,
+                            height: proxy.size.height,
+                            alignment: .topLeading
+                        )
+                        .clipped()
 
-                    Spacer(minLength: 6)
+                    bottomFade
+                        .frame(width: proxy.size.width, height: 84)
+                        .frame(maxHeight: .infinity, alignment: .bottom)
+                        .allowsHitTesting(false)
 
-                    Text(note.title)
-                        .font(WikiStyle.font(16, weight: .medium))
-                        .foregroundStyle(WikiStyle.ink(scheme))
-                        .lineLimit(2)
-                        .minimumScaleFactor(0.85)
-                        .multilineTextAlignment(.leading)
-                        .fixedSize(horizontal: false, vertical: true)
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(note.title)
+                            .font(WikiStyle.font(16, weight: .medium))
+                            .foregroundStyle(WikiStyle.ink(scheme))
+                            .lineLimit(2)
+                            .minimumScaleFactor(0.85)
+                            .multilineTextAlignment(.leading)
+                            .fixedSize(horizontal: false, vertical: true)
 
-                    Text(note.modified.formatted(.relative(presentation: .named)))
-                        .font(WikiStyle.font(10.5))
-                        .foregroundStyle(WikiStyle.secondary(scheme).opacity(0.8))
-                        .lineLimit(1)
-                        .padding(.top, 4)
+                        Text(note.modified.formatted(.relative(presentation: .named)))
+                            .font(WikiStyle.font(10.5))
+                            .foregroundStyle(WikiStyle.secondary(scheme).opacity(0.8))
+                            .lineLimit(1)
+                            .padding(.top, 4)
+                    }
+                    .padding(14)
+                    .frame(width: proxy.size.width, alignment: .leading)
+                    .frame(maxHeight: .infinity, alignment: .bottom)
                 }
-                .padding(14)
-                .frame(width: proxy.size.width, height: proxy.size.height, alignment: .topLeading)
+                .frame(width: proxy.size.width, height: proxy.size.height)
             }
             .aspectRatio(1, contentMode: .fit)
             .clipShape(RoundedRectangle(cornerRadius: WikiStyle.cardRadius, style: .continuous))
@@ -432,6 +448,13 @@ struct WikiLooseNoteCard: View {
                     ambientShadow: false
                 )
             }
+            .overlay {
+                RoundedRectangle(cornerRadius: WikiStyle.cardRadius, style: .continuous)
+                    .strokeBorder(
+                        WikiStyle.cardBorder(scheme),
+                        lineWidth: 1 / UIScreen.main.scale
+                    )
+            }
             .contentShape(RoundedRectangle(cornerRadius: WikiStyle.cardRadius, style: .continuous))
         }
         .buttonStyle(WikiFolderPressStyle())
@@ -442,75 +465,40 @@ struct WikiLooseNoteCard: View {
         .accessibilityAddTraits(.isButton)
     }
 
-    /// The reference's document-card treatment: a neutral preview well holding
-    /// a white mini page with the note's opening markdown, clipped and faded.
-    private var previewWell: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(WikiStyle.background(scheme))
-            miniPage
-                .padding(5)
-        }
-        .frame(height: 70)
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
-    }
-
-    private var miniPage: some View {
-        let shape = WikiSheetShape(fold: 7, corner: 6)
-
-        return ZStack(alignment: .topLeading) {
-            shape
-                .fill(WikiStyle.card(scheme))
-                .shadow(
-                    color: .black.opacity(scheme == .dark ? 0.30 : 0.06),
-                    radius: 2,
-                    x: 0,
-                    y: 1
-                )
-            shape
-                .strokeBorder(WikiStyle.cardBorder(scheme), lineWidth: 0.5)
-
-            Group {
-                if let preview, !preview.isEmpty {
-                    StructuredText(markdown: WikiLinkParser.rewriteMarkdown(preview))
-                        .font(.system(size: 5.5))
-                        .foregroundStyle(WikiStyle.ink(scheme).opacity(0.65))
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                        .clipped()
-                } else {
-                    VStack(alignment: .leading, spacing: 3) {
-                        ForEach(0..<6, id: \.self) { index in
-                            Capsule()
-                                .fill(WikiStyle.ink(scheme).opacity(0.10))
-                                .frame(
-                                    width: index == 0 ? 44 : CGFloat(58 + (index % 3) * 6),
-                                    height: 2.5
-                                )
-                        }
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    /// The note's opening markdown is the card itself, cropped to the card's
+    /// rounded square; the title/time sit on a white fade at the bottom.
+    @ViewBuilder private var previewContent: some View {
+        if let preview, !preview.isEmpty {
+            StructuredText(markdown: WikiLinkParser.rewriteMarkdown(preview))
+                .font(.system(size: 6))
+                .foregroundStyle(WikiStyle.ink(scheme).opacity(0.68))
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        } else {
+            VStack(alignment: .leading, spacing: 4) {
+                ForEach(0..<8, id: \.self) { index in
+                    Capsule()
+                        .fill(WikiStyle.ink(scheme).opacity(0.10))
+                        .frame(
+                            width: index == 0 ? 52 : CGFloat(70 + (index % 3) * 10),
+                            height: 2.5
+                        )
                 }
             }
-            .padding(7)
-            .clipShape(shape)
-            .overlay(alignment: .bottom) {
-                LinearGradient(
-                    colors: [WikiStyle.card(scheme).opacity(0), WikiStyle.card(scheme)],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-                .frame(height: 14)
-                .allowsHitTesting(false)
-            }
-        }
-        .clipShape(shape)
-        .overlay(alignment: .topTrailing) {
-            WikiFoldFlap(scheme: scheme, size: 7, edge: WikiStyle.hairline(scheme))
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
     }
 
+    private var bottomFade: some View {
+        LinearGradient(
+            colors: [
+                WikiStyle.card(scheme).opacity(0),
+                WikiStyle.card(scheme).opacity(0.94),
+                WikiStyle.card(scheme)
+            ],
+            startPoint: .top,
+            endPoint: .bottom
+        )
+    }
 }
 
 // MARK: - Counts footer

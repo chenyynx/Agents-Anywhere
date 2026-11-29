@@ -331,21 +331,6 @@ private struct WikiVaultTitleMenu: View {
             : vault.name
     }
 
-    private func countLabel(for vault: WikiVault) -> String {
-        if let notes = vault.noteCount, let folders = vault.folderCount {
-            return "\(notes) 篇 · \(folders) 个文件夹"
-        }
-        return "未读取"
-    }
-
-    /// Name on the first line, counts as a small secondary subtitle below it.
-    private func twoLineLabel(_ vault: WikiVault) -> Text {
-        Text(displayName(for: vault))
-            + Text("\n" + countLabel(for: vault))
-                .font(.caption)
-                .foregroundColor(.secondary)
-    }
-
     var body: some View {
         Menu {
             ForEach(model.vaults) { vault in
@@ -358,13 +343,9 @@ private struct WikiVaultTitleMenu: View {
                     }
                 } label: {
                     if model.current?.id == vault.id {
-                        Label {
-                            twoLineLabel(vault)
-                        } icon: {
-                            Image(systemName: "checkmark")
-                        }
+                        Label(displayName(for: vault), systemImage: "checkmark")
                     } else {
-                        twoLineLabel(vault)
+                        Text(displayName(for: vault))
                     }
                 }
             }

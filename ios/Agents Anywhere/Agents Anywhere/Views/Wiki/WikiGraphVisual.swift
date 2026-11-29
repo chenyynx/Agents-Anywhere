@@ -551,12 +551,38 @@ final class WikiGraphSim: ObservableObject {
     }
 
     /// Refresh the data without losing where the user was looking.
+    ///
+    /// `load` rebuilds the spiral from scratch — positions start unrotated
+    /// while the restored `rot` is not, so a plain reload made the graph
+    /// jump and then glide back (device 2026-11-30, returning from a note).
+    /// Keep every surviving note's anchor and live position, keyed by path:
+    /// node order can change when notes are added or removed.
     func reload(graph: WikiGraphData) {
         let savedRot = rot, savedSpin = spin, savedPanX = panX, savedPanY = panY, savedZ = Z
+        let savedT = t
         let selectedPath = selected.flatMap { paths.indices.contains($0) ? paths[$0] : nil }
+        var oldRx: [String: Double] = [:], oldRy: [String: Double] = [:]
+        var oldX: [String: Double] = [:], oldY: [String: Double] = [:]
+        for i in paths.indices {
+            oldRx[paths[i]] = rx[i]; oldRy[paths[i]] = ry[i]
+            oldX[paths[i]] = x[i]; oldY[paths[i]] = y[i]
+        }
         load(graph: graph)
         rot = savedRot; spin = savedSpin
         panX = savedPanX; panY = savedPanY; Z = savedZ
+        t = savedT
+        for i in paths.indices {
+            guard let ax = oldRx[paths[i]], let ay = oldRy[paths[i]],
+                  let px = oldX[paths[i]], let py = oldY[paths[i]]
+            else { continue }
+            rx[i] = ax; ry[i] = ay
+            x[i] = px; y[i] = py; vx[i] = 0; vy[i] = 0
+        }
+        // `load` derived each edge's rest length from the new spiral; with
+        // the old anchors back those lengths would tug every node away.
+        for e in ea.indices {
+            rest[e] = max(20, hypot(rx[ea[e]] - rx[eb[e]], ry[ea[e]] - ry[eb[e]]))
+        }
         ti = 99; IE = 1; IB = 1; tagOpacity = 1; labelAlpha = 1
         for i in app.indices { app[i] = 1; arrived[i] = true }
         if let selectedPath, let index = paths.firstIndex(of: selectedPath) { select(index) }

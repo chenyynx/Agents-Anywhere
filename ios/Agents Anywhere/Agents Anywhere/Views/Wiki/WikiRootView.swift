@@ -334,20 +334,12 @@ private struct WikiVaultTitleMenu: View {
 
     /// The leading toolbar item is sized by its label. An intrinsic-width
     /// label re-lays out every time the vault name changes width, so the
-    /// switcher visibly bumped sideways on a switch; a slot sized to the
-    /// widest vault keeps the geometry still and only swaps the text.
-    private var titleSlotWidth: CGFloat {
-        let font = MarkdownFontFactory.font(
-            name: CodePageTheme.sansFontName, size: 15, weight: 550
-        )
-        let attributes: [NSAttributedString.Key: Any] = [.font: font]
-        let widest = model.vaults
-            .map { (displayName(for: $0) as NSString).size(withAttributes: attributes).width }
-            .max() ?? 0
-        // Cloud 15 + three 5 pt gaps + chevron 9, plus 2 pt of slack.
-        let content = ceil(widest) + 41
-        let cap = min(210, UIScreen.main.bounds.width * 0.45)
-        return min(max(120, content), cap)
+    /// switcher visibly bumped sideways on a switch. The title block below
+    /// reserves the widest vault name's rendered width (hidden copies laid
+    /// out by SwiftUI itself, so Dynamic Type and font traits match exactly)
+    /// and only swaps the visible text inside that fixed width.
+    private var titleSlotCap: CGFloat {
+        min(210, UIScreen.main.bounds.width * 0.48)
     }
 
     #if AA_TIMELINE_PROBE
@@ -423,14 +415,27 @@ private struct WikiVaultTitleMenu: View {
                         ? DevicePageStyle.success(scheme)
                         : WikiStyle.amber(scheme)
                 )
-                ChatToolbarTitle(title: model.current?.name ?? String(localized: "Wiki"))
+                ZStack(alignment: .leading) {
+                    // Hidden copies of every vault name reserve the widest
+                    // rendered width; SwiftUI lays them out with the same
+                    // font and Dynamic Type as the visible title.
+                    ForEach(model.vaults) { vault in
+                        ChatToolbarTitle(title: displayName(for: vault))
+                            .hidden()
+                            .accessibilityHidden(true)
+                    }
+                    ChatToolbarTitle(title: model.current?.name ?? String(localized: "Wiki"))
+                        // A name past the cap shrinks a little before it
+                        // truncates, so long vault names stay readable.
+                        .minimumScaleFactor(0.85)
+                }
+                .frame(maxWidth: titleSlotCap, alignment: .leading)
                 Spacer(minLength: 0)
                 Image(systemName: "chevron.down")
                     .font(.system(size: 9, weight: .semibold))
                     .foregroundStyle(.secondary)
                     .accessibilityHidden(true)
             }
-            .frame(width: titleSlotWidth, alignment: .leading)
             .foregroundStyle(.primary)
             #if AA_TIMELINE_PROBE
             .background {

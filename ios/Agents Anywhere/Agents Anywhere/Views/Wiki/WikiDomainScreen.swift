@@ -109,7 +109,7 @@ struct WikiDomainScreen: View {
             }
         } label: {
             HStack(spacing: 8) {
-                WikiTreeIndent(level: level, scheme: scheme)
+                WikiTreeIndent(level: level)
                 AppSymbol("anthropicon.caretRight", size: 10)
                     .rotationEffect(.degrees(expanded ? 90 : 0))
                     .foregroundStyle(WikiStyle.secondary(scheme).opacity(0.8))
@@ -156,7 +156,7 @@ struct WikiDomainScreen: View {
             path.append(.note(note.path))
         } label: {
             HStack(spacing: 8) {
-                WikiTreeIndent(level: level, scheme: scheme)
+                WikiTreeIndent(level: level)
                 Text(note.title)
                     .font(WikiStyle.font(16))
                     .foregroundStyle(WikiStyle.ink(scheme))
@@ -219,25 +219,20 @@ private struct WikiVisibleRow: Identifiable {
     let kind: Kind
 }
 
-/// The 14 pt indent columns, with a hairline at the start of every ancestor
-/// level. The line stops with its row, like a file tree.
+/// Indentation only. The old per-row hairline stacked into one long line at
+/// the card's left margin, which read as a stray border once the folder glyph
+/// was removed; the caret now carries the hierarchy.
 private struct WikiTreeIndent: View {
     let level: Int
-    let scheme: ColorScheme
 
     private var count: Int { max(level, 0) }
 
     var body: some View {
-        HStack(spacing: 0) {
-            ForEach(Array(0..<count), id: \.self) { _ in
-                Rectangle()
-                    .fill(WikiStyle.hairline(scheme).opacity(0.9))
-                    .frame(width: 0.5)
-                    .frame(width: 14, alignment: .leading)
-            }
-        }
-        .padding(.leading, count > 0 ? 5 : 0)
-        .frame(width: CGFloat(count) * 14 + (count > 0 ? 5 : 0), alignment: .leading)
-        .accessibilityHidden(true)
+        Color.clear
+            .frame(
+                width: CGFloat(count) * 22 + (count > 0 ? 8 : 0),
+                height: 0
+            )
+            .accessibilityHidden(true)
     }
 }

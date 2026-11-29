@@ -35,6 +35,7 @@ struct WikiRootView: View {
     @State private var createdNotePath: String?
     @State private var createdNotice: String?
     @State private var removeTarget: WikiVault?
+    @State private var showsReorder = false
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -89,6 +90,11 @@ struct WikiRootView: View {
             guard visible, let model else { return }
             model.updateClient(appState.makeWikiClient())
             Task { await model.refreshIfStale() }
+        }
+        .sheet(isPresented: $showsReorder) {
+            if let model {
+                WikiReorderSheet(model: model)
+            }
         }
         .fullScreenCover(isPresented: $showsFlow) { flowCover }
         .fullScreenCover(item: $composeTarget, onDismiss: {
@@ -146,7 +152,10 @@ struct WikiRootView: View {
     @ToolbarContentBuilder private var trailingToolbar: some ToolbarContent {
         if let model, model.current != nil {
             ToolbarItemGroup(placement: .topBarTrailing) {
-                WikiMoreMenu(model: model) {
+                WikiMoreMenu(
+                    model: model,
+                    onReorder: showReorderFromMenu
+                ) {
                     composeFromMenu("")
                 }
                 Button {
@@ -225,6 +234,13 @@ struct WikiRootView: View {
         }
     }
 
+    private func showReorderFromMenu() {
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(250))
+            showsReorder = true
+        }
+    }
+
     private func composeFromMenu(_ folder: String) {
         Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(280))
@@ -297,12 +313,24 @@ private struct WikiVaultTitleMenu: View {
     let onLearn: () -> Void
     let onRemove: (WikiVault) -> Void
 
+    @Environment(\.colorScheme) private var scheme
+
     /// Two vaults may share a display name; the menu has no subtitle slot, so
     /// duplicate names (and only those) grow the root path as a suffix.
-    private func label(for vault: WikiVault) -> String {
+    private func displayName(for vault: WikiVault) -> String {
         model.vaults.filter { $0.name == vault.name }.count > 1
             ? "\(vault.name) · \(vault.root)"
             : vault.name
+    }
+
+    private func label(for vault: WikiVault) -> String {
+        var label = displayName(for: vault)
+        if let notes = vault.noteCount, let folders = vault.folderCount {
+            label += " · \(notes) 篇 · \(folders) 个文件夹"
+        } else {
+            label += " · 未读取"
+        }
+        return label
     }
 
     var body: some View {
@@ -340,7 +368,11 @@ private struct WikiVaultTitleMenu: View {
                         Button(role: .destructive) {
                             onRemove(vault)
                         } label: {
-                            Text(vault.id == model.current?.id ? "\(label(for: vault))（当前）" : label(for: vault))
+                            Text(
+                                vault.id == model.current?.id
+                                    ? "\(displayName(for: vault))（当前）"
+                                    : displayName(for: vault)
+                            )
                         }
                     }
                 } label: {
@@ -348,7 +380,13 @@ private struct WikiVaultTitleMenu: View {
                 }
             }
         } label: {
-            HStack(spacing: 3) {
+            HStack(spacing: 5) {
+                WikiSyncCloud(
+                    active: model.isLoading,
+                    color: model.scanErrorMessage == nil
+                        ? DevicePageStyle.success(scheme)
+                        : WikiStyle.amber(scheme)
+                )
                 ChatToolbarTitle(title: model.current?.name ?? String(localized: "Wiki"))
                 Image(systemName: "chevron.down")
                     .font(.system(size: 9, weight: .semibold))
@@ -357,5 +395,30 @@ private struct WikiVaultTitleMenu: View {
             }
             .foregroundStyle(.primary)
         }
+    }
+}
+
+/// The synced cloud in front of the vault name. It pulses while a scan is in
+/// flight; green when healthy, amber when the last scan failed.
+private struct WikiSyncCloud: View {
+    let active: Bool
+    let color: Color
+
+    @State private var pulse = false
+
+    var body: some View {
+        AppSymbol("anthropicon.cloud", size: 13)
+            .foregroundStyle(color)
+            .scaleEffect(pulse ? 1.08 : 1)
+            .opacity(pulse ? 0.72 : 1)
+            .animation(
+                active
+                    ? .easeInOut(duration: 0.9).repeatForever(autoreverses: true)
+                    : .easeOut(duration: 0.2),
+                value: pulse
+            )
+            .onAppear { pulse = active }
+            .onChange(of: active) { _, active in pulse = active }
+            .accessibilityHidden(true)
     }
 }

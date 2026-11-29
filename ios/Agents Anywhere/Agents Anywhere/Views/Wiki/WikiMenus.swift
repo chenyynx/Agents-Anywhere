@@ -6,6 +6,8 @@ struct WikiMoreMenu: View {
     let model: WikiModel
     var folder: String = ""
     var showsTreeActions = false
+    /// Home only: open the drag-reorder sheet.
+    var onReorder: (() -> Void)? = nil
     let onCreate: () -> Void
 
     @Environment(\.colorScheme) private var scheme
@@ -34,6 +36,12 @@ struct WikiMoreMenu: View {
 
             Button(action: onCreate) {
                 Label("新建笔记", menuSymbol: "anthropicon.fileAdd")
+            }
+
+            if let onReorder {
+                Button(action: onReorder) {
+                    Label("拖动排序", systemImage: "arrow.up.arrow.down")
+                }
             }
 
             if showsTreeActions {

@@ -1,4 +1,5 @@
 import SwiftUI
+import Textual
 
 /// The vault home: one folder card per top-level domain, then the notes that
 /// live at the vault root ("散页"). Nothing below this level is a card — the
@@ -9,6 +10,7 @@ struct WikiHomeScreen: View {
     var onCompose: (String) -> Void
 
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.shellTabVisible) private var shellTabVisible
     @State private var query = ""
 
     private var searching: Bool {
@@ -36,6 +38,13 @@ struct WikiHomeScreen: View {
         }
         .background(WikiStyle.background(scheme).ignoresSafeArea())
         .refreshable { await model.refresh() }
+        .task(id: previewKey) {
+            await model.loadPreviews(for: model.looseNotes)
+        }
+        .onChange(of: shellTabVisible) { _, visible in
+            guard visible else { return }
+            Task { await model.loadPreviews(for: model.looseNotes) }
+        }
         .searchable(
             text: $query,
             placement: .navigationBarDrawer(displayMode: .always),
@@ -45,10 +54,14 @@ struct WikiHomeScreen: View {
 
     // MARK: - Index
 
+    private var previewKey: String {
+        model.looseNotes
+            .map { "\($0.path)#\($0.modified.timeIntervalSince1970)" }
+            .joined(separator: "|")
+    }
+
     private var indexContent: some View {
         VStack(alignment: .leading, spacing: 18) {
-            WikiSyncStatusLine(model: model)
-
             LazyVGrid(
                 columns: [
                     GridItem(.flexible(), spacing: 24),
@@ -58,21 +71,58 @@ struct WikiHomeScreen: View {
                 spacing: 14
             ) {
                 ForEach(model.domainNodes) { node in
-                    WikiDomainCard(node: node, scheme: scheme) {
-                        path.append(.domain(node.path))
-                    }
+                    WikiDomainCard(
+                        node: node,
+                        scheme: scheme,
+                        action: { path.append(.domain(node.path)) },
+                        onCompose: onCompose
+                    )
                 }
             }
 
             if !model.looseNotes.isEmpty {
-                WikiLooseNotesCard(notes: model.looseNotes, scheme: scheme) { note in
-                    path.append(.note(note.path))
-                }
+                looseSection
             }
+
+            WikiCountsFooter(model: model)
         }
         // Match the column gap to the outer gutters: the old 28/12 pair read
         // as a narrow middle between wide sides.
         .padding(.horizontal, 8)
+    }
+
+    private var looseSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                Text("散页")
+                    .font(WikiStyle.font(13, weight: .medium))
+                    .foregroundStyle(WikiStyle.header(scheme))
+                Spacer(minLength: 8)
+                Text("\(model.looseNotes.count)")
+                    .font(WikiStyle.font(10.5, weight: .medium))
+                    .foregroundStyle(WikiStyle.secondary(scheme).opacity(0.7))
+            }
+
+            LazyVGrid(
+                columns: [
+                    GridItem(.flexible(), spacing: 24),
+                    GridItem(.flexible(), spacing: 24)
+                ],
+                alignment: .leading,
+                spacing: 14
+            ) {
+                ForEach(model.looseNotes) { note in
+                    WikiLooseNoteCard(
+                        note: note,
+                        preview: model.preview(for: note.path),
+                        scheme: scheme
+                    ) {
+                        path.append(.note(note.path))
+                    }
+                }
+            }
+        }
+        .padding(.top, 4)
     }
 
     // MARK: - Search
@@ -224,6 +274,9 @@ struct WikiDomainCard: View {
     let node: WikiTreeNode
     let scheme: ColorScheme
     let action: () -> Void
+    /// Long-press "new note in this folder". The home delays before presenting
+    /// the composer, like the folder rows' context menus.
+    let onCompose: (String) -> Void
 
     private var previews: [String] {
         if !node.notes.isEmpty {
@@ -314,6 +367,16 @@ struct WikiDomainCard: View {
             .contentShape(RoundedRectangle(cornerRadius: WikiStyle.cardRadius, style: .continuous))
         }
         .buttonStyle(WikiFolderPressStyle())
+        .contextMenu {
+            Button {
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(280))
+                    onCompose(node.path)
+                }
+            } label: {
+                Label("在「\(node.name)」里新建笔记", menuSymbol: "anthropicon.fileAdd")
+            }
+        }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(
             Text(node.noteCount == 0 ? "\(node.name)，空" : "\(node.name)，\(node.noteCount) 篇")
@@ -326,112 +389,153 @@ struct WikiDomainCard: View {
 
 /// Root-level notes are loose sheets, not folders: a wide paper card with one
 /// compact row per note. They sit at the same level as the domain cards.
-struct WikiLooseNotesCard: View {
-    let notes: [WikiNoteSummary]
+/// A root note as the same square paper card as a domain, with a content
+/// preview in the middle and the title/time in the domain card's positions.
+struct WikiLooseNoteCard: View {
+    let note: WikiNoteSummary
+    let preview: String?
     let scheme: ColorScheme
-    let onOpen: (WikiNoteSummary) -> Void
+    let action: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 7) {
-                AppSymbol("anthropicon.file", size: 13)
-                    .foregroundStyle(WikiStyle.text300(scheme).opacity(0.8))
-                Text("散页")
-                    .font(WikiStyle.font(13, weight: .medium))
-                    .foregroundStyle(WikiStyle.header(scheme))
-                Spacer(minLength: 8)
-                Text("\(notes.count)")
-                    .font(WikiStyle.font(10.5, weight: .medium))
-                    .foregroundStyle(WikiStyle.secondary(scheme).opacity(0.7))
-            }
-            .padding(.bottom, 10)
+        Button(action: action) {
+            GeometryReader { proxy in
+                VStack(alignment: .leading, spacing: 0) {
+                    previewWell
 
-            ForEach(Array(notes.enumerated()), id: \.element.id) { index, note in
-                Button {
-                    onOpen(note)
-                } label: {
-                    row(note)
+                    Spacer(minLength: 6)
+
+                    Text(note.title)
+                        .font(WikiStyle.font(16, weight: .medium))
+                        .foregroundStyle(WikiStyle.ink(scheme))
+                        .lineLimit(2)
+                        .minimumScaleFactor(0.85)
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    Text(note.modified.formatted(.relative(presentation: .named)))
+                        .font(WikiStyle.font(10.5))
+                        .foregroundStyle(WikiStyle.secondary(scheme).opacity(0.8))
+                        .lineLimit(1)
+                        .padding(.top, 4)
                 }
-                .buttonStyle(WikiPressStyle())
-                if index < notes.count - 1 {
-                    Rectangle()
-                        .fill(WikiStyle.hairline(scheme))
-                        .frame(height: 0.5)
+                .padding(14)
+                .frame(width: proxy.size.width, height: proxy.size.height, alignment: .topLeading)
+            }
+            .aspectRatio(1, contentMode: .fit)
+            .background {
+                WikiPaperCard(
+                    scheme: scheme,
+                    ruled: false,
+                    grain: false,
+                    ambientShadow: false
+                )
+            }
+            .contentShape(RoundedRectangle(cornerRadius: WikiStyle.cardRadius, style: .continuous))
+        }
+        .buttonStyle(WikiFolderPressStyle())
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(
+            Text("\(note.title)，\(note.modified.formatted(.relative(presentation: .named)))")
+        )
+        .accessibilityAddTraits(.isButton)
+    }
+
+    /// The reference's document-card treatment: a neutral preview well holding
+    /// a white mini page with the note's opening markdown, clipped and faded.
+    private var previewWell: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(WikiStyle.background(scheme))
+            miniPage
+                .padding(5)
+        }
+        .frame(height: 70)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    private var miniPage: some View {
+        let shape = WikiSheetShape(fold: 7, corner: 6)
+
+        return ZStack(alignment: .topLeading) {
+            shape
+                .fill(WikiStyle.card(scheme))
+                .shadow(
+                    color: .black.opacity(scheme == .dark ? 0.30 : 0.06),
+                    radius: 2,
+                    x: 0,
+                    y: 1
+                )
+            shape
+                .strokeBorder(WikiStyle.cardBorder(scheme), lineWidth: 0.5)
+
+            Group {
+                if let preview, !preview.isEmpty {
+                    StructuredText(markdown: WikiLinkParser.rewriteMarkdown(preview))
+                        .font(.system(size: 5.5))
+                        .foregroundStyle(WikiStyle.ink(scheme).opacity(0.65))
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                        .clipped()
+                } else {
+                    VStack(alignment: .leading, spacing: 3) {
+                        ForEach(0..<6, id: \.self) { index in
+                            Capsule()
+                                .fill(WikiStyle.ink(scheme).opacity(0.10))
+                                .frame(
+                                    width: index == 0 ? 44 : CGFloat(58 + (index % 3) * 6),
+                                    height: 2.5
+                                )
+                        }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 }
+            }
+            .padding(7)
+            .clipShape(shape)
+            .overlay(alignment: .bottom) {
+                LinearGradient(
+                    colors: [WikiStyle.card(scheme).opacity(0), WikiStyle.card(scheme)],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                .frame(height: 14)
+                .allowsHitTesting(false)
             }
         }
-        .padding(16)
-        .background {
-            WikiPaperCard(
-                scheme: scheme,
-                ruled: false,
-                grain: false,
-                ambientShadow: false
-            )
+        .overlay(alignment: .topTrailing) {
+            WikiFoldFlap(scheme: scheme, size: 7, edge: WikiStyle.hairline(scheme))
         }
     }
 
-    private func row(_ note: WikiNoteSummary) -> some View {
-        HStack(spacing: 10) {
-            Text(note.title)
-                .font(WikiStyle.font(16))
-                .foregroundStyle(WikiStyle.ink(scheme))
-                .lineLimit(1)
-            Spacer(minLength: 8)
-            Text(note.modified.formatted(.relative(presentation: .named)))
-                .font(WikiStyle.font(11.5))
-                .foregroundStyle(WikiStyle.secondary(scheme).opacity(0.8))
-            AppSymbol("anthropicon.caretRight", size: 11)
-                .foregroundStyle(WikiStyle.secondary(scheme).opacity(0.45))
-        }
-        .frame(minHeight: 46)
-        .contentShape(.rect)
-    }
 }
 
-// MARK: - Sync status
+// MARK: - Counts footer
 
-struct WikiSyncStatusLine: View {
+/// Page-level counts, centred below the cards. Sync state lives in the title
+/// cloud instead of repeating a text row here.
+struct WikiCountsFooter: View {
     let model: WikiModel
 
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         HStack(spacing: 6) {
-            Text("\(model.notes.count) 篇")
-                .font(WikiStyle.mono(10.5))
-            Circle()
-                .fill(WikiStyle.secondary(scheme).opacity(0.4))
-                .frame(width: 3, height: 3)
-            Text("\(model.folderTotal) 个文件夹")
-                .font(WikiStyle.mono(10.5))
-
-            Spacer(minLength: 8)
+            Text("\(model.notes.count) 篇 · \(model.folderTotal) 个文件夹")
+                .foregroundStyle(WikiStyle.secondary(scheme))
 
             if model.scanErrorMessage != nil {
-                HStack(spacing: 4) {
-                    Circle()
-                        .fill(WikiStyle.amber(scheme))
-                        .frame(width: 5, height: 5)
-                    Text("同步没完成")
-                    Button("重试") {
-                        Task { await model.refresh() }
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(WikiStyle.blue(scheme))
+                Button("同步没完成") {
+                    Task { await model.refresh() }
                 }
+                .buttonStyle(.plain)
                 .foregroundStyle(WikiStyle.amber(scheme))
-            } else if model.hasLoadedOnce {
-                HStack(spacing: 4) {
-                    Image(systemName: "checkmark")
-                        .font(.system(size: 9, weight: .bold))
-                    Text("已同步")
-                }
-                .foregroundStyle(WikiStyle.green(scheme))
             }
         }
-        .font(WikiStyle.font(10.5, weight: .medium))
-        .foregroundStyle(WikiStyle.secondary(scheme))
+        .font(WikiStyle.font(10.5))
+        .frame(maxWidth: .infinity)
+        .padding(.top, 10)
+        .padding(.bottom, 6)
     }
 }
 

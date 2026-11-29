@@ -21,6 +21,11 @@ final class WikiModel {
     }
     private(set) var sortOrder: WikiSortOrder
     private(set) var expandedFolders: Set<String> = []
+    /// Top-level domain paths in the user's drag order, per vault.
+    private(set) var manualOrder: [String] = []
+    /// First lines of each loose note, for the home's note cards.
+    private(set) var notePreviews: [String: String] = [:]
+    private var previewStamps: [String: Date] = [:]
     /// Cached root-page data; rebuilt whenever the scan or the sort order changes.
     private(set) var domainNodes: [WikiTreeNode] = []
     private(set) var looseNotes: [WikiNoteSummary] = []
@@ -61,6 +66,7 @@ final class WikiModel {
         let lastID = registry.lastVaultID()
         current = stored.first { $0.id == lastID } ?? stored.first
         expandedFolders = Self.loadExpanded(defaults: defaults, vaultID: current?.id)
+        manualOrder = Self.loadOrder(defaults: defaults, vaultID: current?.id)
     }
 
     /// Reattaches the client after sign-in; the view model outlives the
@@ -86,8 +92,21 @@ final class WikiModel {
         return Set(defaults.stringArray(forKey: expandedKey(vaultID)) ?? [])
     }
 
+    private static func orderKey(_ vaultID: String) -> String {
+        "aa.wiki.order." + vaultID
+    }
+
+    private static func loadOrder(defaults: UserDefaults, vaultID: String?) -> [String] {
+        guard let vaultID else { return [] }
+        return defaults.stringArray(forKey: orderKey(vaultID)) ?? []
+    }
+
     private func loadExpandedForCurrent() {
         expandedFolders = Self.loadExpanded(defaults: defaults, vaultID: current?.id)
+    }
+
+    private func loadOrderForCurrent() {
+        manualOrder = Self.loadOrder(defaults: defaults, vaultID: current?.id)
     }
 
     private func persistExpanded() {
@@ -100,12 +119,40 @@ final class WikiModel {
         // wiki tab stays mounted while the user is in Chat, and the shell
         // re-evaluates offscreen bodies on every tab switch; a per-body tree or
         // sort here is exactly the 2026-11-26 tab-lag bug.
-        domainNodes = WikiTree.nodes(notes: notes, base: "", sort: sortOrder)
+        var nodes = WikiTree.nodes(notes: notes, base: "", sort: sortOrder)
+        if sortOrder == .manual, !manualOrder.isEmpty {
+            let byPath = Dictionary(uniqueKeysWithValues: nodes.map { ($0.path, $0) })
+            var ordered: [WikiTreeNode] = []
+            var seen = Set<String>()
+            for path in manualOrder {
+                if let node = byPath[path], seen.insert(path).inserted {
+                    ordered.append(node)
+                }
+            }
+            for node in nodes where seen.insert(node.path).inserted {
+                ordered.append(node)
+            }
+            nodes = ordered
+        }
+        domainNodes = nodes
         looseNotes = sortOrder.notes(notes.filter { $0.folder.isEmpty })
         // Same denominator as the cards and the domain header: folders that
         // exist in the tree, including intermediate path-only folders. The
         // vault root is not a folder.
         folderTotal = domainNodes.count + domainNodes.reduce(0) { $0 + $1.folderCount }
+    }
+
+    /// Applies a drag order and switches the visible sort to "自定义顺序".
+    func setManualOrder(_ paths: [String]) {
+        manualOrder = paths
+        if let id = current?.id {
+            defaults.set(paths, forKey: Self.orderKey(id))
+        }
+        if sortOrder != .manual {
+            sortOrder = .manual
+            defaults.set(sortOrder.rawValue, forKey: Self.sortKey)
+        }
+        rebuildDerived()
     }
 
     func setSortOrder(_ order: WikiSortOrder) {
@@ -237,12 +284,28 @@ final class WikiModel {
             // Only a completed scan counts as fresh; a cancellation or failure
             // must not make the next tab visit skip its retry.
             lastScanAt = Date()
+            updateVaultCounts(noteCount: scanned.count, vaultID: vaultID)
         } catch {
             guard !Self.isCancellation(error),
                   generation == scanGeneration,
                   current?.id == vaultID
             else { return }
             scanErrorMessage = "检查设备连接后重试。"
+        }
+    }
+
+    /// Keeps the registry's cached counts in step with the current scan so the
+    /// title menu can show "N 篇 · M 个文件夹" for every vault.
+    private func updateVaultCounts(noteCount: Int, vaultID: String) {
+        guard let index = vaults.firstIndex(where: { $0.id == vaultID }) else { return }
+        let folderCount = folderTotal
+        guard vaults[index].noteCount != noteCount || vaults[index].folderCount != folderCount
+        else { return }
+        vaults[index].noteCount = noteCount
+        vaults[index].folderCount = folderCount
+        registry.save(vaults)
+        if current?.id == vaultID {
+            current = vaults[index]
         }
     }
 
@@ -264,6 +327,9 @@ final class WikiModel {
         current = vault
         registry.saveLastVaultID(vault.id)
         loadExpandedForCurrent()
+        loadOrderForCurrent()
+        notePreviews = [:]
+        previewStamps = [:]
         notes = []
         hasLoadedOnce = false
         errorMessage = nil
@@ -291,6 +357,9 @@ final class WikiModel {
             current = existing
             registry.saveLastVaultID(existing.id)
             loadExpandedForCurrent()
+            loadOrderForCurrent()
+            notePreviews = [:]
+            previewStamps = [:]
             notes = []
             hasLoadedOnce = false
             scanErrorMessage = nil
@@ -320,6 +389,9 @@ final class WikiModel {
         registry.saveLastVaultID(vault.id)
         current = vault
         loadExpandedForCurrent()
+        loadOrderForCurrent()
+        notePreviews = [:]
+        previewStamps = [:]
         notes = []
         hasLoadedOnce = false
         scanErrorMessage = nil
@@ -345,12 +417,46 @@ final class WikiModel {
         if let current {
             registry.saveLastVaultID(current.id)
             loadExpandedForCurrent()
+            loadOrderForCurrent()
+            notePreviews = [:]
+            previewStamps = [:]
             await refresh()
         } else {
             registry.clearLastVaultID()
             expandedFolders = []
             isLoading = false
         }
+    }
+
+    // MARK: - Loose note previews
+
+    func preview(for path: String) -> String? {
+        notePreviews[path]
+    }
+
+    /// Fetches the first lines of the root notes for their home cards. Small,
+    /// sequential reads; failures leave that card without a preview.
+    func loadPreviews(for notes: [WikiNoteSummary]) async {
+        guard let client, let vault = current else { return }
+        let needsPreview = notes.filter { previewStamps[$0.path] != $0.modified }
+
+        for note in needsPreview {
+            guard !Task.isCancelled, current?.id == vault.id else { return }
+            if let loaded = try? await client.note(vault, path: note.path) {
+                guard current?.id == vault.id else { return }
+                notePreviews[note.path] = Self.previewMarkdown(for: loaded)
+                previewStamps[note.path] = note.modified
+            }
+        }
+    }
+
+    /// The note's opening markdown, frontmatter and duplicate H1 removed.
+    /// Rendered as a miniature page by the loose-note card.
+    private static func previewMarkdown(for note: WikiNote) -> String {
+        let parsed = WikiFrontmatter.parse(note.content)
+        let body = WikiLinkParser.strippingTitle(parsed.body, title: note.title)
+        let trimmed = body.trimmingCharacters(in: .whitespacesAndNewlines)
+        return String(trimmed.prefix(500))
     }
 
     // MARK: - Notes

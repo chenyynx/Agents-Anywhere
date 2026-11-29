@@ -13,6 +13,10 @@ nonisolated struct WikiVault: Identifiable, Codable, Equatable, Sendable {
     var root: String
     var template: String
     var createdAt: Date
+    /// Last scan's counts, kept on the phone so the vault menu can show them
+    /// without walking every vault. Missing for vaults not scanned yet.
+    var noteCount: Int? = nil
+    var folderCount: Int? = nil
 
     var path: String { root }
 }

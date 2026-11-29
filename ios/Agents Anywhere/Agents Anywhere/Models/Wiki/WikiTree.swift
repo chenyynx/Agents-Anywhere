@@ -8,6 +8,9 @@ nonisolated enum WikiSortOrder: String, CaseIterable, Identifiable, Sendable {
     case nameDescending
     case modifiedNewest
     case modifiedOldest
+    /// Top-level domain order set by dragging on the home page. Sub-levels
+    /// fall back to name order; the model applies the saved top-level order.
+    case manual
 
     var id: String { rawValue }
 
@@ -17,12 +20,13 @@ nonisolated enum WikiSortOrder: String, CaseIterable, Identifiable, Sendable {
         case .nameDescending: return "名称 Z→A"
         case .modifiedNewest: return "最近修改"
         case .modifiedOldest: return "最早修改"
+        case .manual: return "自定义顺序"
         }
     }
 
     func notes(_ notes: [WikiNoteSummary]) -> [WikiNoteSummary] {
         switch self {
-        case .nameAscending:
+        case .nameAscending, .manual:
             return notes.sorted {
                 let result = $0.title.localizedStandardCompare($1.title)
                 return result == .orderedSame
@@ -45,7 +49,7 @@ nonisolated enum WikiSortOrder: String, CaseIterable, Identifiable, Sendable {
 
     func folders(_ nodes: [WikiTreeNode]) -> [WikiTreeNode] {
         switch self {
-        case .nameAscending:
+        case .nameAscending, .manual:
             return nodes.sorted {
                 let result = $0.name.localizedStandardCompare($1.name)
                 return result == .orderedSame

@@ -50,8 +50,9 @@ struct WikiRootView: View {
             .background(WikiStyle.background(scheme).ignoresSafeArea())
             .modifier(
                 ChatPageToolbar(
-                    title: model?.current?.name ?? String(localized: "Wiki"),
-                    alignsTitleLeading: vaultTitleMenu != nil,
+                    // The menu already carries the vault name; a navigation
+                    // title would draw a second copy of it.
+                    title: hasVaultMenu ? "" : String(localized: "Wiki"),
                     leadingTitle: vaultTitleMenu,
                     onMenu: onMenu
                 )
@@ -136,11 +137,16 @@ struct WikiRootView: View {
 
     // MARK: - Toolbar
 
-    /// The vault switcher is the nav bar's leading title, not a centred one:
-    /// a centred principal item re-centres whenever the vault name changes
-    /// width, so switching vaults made the menu jump sideways.
+    /// The vault switcher sits in the leading slot, not `.principal`: a Menu
+    /// in the principal slot gets a second settle from iOS 26 when it
+    /// dismisses, which read as the title jumping on every vault switch.
+    private var hasVaultMenu: Bool {
+        guard let model else { return false }
+        return !model.vaults.isEmpty
+    }
+
     private var vaultTitleMenu: AnyView? {
-        guard let model, !model.vaults.isEmpty else { return nil }
+        guard hasVaultMenu, let model else { return nil }
         return AnyView(
             WikiVaultTitleMenu(
                 model: model,

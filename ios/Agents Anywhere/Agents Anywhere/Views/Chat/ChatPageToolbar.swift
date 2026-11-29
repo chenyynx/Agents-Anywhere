@@ -35,8 +35,8 @@ struct ChatPageToolbar: ViewModifier {
     var subtitle: String?
     var status: ChatHeaderStatus?
     var alignsTitleLeading = false
-    /// Replaces the leading-aligned title block when the title is a control
-    /// (Wiki's vault menu) instead of static text. Typed as `AnyView` so the
+    /// A control that stands in for the title (Wiki's vault menu), placed in
+    /// the leading slot after the menu button. Typed as `AnyView` so the
     /// shared toolbar stays non-generic for its existing call sites.
     var leadingTitle: AnyView? = nil
     let onMenu: () -> Void
@@ -58,26 +58,29 @@ struct ChatPageToolbar: ViewModifier {
                             .accessibilityLabel(String(localized: "打开侧栏"))
                     }
                 }
-                if alignsTitleLeading {
+                if let leadingTitle {
+                    // A Menu in `.principal` gets a second settle from iOS 26
+                    // when it dismisses; the leading slot has no such layout
+                    // step, so the title stays put across vault switches.
+                    ToolbarItem(placement: .topBarLeading) {
+                        leadingTitle
+                    }
+                    .sharedBackgroundVisibility(.hidden)
+                } else if alignsTitleLeading {
                     // Use the title region's available width. A leading bar
                     // item is sized as a control and can collapse to its minimum
                     // width even when there is space between the buttons.
                     ToolbarItem(placement: .principal) {
-                        if let leadingTitle {
-                            leadingTitle
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        } else {
-                            VStack(alignment: .leading, spacing: 1) {
-                                ChatToolbarTitle(title: title)
-                                    .modifier(StatusShimmer(active: status?.isGlow == true))
-                                    .accessibilityAddTraits(.isHeader)
-                                if subtitle != nil || status != nil {
-                                    ChatToolbarSubtitle(subtitle: subtitle, status: status)
-                                }
+                        VStack(alignment: .leading, spacing: 1) {
+                            ChatToolbarTitle(title: title)
+                                .modifier(StatusShimmer(active: status?.isGlow == true))
+                                .accessibilityAddTraits(.isHeader)
+                            if subtitle != nil || status != nil {
+                                ChatToolbarSubtitle(subtitle: subtitle, status: status)
                             }
-                            .multilineTextAlignment(.leading)
-                            .frame(maxWidth: .infinity, alignment: .leading)
                         }
+                        .multilineTextAlignment(.leading)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     .sharedBackgroundVisibility(.hidden)
                 } else if subtitle != nil || status != nil {
@@ -90,7 +93,7 @@ struct ChatPageToolbar: ViewModifier {
             // subtitle out leading, which is the alignment this header contract wants.
             // (SO 79691737 answer 3 — principal + .toolbarRole(.editor), no back-pop
             // artifact, unlike the fixedSize/topBarLeading workaround.)
-            .toolbarRole(alignsTitleLeading ? .editor : .automatic)
+            .toolbarRole(alignsTitleLeading && leadingTitle == nil ? .editor : .automatic)
     }
 }
 

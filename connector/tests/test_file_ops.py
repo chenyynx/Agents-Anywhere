@@ -4,6 +4,7 @@ import asyncio
 import base64
 import json
 import os
+import shutil
 from pathlib import Path
 
 import pytest
@@ -439,6 +440,87 @@ def test_move_can_restore_a_whole_trashed_directory(tmp_path) -> None:
     assert (tmp_path / "notes" / "deep" / "B.md").read_text() == "b"
 
 
+def test_same_second_trash_keeps_one_manifest_per_batch(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr("connector.local.file_ops._timestamp", lambda: "20260101-000000")
+    (tmp_path / "A.md").write_text("a")
+    (tmp_path / "B.md").write_text("b")
+
+    first = trash(tmp_path, "A.md")
+    second = trash(tmp_path, "B.md")
+
+    assert first["batch"] != second["batch"]
+    first_manifest = json.loads(
+        (Path(first["path"]).parent / ".aa-trash.json").read_text(encoding="utf-8")
+    )
+    second_manifest = json.loads(
+        (Path(second["path"]).parent / ".aa-trash.json").read_text(encoding="utf-8")
+    )
+    assert first_manifest["roots"] == ["A.md"]
+    assert second_manifest["roots"] == ["B.md"]
+
+
+def test_trash_skips_a_non_directory_claiming_the_batch_name(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr("connector.local.file_ops._timestamp", lambda: "20260101-000000")
+    trash_dir = tmp_path / ".trash"
+    trash_dir.mkdir()
+    (trash_dir / "20260101-000000").write_text("occupied")
+    (tmp_path / "A.md").write_text("a")
+
+    result = trash(tmp_path, "A.md")
+
+    assert result["batch"] == "20260101-000000-2"
+
+
+def test_move_rejects_root_trash_and_paths_outside_the_workspace(tmp_path) -> None:
+    (tmp_path / "A.md").write_text("a")
+    outside = tmp_path.parent / f"{tmp_path.name}-outside"
+    outside.mkdir()
+    (outside / "B.md").write_text("b")
+    try:
+        with pytest.raises(ValueError, match="workspace root"):
+            move(tmp_path, ".", "moved")
+        with pytest.raises(ValueError, match="\\.trash"):
+            move(tmp_path, ".trash", "trash-moved")
+        with pytest.raises(ValueError, match="inside the workspace root"):
+            move(tmp_path, str(outside / "B.md"), "B.md")
+        with pytest.raises(ValueError, match="inside the workspace root"):
+            move(tmp_path, "A.md", str(outside / "C.md"))
+    finally:
+        shutil.rmtree(outside)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlink creation is not reliably available on Windows CI")
+def test_delete_refuses_a_symlink_that_escapes_dot_trash(tmp_path) -> None:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "keep.txt").write_text("keep")
+    batch = tmp_path / ".trash" / "20260101-000000"
+    batch.mkdir(parents=True)
+    (batch / "escape").symlink_to(outside, target_is_directory=True)
+
+    with pytest.raises(ValueError, match="\\.trash"):
+        delete(tmp_path, ".trash/20260101-000000/escape")
+
+    assert (outside / "keep.txt").read_text() == "keep"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlink creation is not reliably available on Windows CI")
+def test_purging_a_trashed_directory_does_not_follow_symlinks(tmp_path) -> None:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "keep.txt").write_text("keep")
+    notes = tmp_path / "notes"
+    notes.mkdir()
+    (notes / "A.md").write_text("a")
+    (notes / "link").symlink_to(outside, target_is_directory=True)
+    trashed = trash(tmp_path, "notes")
+
+    delete(tmp_path, trashed["path"])
+
+    assert not Path(trashed["path"]).exists()
+    assert (outside / "keep.txt").read_text() == "keep"
+
+
 def test_trash_rejects_paths_outside_the_workspace_and_missing_paths(tmp_path) -> None:
     outside = tmp_path.parent / f"{tmp_path.name}-outside.md"
     outside.write_text("x")
@@ -517,23 +599,31 @@ def test_delete_only_removes_paths_inside_dot_trash(tmp_path) -> None:
 
 
 def test_upload_concatenates_chunks_in_order(tmp_path) -> None:
-    first = upload(tmp_path, "photo.bin", 0, b"abc")
-    second = upload(tmp_path, "photo.bin", 3, b"def", eof=True)
+    first = upload(tmp_path, ".aa-upload-photo.bin", 0, b"abc")
+    second = upload(tmp_path, ".aa-upload-photo.bin", 3, b"def", eof=True)
 
     assert first["size"] == 3
     assert first["done"] is False
     assert second["size"] == 6
     assert second["done"] is True
-    assert (tmp_path / "photo.bin").read_bytes() == b"abcdef"
+    assert (tmp_path / ".aa-upload-photo.bin").read_bytes() == b"abcdef"
 
 
 def test_upload_rejects_an_offset_that_does_not_match_the_file_size(tmp_path) -> None:
-    upload(tmp_path, "photo.bin", 0, b"abc")
+    upload(tmp_path, ".aa-upload-photo.bin", 0, b"abc")
 
     with pytest.raises(ValueError, match="offset mismatch"):
-        upload(tmp_path, "photo.bin", 1, b"def")
+        upload(tmp_path, ".aa-upload-photo.bin", 1, b"def")
     with pytest.raises(ValueError, match="does not match an existing upload"):
-        upload(tmp_path, "missing.bin", 2, b"def")
+        upload(tmp_path, ".aa-upload-missing.bin", 2, b"def")
+
+
+def test_upload_rejects_appending_to_a_regular_file(tmp_path) -> None:
+    (tmp_path / "note.md").write_text("hello")
+
+    with pytest.raises(ValueError, match="upload sidecars"):
+        upload(tmp_path, "note.md", 5, b"!")
+    assert (tmp_path / "note.md").read_text() == "hello"
 
 
 def test_upload_respects_the_overwrite_flag_on_the_first_block(tmp_path) -> None:
@@ -552,10 +642,10 @@ def test_upload_rejects_oversized_chunks_and_cleans_up_an_oversized_file(tmp_pat
         upload(tmp_path, "big.bin", 0, b"x" * (512 * 1024 + 1))
 
     monkeypatch.setattr("connector.local.file_ops.MAX_UPLOAD_BYTES", 10)
-    upload(tmp_path, "grow.bin", 0, b"12345")
+    upload(tmp_path, ".aa-upload-grow.bin", 0, b"12345")
     with pytest.raises(ValueError, match="100 MB"):
-        upload(tmp_path, "grow.bin", 5, b"678901")
-    assert not (tmp_path / "grow.bin").exists()
+        upload(tmp_path, ".aa-upload-grow.bin", 5, b"678901")
+    assert not (tmp_path / ".aa-upload-grow.bin").exists()
 
 
 def test_upload_rejects_invalid_base64_and_a_missing_parent(tmp_path) -> None:

@@ -34,6 +34,7 @@ MAX_WIKI_LINK_BYTES = 8 * 1024 * 1024
 MAX_UPLOAD_CHUNK_BYTES = 512 * 1024
 MAX_UPLOAD_BYTES = 100 * 1024 * 1024
 TRASH_MANIFEST_NAME = ".aa-trash.json"
+UPLOAD_SIDECAR_PREFIX = ".aa-upload-"
 
 # The same set as Swift's `CharacterSet.whitespaces`; Python's default strip()
 # also eats vertical tab / form feed, which flips fence detection.
@@ -522,12 +523,25 @@ class FileOps:
     async def move(self, params: dict[str, Any]) -> dict[str, Any]:
         """Rename/move a file or directory without overwriting the destination.
 
-        Moving a path out of `.trash` is allowed so the trash UI can restore an
-        entry; the parent of the destination must already exist.
+        Both sides must stay inside the workspace root; moving a path out of
+        `.trash` is allowed so the trash UI can restore an entry, but the trash
+        folder itself and new destinations inside it are refused. The parent of
+        the destination must already exist.
         """
         root = workspace_root(params)
         source = resolve_path(root, required_string(params, "path"))
         destination = resolve_path(root, required_string(params, "destination"))
+        trash_dir = (root / ".trash").resolve(strict=False)
+        if source == root:
+            raise ValueError("the workspace root cannot be moved")
+        if source == trash_dir:
+            raise ValueError("the .trash directory cannot be moved")
+        if not source.is_relative_to(root):
+            raise ValueError("source must be inside the workspace root")
+        if destination == root or destination.is_relative_to(trash_dir):
+            raise ValueError("destination cannot be the workspace root or inside .trash")
+        if not destination.is_relative_to(root):
+            raise ValueError("destination must be inside the workspace root")
         if not source.exists():
             raise FileNotFoundError(f"path not found: {source}")
         if destination.exists():
@@ -565,15 +579,30 @@ class FileOps:
 
         trash_dir.mkdir(parents=True, exist_ok=True)
         stamp = _timestamp()
-        batch = stamp
-        counter = 2
-        while (trash_dir / batch).exists():
-            batch = f"{stamp}-{counter}"
-            counter += 1
-        batch_dir = trash_dir / batch
+        # Claim the batch atomically: two connector processes on the same
+        # vault can hit the same second, and a plain exists-then-mkdir would
+        # let them share a batch (and race the manifest).
+        counter = 1
+        while True:
+            batch = stamp if counter == 1 else f"{stamp}-{counter}"
+            batch_dir = trash_dir / batch
+            try:
+                batch_dir.mkdir(exist_ok=False)
+            except FileExistsError:
+                counter += 1
+                continue
+            break
         destination = batch_dir / relative
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        source.rename(destination)
+        try:
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            source.rename(destination)
+        except OSError:
+            # Do not leave an empty claimed batch behind if the move failed.
+            try:
+                batch_dir.rmdir()
+            except OSError:
+                pass
+            raise
         _record_trash_root(batch_dir, relative)
         return {
             "path": str(destination),
@@ -637,6 +666,11 @@ class FileOps:
             raise ValueError(f"path is a directory: {path}")
         if not path.parent.is_dir():
             raise FileNotFoundError(f"parent directory not found: {path.parent}")
+
+        # Appending is only for an upload's own hidden sidecar; a client must
+        # not extend an arbitrary note or attachment by guessing its size.
+        if offset > 0 and not path.name.startswith(UPLOAD_SIDECAR_PREFIX):
+            raise ValueError("offset > 0 is only allowed for upload sidecars")
 
         exists = path.is_file()
         if offset == 0:

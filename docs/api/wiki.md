@@ -128,6 +128,9 @@ Wiki 是一个由 connector 主机拥有的 markdown 文件夹。文件是唯一
 ```
 
 旧格式（`.trash` 根下的 `时间戳-名字`）不会迁移，只在客户端读取时兼容。
+客户端读取回收站时用 `fs/walk(path=".trash", skipHidden=false, includeDirs=true)`
+拿到批次目录和其中的文件；`.trash` 必须先存在，客户端通常先发一次幂等的
+`fs/mkdir(path=".trash")`。
 
 ### `POST /connectors/{id}/fs/delete?root=`
 
@@ -168,5 +171,10 @@ Server 只做参数校验和转发，分块规则由 connector 执行。
 - 库注册表在手机本地（`aa.wiki.vaults.v1`），记录 connector、绝对路径、
   模板和创建时间；服务端注册表在后续里程碑加入。
 - 笔记列表来自 `fs/walk`；正文按需 `fs/readText`；保存带上次读取的 `sha256`。
+  同一次 walk 返回的非 `.md` 文件作为附件显示，不参与笔记计数、图谱和搜索。
+- 删除走 `fs/trash`（批次目录 + 原相对路径）；「最近删除」按批次读取 `.trash`，
+  恢复是 `fs/move`，永久删除和清空走 `fs/delete`。
+- 上传按 256 KiB 块调用 `fs/upload`，先写隐藏的临时文件名，最后一块后用
+  `fs/move` 改成真实文件名；中途失败不会在库里留下半个附件。
 - 模板由 connector 在创建时确定性写入：目录 + 使用说明 + AGENTS.md +
   笔记模板；写入失败不会覆盖已有文件。

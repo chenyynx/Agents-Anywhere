@@ -18,6 +18,7 @@ struct WikiDomainScreen: View {
     @State private var previewTarget: WikiPreviewTarget?
     @State private var sharedFile: WorkspaceDownloadedFile?
     @State private var shareError: String?
+    @State private var moveError: String?
 
     private var title: String {
         folder.split(separator: "/").last.map(String.init) ?? folder
@@ -112,7 +113,13 @@ struct WikiDomainScreen: View {
                 sourcePath: target.path,
                 isDirectory: target.isDirectory
             ) { destination in
-                Task { _ = await model.moveItem(path: target.path, to: destination) }
+                Task {
+                    let moved = await model.moveItem(path: target.path, to: destination)
+                    if moved == nil {
+                        moveError = model.errorMessage
+                            ?? String(localized: "操作没有完成，请重试。")
+                    }
+                }
             }
         }
         .sheet(item: $uploadTarget) { target in
@@ -139,6 +146,22 @@ struct WikiDomainScreen: View {
             Button(String(localized: "好"), role: .cancel) { shareError = nil }
         } message: {
             Text(shareError ?? "")
+        }
+        .alert(
+            String(localized: "移动失败"),
+            isPresented: Binding(
+                get: { moveError != nil },
+                set: { presented in
+                    if !presented {
+                        moveError = nil
+                        model.errorMessage = nil
+                    }
+                }
+            )
+        ) {
+            Button(String(localized: "好"), role: .cancel) { moveError = nil }
+        } message: {
+            Text(moveError ?? "")
         }
         .wikiDeleteConfirmation(model: model, target: $deleteTarget)
     }

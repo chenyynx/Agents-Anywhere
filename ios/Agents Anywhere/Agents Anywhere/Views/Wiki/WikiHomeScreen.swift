@@ -18,6 +18,7 @@ struct WikiHomeScreen: View {
     @State private var previewTarget: WikiPreviewTarget?
     @State private var sharedFile: WorkspaceDownloadedFile?
     @State private var shareError: String?
+    @State private var moveError: String?
 
     private var searching: Bool {
         !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -34,7 +35,14 @@ struct WikiHomeScreen: View {
     private var placeholder: Placeholder? {
         if model.isLoading && model.notes.isEmpty { return .loading }
         if let message = model.scanErrorMessage, model.notes.isEmpty { return .error(message) }
-        if model.hasLoadedOnce && model.notes.isEmpty && model.domainNodes.isEmpty { return .empty }
+        // A vault holding only root attachments is not empty: the attachment
+        // rows below the grid are its content.
+        if model.hasLoadedOnce,
+           model.notes.isEmpty,
+           model.domainNodes.isEmpty,
+           model.files(in: "").isEmpty {
+            return .empty
+        }
         return nil
     }
 
@@ -97,7 +105,13 @@ struct WikiHomeScreen: View {
                 sourcePath: target.path,
                 isDirectory: target.isDirectory
             ) { destination in
-                Task { _ = await model.moveItem(path: target.path, to: destination) }
+                Task {
+                    let moved = await model.moveItem(path: target.path, to: destination)
+                    if moved == nil {
+                        moveError = model.errorMessage
+                            ?? String(localized: "操作没有完成，请重试。")
+                    }
+                }
             }
         }
         .sheet(item: $previewTarget) { target in
@@ -121,6 +135,22 @@ struct WikiHomeScreen: View {
             Button(String(localized: "好"), role: .cancel) { shareError = nil }
         } message: {
             Text(shareError ?? "")
+        }
+        .alert(
+            String(localized: "移动失败"),
+            isPresented: Binding(
+                get: { moveError != nil },
+                set: { presented in
+                    if !presented {
+                        moveError = nil
+                        model.errorMessage = nil
+                    }
+                }
+            )
+        ) {
+            Button(String(localized: "好"), role: .cancel) { moveError = nil }
+        } message: {
+            Text(moveError ?? "")
         }
     }
 

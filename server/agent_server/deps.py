@@ -74,6 +74,7 @@ def get_connector_realtime_service(conn: HTTPConnection) -> ConnectorRealtimeSer
         conn.app.state.shell_tasks,
         conn.app.state.terminal_broker,
         conn.app.state.terminal_stream_hub,
+        getattr(conn.app.state, "wiki_watch_broker", None),
     )
 
 

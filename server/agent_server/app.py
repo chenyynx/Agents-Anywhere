@@ -28,6 +28,7 @@ from agent_server.api import (
     connector_runtimes,
     connector_shell,
     connector_terminal,
+    connector_wiki,
     connectors,
     dashboard_stream,
     error_handlers,
@@ -58,6 +59,7 @@ from agent_server.infra.repositories.facade import Store
 from agent_server.infra.terminal_broker import TerminalBroker
 from agent_server.infra.terminal_stream_hub import TerminalStreamHub
 from agent_server.infra.timeline_broker import TimelineBroker
+from agent_server.infra.wiki_watch_broker import WikiWatchBroker
 from agent_server.infra.ws_tickets import ClientWsTicketManager
 from agent_server.services.connector_deletion import ConnectorDeletionRecovery
 from agent_server.services.connector_rpc import ConnectorServiceError
@@ -200,6 +202,7 @@ def create_app(
             await app.state.terminal_broker.start()
             await app.state.phone_bridge_broker.start()
             await app.state.rpc.start()
+            await app.state.wiki_watch_broker.start()
             await app.state.usage_recorder.start()
             presence_task = asyncio.create_task(_connector_presence_watchdog(app))
             deletion_task = asyncio.create_task(app.state.connector_deletion_recovery.run())
@@ -247,6 +250,10 @@ def create_app(
                 await app.state.usage_recorder.close()
             except Exception:  # noqa: BLE001 - shutdown must continue
                 logger.exception("failed to flush usage events on shutdown")
+            try:
+                await app.state.wiki_watch_broker.close()
+            except Exception:  # noqa: BLE001 - shutdown must continue
+                logger.exception("failed to close the wiki watch broker")
             try:
                 await app.state.rpc.close()
             finally:
@@ -308,6 +315,10 @@ def create_app(
     app.state.rpc = ConnectorRpcManager(
         app.state.redis,
         instance_id=process_settings.instance_id(),
+    )
+    app.state.wiki_watch_broker = WikiWatchBroker(
+        app.state.redis,
+        app.state.rpc,
     )
     app.state.store.bind_connector_lifecycle(app.state.rpc.lifecycle_guard)
     app.state.fs_downloads = FsDownloadRelayManager(app.state.redis)
@@ -463,6 +474,7 @@ def create_app(
     app.include_router(connector_runtimes.router, prefix=API_V2_PREFIX)
     app.include_router(connector_shell.router, prefix=API_V2_PREFIX)
     app.include_router(connector_terminal.router, prefix=API_V2_PREFIX)
+    app.include_router(connector_wiki.router, prefix=API_V2_PREFIX)
     app.include_router(client_ws.router, prefix=API_V2_PREFIX)
     app.include_router(phone_bridge.router, prefix=API_V2_PREFIX)
     app.include_router(connector_ingress.router, prefix=API_V2_PREFIX)

@@ -307,12 +307,19 @@ class ProtocolWsTicketScope(ProtocolWireModel):
     dashboard: bool = False
     # Phone Bridge: the phone's bridge socket is app-wide, not session-scoped.
     phone: bool = False
+    # Wiki: a change feed for one vault folder on one Connector. The ticket is
+    # scoped by both values so a socket cannot watch another user's vault.
+    wiki: bool = False
+    connectorId: str | None = Field(default=None, max_length=128)
+    root: str | None = Field(default=None, max_length=4096)
 
     @model_validator(mode="after")
     def validate_single_scope(self) -> ProtocolWsTicketScope:
-        scopes = [self.sessionId is not None, self.dashboard, self.phone]
+        scopes = [self.sessionId is not None, self.dashboard, self.phone, self.wiki]
         if sum(scopes) != 1:
             raise ValueError("exactly one WebSocket ticket scope is required")
+        if self.wiki and (not self.connectorId or not self.root):
+            raise ValueError("wiki scope requires connectorId and root")
         return self
 
 

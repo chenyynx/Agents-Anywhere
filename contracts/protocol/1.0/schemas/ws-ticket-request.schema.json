@@ -2,6 +2,19 @@
   "$defs": {
     "ProtocolWsTicketScope": {
       "properties": {
+        "connectorId": {
+          "anyOf": [
+            {
+              "maxLength": 128,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Connectorid"
+        },
         "dashboard": {
           "default": false,
           "title": "Dashboard",
@@ -11,6 +24,19 @@
           "default": false,
           "title": "Phone",
           "type": "boolean"
+        },
+        "root": {
+          "anyOf": [
+            {
+              "maxLength": 4096,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Root"
         },
         "sessionId": {
           "anyOf": [
@@ -23,6 +49,11 @@
           ],
           "default": null,
           "title": "Sessionid"
+        },
+        "wiki": {
+          "default": false,
+          "title": "Wiki",
+          "type": "boolean"
         }
       },
       "title": "ProtocolWsTicketScope",

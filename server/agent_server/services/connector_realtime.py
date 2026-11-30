@@ -8,6 +8,7 @@ from loguru import logger
 
 from agent_server.infra.terminal_broker import TerminalBroker
 from agent_server.infra.terminal_stream_hub import TerminalStreamHub
+from agent_server.infra.wiki_watch_broker import WikiWatchBroker
 from agent_server.services.shell_tasks import ShellTaskManager
 
 
@@ -17,10 +18,12 @@ class ConnectorRealtimeService:
         tasks: ShellTaskManager,
         terminal_broker: TerminalBroker,
         terminal_stream_hub: TerminalStreamHub,
+        wiki_watch_broker: WikiWatchBroker | None = None,
     ) -> None:
         self._tasks = tasks
         self._terminal_broker = terminal_broker
         self._terminal_stream_hub = terminal_stream_hub
+        self._wiki_watch_broker = wiki_watch_broker
 
     async def apply(
         self,
@@ -37,6 +40,14 @@ class ConnectorRealtimeService:
             await self._terminal_output(connector_id, params)
         elif method == "terminal.exited":
             await self._terminal_exited(connector_id, params)
+        elif method == "fs.changed":
+            if self._wiki_watch_broker is not None:
+                await self._wiki_watch_broker.handle_change(connector_id, params)
+            else:
+                logger.warning(
+                    "fs.changed received without a wiki watch broker connector_id={}",
+                    connector_id,
+                )
         else:
             return False
         return True

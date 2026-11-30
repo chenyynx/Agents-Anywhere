@@ -11,9 +11,13 @@ struct WikiDomainScreen: View {
     var onCompose: (String) -> Void
 
     @Environment(\.colorScheme) private var scheme
-    /// Note waiting for the delete confirmation. Only notes can be deleted;
-    /// folders have no delete path in the connector.
-    @State private var pendingDelete: WikiNoteSummary?
+    @State private var deleteTarget: WikiDeleteTarget?
+    @State private var nameAction: WikiNameAction?
+    @State private var moveTarget: WikiMoveTarget?
+    @State private var uploadTarget: WikiUploadTarget?
+    @State private var previewTarget: WikiPreviewTarget?
+    @State private var sharedFile: WorkspaceDownloadedFile?
+    @State private var shareError: String?
 
     private var title: String {
         folder.split(separator: "/").last.map(String.init) ?? folder
@@ -32,12 +36,26 @@ struct WikiDomainScreen: View {
                         WikiVisibleRow(id: "n:" + note.path, level: level + 1, kind: .note(note))
                     )
                 }
+                for attachment in model.files(in: node.path) {
+                    result.append(
+                        WikiVisibleRow(
+                            id: "a:" + attachment.path,
+                            level: level + 1,
+                            kind: .attachment(attachment)
+                        )
+                    )
+                }
             }
         }
 
         append(model.tree(in: folder), level: 0)
         for note in model.directNotes(in: folder) {
             result.append(WikiVisibleRow(id: "n:" + note.path, level: 0, kind: .note(note)))
+        }
+        for attachment in model.files(in: folder) {
+            result.append(
+                WikiVisibleRow(id: "a:" + attachment.path, level: 0, kind: .attachment(attachment))
+            )
         }
         return result
     }
@@ -73,13 +91,80 @@ struct WikiDomainScreen: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                WikiMoreMenu(model: model, folder: folder, showsTreeActions: true) {
+                WikiMoreMenu(
+                    model: model,
+                    folder: folder,
+                    showsTreeActions: true,
+                    onNewFolder: { presentNameAction(.newFolder(parent: folder)) },
+                    onUpload: { presentUpload(folder) }
+                ) {
                     onCompose(folder)
                 }
             }
         }
         .sensoryFeedback(.selection, trigger: model.expandedFolders)
-        .wikiDeleteNoteConfirmation(model: model, note: $pendingDelete)
+        .sheet(item: $nameAction) { action in
+            WikiNameSheet(model: model, action: action) { _ in }
+        }
+        .sheet(item: $moveTarget) { target in
+            WikiFolderPickerSheet(
+                model: model,
+                sourcePath: target.path,
+                isDirectory: target.isDirectory
+            ) { destination in
+                Task { _ = await model.moveItem(path: target.path, to: destination) }
+            }
+        }
+        .sheet(item: $uploadTarget) { target in
+            WikiUploadSheet(model: model, folder: target.folder)
+        }
+        .sheet(item: $previewTarget) { target in
+            WikiFilePreviewSheet(model: model, path: target.path, name: target.name)
+        }
+        .sheet(item: $sharedFile) { file in
+            WorkspaceFileActivitySheet(file: file) { error in
+                sharedFile = nil
+                if let error { shareError = error }
+            }
+        }
+        .alert(
+            String(localized: "没能分享"),
+            isPresented: Binding(
+                get: { shareError != nil },
+                set: { presented in
+                    if !presented { shareError = nil }
+                }
+            )
+        ) {
+            Button(String(localized: "好"), role: .cancel) { shareError = nil }
+        } message: {
+            Text(shareError ?? "")
+        }
+        .wikiDeleteConfirmation(model: model, target: $deleteTarget)
+    }
+
+    private func presentNameAction(_ action: WikiNameAction) {
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(280))
+            nameAction = action
+        }
+    }
+
+    private func presentUpload(_ targetFolder: String) {
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(280))
+            uploadTarget = WikiUploadTarget(folder: targetFolder)
+        }
+    }
+
+    private func share(_ attachment: WikiAttachmentSummary) {
+        Task {
+            do {
+                sharedFile = try await model.download(path: attachment.path)
+            } catch {
+                shareError = WikiFileErrorMapping.message(for: error)
+            }
+        }
     }
 
     private var header: some View {
@@ -106,6 +191,8 @@ struct WikiDomainScreen: View {
                     folderRow(node, level: row.level)
                 case .note(let note):
                     noteRow(note, level: row.level)
+                case .attachment(let attachment):
+                    attachmentRow(attachment, level: row.level)
                 }
             }
         }
@@ -148,6 +235,16 @@ struct WikiDomainScreen: View {
                 Label("在「\(node.name)」里新建笔记", systemImage: "square.and.pencil")
             }
             Button {
+                presentNameAction(.newFolder(parent: node.path))
+            } label: {
+                Label("新建子文件夹", systemImage: "folder.badge.plus")
+            }
+            Button {
+                presentUpload(node.path)
+            } label: {
+                Label("上传到这里", systemImage: "square.and.arrow.up")
+            }
+            Button {
                 withAnimation(.snappy) {
                     if expanded {
                         model.collapseAll(in: node.path)
@@ -161,7 +258,99 @@ struct WikiDomainScreen: View {
                     menuSymbol: expanded ? "anthropicon.caretDown" : "anthropicon.caretRight"
                 )
             }
+            Divider()
+            Button {
+                presentNameAction(.rename(path: node.path, currentName: node.name))
+            } label: {
+                Label("重命名", systemImage: "pencil")
+            }
+            Button {
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(280))
+                    moveTarget = WikiMoveTarget(
+                        path: node.path,
+                        name: node.name,
+                        isDirectory: true
+                    )
+                }
+            } label: {
+                Label("移动到…", systemImage: "folder")
+            }
+            Button(role: .destructive) {
+                // Let the menu finish dismissing; the confirmation is otherwise
+                // swallowed (same beat as the other menus).
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(280))
+                    deleteTarget = WikiDeleteTarget(
+                        path: node.path,
+                        name: node.name,
+                        isDirectory: true
+                    )
+                }
+            } label: {
+                Label("删除", menuSymbol: "anthropicon.trash", destructive: true)
+            }
         }
+    }
+
+    private func attachmentRow(_ attachment: WikiAttachmentSummary, level: Int) -> some View {
+        Button {
+            previewTarget = WikiPreviewTarget(path: attachment.path, name: attachment.name)
+        } label: {
+            WikiAttachmentRowContent(attachment: attachment, level: level)
+        }
+        .buttonStyle(WikiPressStyle())
+        .contextMenu {
+            Button {
+                previewTarget = WikiPreviewTarget(path: attachment.path, name: attachment.name)
+            } label: {
+                Label("预览", systemImage: "eye")
+            }
+            Button {
+                share(attachment)
+            } label: {
+                Label("分享", systemImage: "square.and.arrow.up")
+            }
+            Button {
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(280))
+                    moveTarget = WikiMoveTarget(
+                        path: attachment.path,
+                        name: attachment.name,
+                        isDirectory: false
+                    )
+                }
+            } label: {
+                Label("移动到…", systemImage: "folder")
+            }
+            Button {
+                presentNameAction(
+                    .rename(path: attachment.path, currentName: attachment.name)
+                )
+            } label: {
+                Label("重命名", systemImage: "pencil")
+            }
+            Button(role: .destructive) {
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(280))
+                    deleteTarget = WikiDeleteTarget(
+                        path: attachment.path,
+                        name: attachment.name,
+                        isDirectory: false
+                    )
+                }
+            } label: {
+                Label("删除", menuSymbol: "anthropicon.trash", destructive: true)
+            }
+        }
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(WikiStyle.hairline(scheme))
+                .frame(height: 0.5)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(Text(attachment.name))
+        .accessibilityAddTraits(.isButton)
     }
 
     private func noteRow(_ note: WikiNoteSummary, level: Int) -> some View {
@@ -191,7 +380,11 @@ struct WikiDomainScreen: View {
                 // swallowed (same beat as the home screen's entries).
                 Task { @MainActor in
                     try? await Task.sleep(for: .milliseconds(280))
-                    pendingDelete = note
+                    deleteTarget = WikiDeleteTarget(
+                        path: note.path,
+                        name: note.title,
+                        isDirectory: false
+                    )
                 }
             } label: {
                 Label("删除", menuSymbol: "anthropicon.trash", destructive: true)
@@ -236,6 +429,7 @@ private struct WikiVisibleRow: Identifiable {
     enum Kind {
         case folder(WikiTreeNode)
         case note(WikiNoteSummary)
+        case attachment(WikiAttachmentSummary)
     }
 
     let id: String

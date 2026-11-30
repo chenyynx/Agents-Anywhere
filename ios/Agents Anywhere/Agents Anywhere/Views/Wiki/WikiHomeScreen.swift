@@ -12,9 +12,12 @@ struct WikiHomeScreen: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.shellTabVisible) private var shellTabVisible
     @State private var query = ""
-    /// Note waiting for the delete confirmation. Only notes can be deleted;
-    /// folders have no delete path in the connector.
-    @State private var pendingDelete: WikiNoteSummary?
+    @State private var deleteTarget: WikiDeleteTarget?
+    @State private var nameAction: WikiNameAction?
+    @State private var moveTarget: WikiMoveTarget?
+    @State private var previewTarget: WikiPreviewTarget?
+    @State private var sharedFile: WorkspaceDownloadedFile?
+    @State private var shareError: String?
 
     private var searching: Bool {
         !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -84,7 +87,58 @@ struct WikiHomeScreen: View {
             placement: .navigationBarDrawer(displayMode: .always),
             prompt: String(localized: "搜索笔记")
         )
-        .wikiDeleteNoteConfirmation(model: model, note: $pendingDelete)
+        .wikiDeleteConfirmation(model: model, target: $deleteTarget)
+        .sheet(item: $nameAction) { action in
+            WikiNameSheet(model: model, action: action) { _ in }
+        }
+        .sheet(item: $moveTarget) { target in
+            WikiFolderPickerSheet(
+                model: model,
+                sourcePath: target.path,
+                isDirectory: target.isDirectory
+            ) { destination in
+                Task { _ = await model.moveItem(path: target.path, to: destination) }
+            }
+        }
+        .sheet(item: $previewTarget) { target in
+            WikiFilePreviewSheet(model: model, path: target.path, name: target.name)
+        }
+        .sheet(item: $sharedFile) { file in
+            WorkspaceFileActivitySheet(file: file) { error in
+                sharedFile = nil
+                if let error { shareError = error }
+            }
+        }
+        .alert(
+            String(localized: "没能分享"),
+            isPresented: Binding(
+                get: { shareError != nil },
+                set: { presented in
+                    if !presented { shareError = nil }
+                }
+            )
+        ) {
+            Button(String(localized: "好"), role: .cancel) { shareError = nil }
+        } message: {
+            Text(shareError ?? "")
+        }
+    }
+
+    private func presentNameAction(_ action: WikiNameAction) {
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(280))
+            nameAction = action
+        }
+    }
+
+    private func share(_ attachment: WikiAttachmentSummary) {
+        Task {
+            do {
+                sharedFile = try await model.download(path: attachment.path)
+            } catch {
+                shareError = WikiFileErrorMapping.message(for: error)
+            }
+        }
     }
 
     // MARK: - Index
@@ -113,7 +167,19 @@ struct WikiHomeScreen: View {
                             node: node,
                             scheme: scheme,
                             action: { path.append(.domain(node.path)) },
-                            onCompose: onCompose
+                            onCompose: onCompose,
+                            onRename: {
+                                presentNameAction(
+                                    .rename(path: node.path, currentName: node.name)
+                                )
+                            },
+                            onDelete: {
+                                deleteTarget = WikiDeleteTarget(
+                                    path: node.path,
+                                    name: node.name,
+                                    isDirectory: true
+                                )
+                            }
                         )
                     }
 
@@ -129,11 +195,17 @@ struct WikiHomeScreen: View {
                                 path.append(.note(note.path))
                             },
                             onDelete: {
-                                pendingDelete = note
+                                deleteTarget = WikiDeleteTarget(
+                                    path: note.path,
+                                    name: note.title,
+                                    isDirectory: false
+                                )
                             }
                         )
                     }
                 }
+
+                rootAttachments
             }
 
             WikiCountsFooter(model: model)
@@ -141,6 +213,90 @@ struct WikiHomeScreen: View {
         // Match the column gap to the outer gutters: the old 28/12 pair read
         // as a narrow middle between wide sides.
         .padding(.horizontal, 8)
+    }
+
+    /// Root-level attachments, below the card grid. Folder attachments live on
+    /// their domain page; this keeps a file uploaded to the vault root visible.
+    @ViewBuilder private var rootAttachments: some View {
+        let items = model.files(in: "")
+        if !items.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                    Text("附件")
+                        .font(WikiStyle.font(13, weight: .medium))
+                        .foregroundStyle(WikiStyle.header(scheme))
+                    Text(String(format: String(localized: "%lld 个文件"), items.count))
+                        .font(WikiStyle.mono(10))
+                        .foregroundStyle(WikiStyle.secondary(scheme).opacity(0.7))
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 4)
+
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(items) { attachment in
+                        Button {
+                            previewTarget = WikiPreviewTarget(
+                                path: attachment.path,
+                                name: attachment.name
+                            )
+                        } label: {
+                            WikiAttachmentRowContent(attachment: attachment)
+                        }
+                        .buttonStyle(WikiPressStyle())
+                        .contextMenu { attachmentMenu(attachment) }
+                        if attachment.id != items.last?.id {
+                            Rectangle()
+                                .fill(WikiStyle.hairline(scheme))
+                                .frame(height: 0.5)
+                        }
+                    }
+                }
+                .padding(.horizontal, 12)
+                .background { WikiPaperCard(scheme: scheme, ruled: false, grain: false) }
+            }
+        }
+    }
+
+    @ViewBuilder private func attachmentMenu(_ attachment: WikiAttachmentSummary) -> some View {
+        Button {
+            previewTarget = WikiPreviewTarget(path: attachment.path, name: attachment.name)
+        } label: {
+            Label("预览", systemImage: "eye")
+        }
+        Button {
+            share(attachment)
+        } label: {
+            Label("分享", systemImage: "square.and.arrow.up")
+        }
+        Button {
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(280))
+                moveTarget = WikiMoveTarget(
+                    path: attachment.path,
+                    name: attachment.name,
+                    isDirectory: false
+                )
+            }
+        } label: {
+            Label("移动到…", systemImage: "folder")
+        }
+        Button {
+            presentNameAction(.rename(path: attachment.path, currentName: attachment.name))
+        } label: {
+            Label("重命名", systemImage: "pencil")
+        }
+        Button(role: .destructive) {
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(280))
+                deleteTarget = WikiDeleteTarget(
+                    path: attachment.path,
+                    name: attachment.name,
+                    isDirectory: false
+                )
+            }
+        } label: {
+            Label("删除", menuSymbol: "anthropicon.trash", destructive: true)
+        }
     }
 
     /// The page is the vault's root layer: its own folders and root files,
@@ -196,7 +352,11 @@ struct WikiHomeScreen: View {
                             Button(role: .destructive) {
                                 Task { @MainActor in
                                     try? await Task.sleep(for: .milliseconds(280))
-                                    pendingDelete = note
+                                    deleteTarget = WikiDeleteTarget(
+                                        path: note.path,
+                                        name: note.title,
+                                        isDirectory: false
+                                    )
                                 }
                             } label: {
                                 Label("删除", menuSymbol: "anthropicon.trash", destructive: true)
@@ -317,6 +477,9 @@ struct WikiDomainCard: View {
     /// Long-press "new note in this folder". The home delays before presenting
     /// the composer, like the folder rows' context menus.
     let onCompose: (String) -> Void
+    /// Long-press rename/delete for the top-level folder itself.
+    var onRename: (() -> Void)? = nil
+    var onDelete: (() -> Void)? = nil
 
     private var previews: [String] {
         if !node.notes.isEmpty {
@@ -415,6 +578,21 @@ struct WikiDomainCard: View {
                 }
             } label: {
                 Label("在「\(node.name)」里新建笔记", systemImage: "square.and.pencil")
+            }
+            if let onRename {
+                Button(action: onRename) {
+                    Label("重命名", systemImage: "pencil")
+                }
+            }
+            if let onDelete {
+                Button(role: .destructive) {
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(280))
+                        onDelete()
+                    }
+                } label: {
+                    Label("删除", menuSymbol: "anthropicon.trash", destructive: true)
+                }
             }
         }
         .accessibilityElement(children: .ignore)

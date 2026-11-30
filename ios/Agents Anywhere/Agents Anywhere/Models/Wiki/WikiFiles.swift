@@ -125,7 +125,7 @@ nonisolated enum WikiTrashParser {
             guard !relative.isEmpty else { continue }
             files.append((relative, file.name, file.size))
         }
-        var dirs = (result.dirs ?? []).map { normalize($0.relativePath) }
+        let dirs = (result.dirs ?? []).map { normalize($0.relativePath) }
             .filter { !$0.isEmpty }
 
         let batchDirectories = Set(dirs.filter { !$0.contains("/") && batchDate($0) != nil })
@@ -181,10 +181,10 @@ nonisolated enum WikiTrashParser {
         for dir in emptyDirectories {
             let parts = dir.split(separator: "/").map(String.init)
             guard let first = parts.first else { continue }
-            // Skip a directory that is only an ancestor of an already-listed
-            // empty directory.
+            // Keep only the shallowest empty directory: a trashed empty folder
+            // should be one row, not a row per nested empty child.
             if emptyDirectories.contains(where: { other in
-                other != dir && other.hasPrefix(dir + "/")
+                other != dir && dir.hasPrefix(other + "/")
             }) {
                 continue
             }

@@ -33,6 +33,7 @@ import { Switch } from "@/components/ui/switch"
 import { MonacoCodeView, type MonacoCodeViewApi } from "@/components/monaco-code-view"
 import { EmbeddedPreviewHeader } from "@/components/embedded-preview-header"
 import { ImageCanvas } from "@/components/image-canvas"
+import { isApiError } from "@/lib/api/errors"
 import { filePreviewLocation, type FilePreviewLocation } from "@/lib/file-preview-location"
 import { openNativeFilePreviewWindow } from "@/lib/file-preview-window"
 import { dashboardApi } from "@/features/dashboard/api"
@@ -570,7 +571,8 @@ export function FilePreviewSurface({
       return true
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err)
-      setSaveError(message.includes("412") ? t("saveConflict") : message)
+      const stale = isApiError(err) && (err.status === 412 || err.code === "stale")
+      setSaveError(stale || message.includes("412") ? t("saveConflict") : message)
       return false
     } finally {
       setSaving(false)

@@ -1,11 +1,12 @@
-# Wiki（M1，实施中）
+# Wiki（M1 + 实时 A 切片）
 
 Wiki 是一个由 connector 主机拥有的 markdown 文件夹。文件是唯一真源；
 手机端只做浏览、编辑和本地显示，不产生第二份正本。
 
 本期没有独立的 `/wiki` 资源：iOS 直接使用 connector 的 workspace 文件接口，
-并新增了文件操作（walk/mkdir/move/trash/delete/upload）。实时 watcher、服务端
-库注册表和 MCP 在后续里程碑。
+并新增了文件操作（walk/mkdir/move/trash/delete/upload）与目录监听。
+实时事件只是“有变化”的提示，手机收到后仍做一次全量 walk；服务端库注册表
+和 MCP 在后续里程碑。
 
 ## 复用的接口
 
@@ -192,6 +193,79 @@ Wiki 是一个由 connector 主机拥有的 markdown 文件夹。文件是唯一
 
 Server 只做参数校验和转发，分块规则由 connector 执行。
 
+## 实时变更（A 切片）
+
+### `fs.watch`（Server → connector RPC，内部接口）
+
+开始或续租一个库目录的监听。同一个规范化目录只保留一个 watcher；重复调用
+只续租，不重复监听。
+
+```json
+{ "root": "~/AgentsAnywhere/wiki", "path": "~/AgentsAnywhere/wiki", "leaseSeconds": 90 }
+```
+
+返回 `{ "path": "<规范化绝对路径>", "watching": true, "already": false }`。
+`path` 是 connector 解析后的真实目录（展开 `~`、符号链接），后续
+`fs.changed` 用它标识是哪个库。`root` 必须是绝对路径或以 `~` 开头；
+裸相对路径会被 `/ws-ticket` 以 422 拒绝（否则 connector 会把它拼成
+`<root>/<root>`，socket 健康但永远没有提示）。
+
+- 租约：`leaseSeconds` 默认 90，范围 30–600；超过租约没有再次 `fs.watch`
+  的 watcher 由 connector 自行停止（巡检间隔 30 秒，所以实际最迟约 120 秒）。
+  多 Server worker 各自续租不会互相关掉 watcher；进程崩溃后 watcher 也会
+  随租约自行停止。
+- `fs.unwatch` 立即停止（`{ "path": ..., "stopped": true }`）；Server 正常
+  路径不依赖它，只用租约，避免 A worker 停掉 B worker 仍在用的 watcher。
+- 每个 connector 最多 16 个目录 watcher；超限返回错误。
+- 忽略规则与 `fs.walk` 一致：任何层级以 `.` 开头的名字、`.trash`、
+  `node_modules`。原生通知由 `watchfiles`（Rust notify / inotify / FSEvents）
+  提供；网络文件系统不发通知时靠手机端每 10 分钟的全量兜底。
+
+### `fs.changed`（connector → Server 通知）
+
+防抖 300 ms 后发送；同一窗口内的多次写入合并成一条。
+
+```json
+{
+  "path": "/home/user/AgentsAnywhere/wiki",
+  "root": "~/AgentsAnywhere/wiki",
+  "kind": "changes",
+  "paths": ["笔记/A.md", "附件/photo.jpg"],
+  "count": 2,
+  "at": "2026-11-30T12:00:00Z"
+}
+```
+
+- `paths` 是相对 `path` 的 POSIX 路径，最多 64 条，按字典序；
+- 一个窗口超过 64 条、或 watcher 自身出错（目录被移走、inotify 溢出）时，
+  `kind` 为 `resync` 且 `paths` 为空——客户端必须全量重扫；
+- 事件可能重复、可能丢失、没有顺序保证；它不是数据，只是提示。
+
+### `GET /connectors/{id}/wiki/ws?root=&ticket=`
+
+一个库的变更提示 socket。ticket 通过 `POST /ws-ticket` 获取，scope 为
+`{ "wiki": true, "connectorId": "<id>", "root": "<库根>" }`；socket 连接时
+`root` 必须与签发时的值逐字一致。服务端校验 connector 属于该用户。
+
+帧：
+
+```json
+{ "type": "wiki.subscribed", "serverTime": "2026-11-30T12:00:00Z" }
+{ "type": "wiki.changed", "kind": "changes", "paths": ["笔记/A.md"], "count": 1, "at": "..." }
+{ "type": "keepalive", "serverTime": "2026-11-30T12:00:00Z" }
+```
+
+`wiki.subscribed` 是握手后的第一帧：客户端用它确认“socket 真的通了”，
+并清空重连退避；keepalive 在客户端解码层被过滤，不承担这个作用。
+
+- keepalive 每 15 秒一次；客户端 45 秒收不到任何帧即重连；
+- 第一个客户端连上时 Server 会立即调用 `fs.watch`，之后每 30 秒续租一次；
+- connector 重启会丢掉所有 watcher；Server 的定期续租发现 `already: false`
+  时会给该库的所有连接补发一条 `resync`（重启期间的变化谁都没看见）；
+- 客户端断开不立即 `fs.unwatch`，watcher 由租约回收；
+- 旧 Server 不识别 `wiki` scope，`/ws-ticket` 会返回 422；客户端应退回
+  仅“切回 tab 时刷新 + 10 分钟兜底”，不影响 Wiki 本体的读写。
+
 ## iOS 侧
 
 - 库注册表在手机本地（`aa.wiki.vaults.v1`），记录 connector、绝对路径、
@@ -210,6 +284,15 @@ Server 只做参数校验和转发，分块规则由 connector 执行。
   回收站列表，也不会把隐藏半成品留在库目录。
 - 模板由 connector 在创建时确定性写入：目录 + 使用说明 + AGENTS.md +
   笔记模板；写入失败不会覆盖已有文件。
+- 实时：只有「Wiki tab 可见 + App 前台 + 当前库存在 + 开关开着」时才订阅
+  `wiki/ws`。事件按 400 ms 窗口合并后触发一次全量 `fs.walk`；重连退避
+  2/4/8/16/30 秒；另有 10 分钟全量兜底。笔记页在编辑中收到与本文相关的
+  外部变更时只显示顶部「设备上的文件已更新」提示，点「重新加载」才放弃
+  草稿；非编辑态在本笔记变更（或 resync）时自动重读正文与反向链接
+  （其他笔记的改动不重读正文，避免每次外部写入都做一遍全库链接 walk）。
+  内部开关
+  `aa.wiki.realtime.enabled`（无 UI，默认开）只停 socket 与兜底，不影响
+  手动刷新；改动在下次 tab 可见时生效。
 
 ## 已知限制
 

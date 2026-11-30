@@ -58,10 +58,22 @@ Server 新增对应薄接口：
 
 ### M2：实时与多端
 
-- connector 目录监听（独立线程、200ms 防抖、hash 去重）；
-- server 事件日志 + WebSocket 推送（事件只带元数据，正文走 HTTP）；
-- 手机增量同步、离线只读状态、冲突三选一；
-- 服务端库注册表（跨设备可见）、离线编辑队列。
+**A 切片（已实现，待部署 + 真机）**：只推“有变化”的提示，不做增量正文。
+
+- connector：`watchfiles` 原生监听 + 300ms 防抖 + 租约（90s，30s 续租）
+  + 忽略 `.trash`/隐藏名/`node_modules`；超过 64 条或 watcher 出错发
+  `resync`；
+- server：`WikiWatchBroker`（Redis pubsub 跨 worker）+ `/connectors/{id}/wiki/ws`
+  + `wiki` ticket scope；`fs.changed` 只做 fanout，不落库；
+- iOS：tab 可见/前台才订阅，400ms 合并后全量 `fs.walk`，重连退避
+  2s→30s，10 分钟兜底；编辑中只提示不覆盖草稿；开关
+  `aa.wiki.realtime.enabled` 默认开。
+
+**后续 B 切片**：
+
+- 离线写队列 + 冲突三选一；
+- 服务端库注册表（跨设备可见）；
+- 增量正文同步（当前每次全量 walk；文件数到数千时再评估）。
 
 ### M3：对外开放
 

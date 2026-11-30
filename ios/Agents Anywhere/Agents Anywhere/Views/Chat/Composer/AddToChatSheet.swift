@@ -20,6 +20,13 @@ struct AddToChatSheet: View {
     var onApply: () async -> Bool = { true }
     var applyError: () -> String? = { nil }
     var sessionChat: SessionChatModel?
+    /// Wiki reuses this sheet as its attachment picker; chat keeps the default.
+    var title: String = String(localized: "添加到会话")
+    /// False hides the model/permission/connector/takeover rows that only
+    /// belong to a chat composer.
+    var showsSessionOptions = true
+    /// The Wiki wrapper needs the sheet to stay up until its upload finishes.
+    var dismissAfterRecentPhotos = true
 
     @State private var pendingTakeover: Bool?
     @State private var isApplying = false
@@ -58,48 +65,50 @@ struct AddToChatSheet: View {
                         row(icon: "anthropicon.fileAdd", title: String(localized: "添加文件"),
                             value: nil, enabled: canAttach, action: onFiles)
                     }
-                    card {
-                        VStack(spacing: 0) {
-                            // Lucide boxes, stroked to the row's weight
-                            // (pp 2026-11-19). The other rows keep Anthropicons;
-                            // the stroke override keeps this one in family.
-                            row(icon: "boxes", title: String(localized: "模型"),
-                                // The effort has its own row now; the model row
-                                // shows the model name only.
-                                value: settings.model?.option.title ?? String(localized: "默认模型"),
-                                enabled: canSelectModel && !settings.catalog.models.isEmpty) {
-                                path.append(.models)
-                            }
-                            // Official puts the reasoning effort on its own row
-                            // under the model row, separated by a hairline.
-                            if showsEffortRow {
-                                Divider()
-                                    .padding(.leading, ChatSheetMetrics.dividerLeadingInset)
-                                    .padding(.trailing, ChatSheetMetrics.dividerTrailingInset)
-                                row(icon: "anthropicon.extendedThinking",
-                                    title: String(localized: "思考强度"),
-                                    value: settings.reasoning?.title ?? String(localized: "默认"),
-                                    enabled: canSelectModel) {
-                                    path.append(.efforts)
+                    if showsSessionOptions {
+                        card {
+                            VStack(spacing: 0) {
+                                // Lucide boxes, stroked to the row's weight
+                                // (pp 2026-11-19). The other rows keep Anthropicons;
+                                // the stroke override keeps this one in family.
+                                row(icon: "boxes", title: String(localized: "模型"),
+                                    // The effort has its own row now; the model row
+                                    // shows the model name only.
+                                    value: settings.model?.option.title ?? String(localized: "默认模型"),
+                                    enabled: canSelectModel && !settings.catalog.models.isEmpty) {
+                                    path.append(.models)
+                                }
+                                // Official puts the reasoning effort on its own row
+                                // under the model row, separated by a hairline.
+                                if showsEffortRow {
+                                    Divider()
+                                        .padding(.leading, ChatSheetMetrics.dividerLeadingInset)
+                                        .padding(.trailing, ChatSheetMetrics.dividerTrailingInset)
+                                    row(icon: "anthropicon.extendedThinking",
+                                        title: String(localized: "思考强度"),
+                                        value: settings.reasoning?.title ?? String(localized: "默认"),
+                                        enabled: canSelectModel) {
+                                        path.append(.efforts)
+                                    }
                                 }
                             }
                         }
-                    }
-                    card {
-                        row(icon: "anthropicon.fastforward", title: String(localized: "权限"),
-                            value: settings.permission?.title ?? String(localized: "默认"),
-                            enabled: canSelectPermission && !settings.catalog.permissions.isEmpty) {
-                            path.append(.permissions)
+                        card {
+                            row(icon: "anthropicon.fastforward", title: String(localized: "权限"),
+                                value: settings.permission?.title ?? String(localized: "默认"),
+                                enabled: canSelectPermission && !settings.catalog.permissions.isEmpty) {
+                                path.append(.permissions)
+                            }
                         }
+                        card {
+                            // Chat-side entry reuses the shared connector screens
+                            // inside this sheet (official `Surface.chatComposer`);
+                            // it never routes through Settings.
+                            row(icon: "anthropicon.connectors", title: String(localized: "连接器"),
+                                value: nil, enabled: true) { path.append(.connectors) }
+                        }
+                        takeoverCard
                     }
-                    card {
-                        // Chat-side entry reuses the shared connector screens
-                        // inside this sheet (official `Surface.chatComposer`);
-                        // it never routes through Settings.
-                        row(icon: "anthropicon.connectors", title: String(localized: "连接器"),
-                            value: nil, enabled: true) { path.append(.connectors) }
-                    }
-                    takeoverCard
                     if !canAttach {
                         Text(String(localized: "当前运行状态不支持添加附件"))
                             .font(.system(size: 13))
@@ -126,7 +135,7 @@ struct AddToChatSheet: View {
             .toolbar {
                 SheetCloseToolbar { dismiss() }
                 ToolbarItem(placement: .principal) {
-                    Text(String(localized: "添加到会话"))
+                    Text(title)
                         .font(.system(size: 17, weight: .semibold))
                         .foregroundStyle(AppTheme.composerControlGlyph(colorScheme))
                 }
@@ -274,7 +283,7 @@ struct AddToChatSheet: View {
             selectedPhotoIDs.removeAll()
             guard !payloads.isEmpty else { return }
             onRecentPhotos(payloads)
-            dismiss()
+            if dismissAfterRecentPhotos { dismiss() }
         }
     }
 

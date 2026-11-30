@@ -1,262 +1,204 @@
 import SwiftUI
 import PhotosUI
+import UIKit
 import UniformTypeIdentifiers
 
-/// Attachment picker for the note editor: choose from Photos or Files, upload
-/// into the vault, then hand the editor the Markdown to insert.
-///
-/// Uploads run one file at a time through `WikiModel.uploadForEditor`, which
-/// creates the target folder and resolves name clashes (`名字 2.ext`); the
-/// returned vault-relative path is what goes into the Markdown, so inserted
-/// links keep working even when the upload renamed the file.
+/// Wiki's attachment picker is the same sheet as the chat composer's
+/// "添加到会话": camera + recents + add-file + the black bottom action.
+/// Only the chat-only rows (model, permission, connector, takeover) are
+/// hidden; the upload result becomes Markdown in the note.
 struct WikiAttachmentPicker: View {
     let model: WikiModel
     let folder: String
     var onInsert: (String) -> Void
 
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.colorScheme) private var scheme
     @State private var photoItems: [PhotosPickerItem] = []
-    @State private var showsFileImporter = false
-    @State private var isBusy = false
+    @State private var showsPhotos = false
+    @State private var showsFiles = false
+    @State private var showsCamera = false
     @State private var errorText: String?
+    @State private var isWorking = false
 
-    init(
-        model: WikiModel,
-        folder: String = "附件",
-        onInsert: @escaping (String) -> Void
-    ) {
-        self.model = model
-        self.folder = folder
-        self.onInsert = onInsert
-    }
-
-    private var folderLabel: String {
-        folder.isEmpty ? String(localized: "库根目录") : folder
-    }
+    private var canAttach: Bool { !isWorking }
 
     var body: some View {
-        NavigationStack {
-            VStack(alignment: .leading, spacing: 14) {
-                header
-                pickers
-                if isBusy {
-                    HStack(spacing: 8) {
-                        ProgressView()
-                        Text("正在上传")
-                            .font(WikiStyle.font(13))
-                            .foregroundStyle(WikiStyle.secondary(scheme))
-                    }
-                    .padding(.horizontal, WikiStyle.inset)
-                }
-                if let errorText {
-                    Text(errorText)
-                        .font(WikiStyle.font(12))
-                        .foregroundStyle(WikiStyle.rose(scheme))
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, WikiStyle.inset)
-                }
-                Spacer(minLength: 0)
-            }
-            .padding(.top, 8)
-            .background(WikiStyle.background(scheme).ignoresSafeArea())
-            .navigationTitle(String(localized: "上传文件"))
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { SheetCloseToolbar { dismiss() } }
+        AddToChatSheet(
+            settings: ConversationSettings(),
+            onPhotos: { showsPhotos = true },
+            onFiles: { showsFiles = true },
+            onCamera: { showsCamera = true },
+            onRecentPhotos: { payloads in
+                Task { await upload(payloads.map(Self.photoFile)) }
+            },
+            maxPhotoSelection: 20,
+            canAttach: canAttach,
+            canSelectModel: false,
+            canSelectPermission: false,
+            title: String(localized: "添加到笔记"),
+            showsSessionOptions: false,
+            dismissAfterRecentPhotos: false
+        )
+        .disabled(isWorking)
+        .photosPicker(
+            isPresented: $showsPhotos,
+            selection: $photoItems,
+            maxSelectionCount: 20,
+            matching: .images
+        )
+        .onChange(of: photoItems) { _, items in
+            guard !items.isEmpty else { return }
+            Task { await loadPhotos(items) }
         }
         .fileImporter(
-            isPresented: $showsFileImporter,
+            isPresented: $showsFiles,
             allowedContentTypes: [.item],
             allowsMultipleSelection: true
         ) { result in
             switch result {
             case let .success(urls):
-                importFiles(urls)
+                Task { await loadFiles(urls) }
             case let .failure(error):
                 errorText = error.localizedDescription
             }
         }
-        .onChange(of: photoItems) { _, selection in
-            importPhotos(selection)
-        }
-        .appSheetPresentation(.compact)
-        .interactiveDismissDisabled(isBusy)
-    }
-
-    // MARK: - Chrome
-
-    private var header: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text("上传到")
-                .font(WikiStyle.font(11))
-                .foregroundStyle(WikiStyle.secondary(scheme))
-            Text(folderLabel)
-                .font(WikiStyle.font(15, weight: .medium))
-                .foregroundStyle(WikiStyle.ink(scheme))
-                .lineLimit(1)
-                .truncationMode(.middle)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, WikiStyle.inset)
-    }
-
-    private var pickers: some View {
-        HStack(spacing: 10) {
-            PhotosPicker(
-                selection: $photoItems,
-                maxSelectionCount: 20,
-                matching: .images
-            ) {
-                pickerLabel(String(localized: "从相册选择"), symbol: "photo.on.rectangle")
+        .fullScreenCover(isPresented: $showsCamera) {
+            CameraPicker { image in
+                showsCamera = false
+                guard let data = image.jpegData(compressionQuality: 0.9) else {
+                    errorText = String(localized: "上传失败")
+                    return
+                }
+                Task {
+                    await upload([
+                        WikiUploadFile(
+                            name: WikiPathName.editorSafeName(
+                                "照片 \(Self.timestamp()).jpg"
+                            ),
+                            data: data
+                        )
+                    ])
+                }
             }
-            .disabled(isBusy)
-
-            Button {
-                showsFileImporter = true
-            } label: {
-                pickerLabel(String(localized: "从文件选择"), symbol: "folder")
-            }
-            .buttonStyle(.plain)
-            .disabled(isBusy)
+            .ignoresSafeArea()
         }
-        .padding(.horizontal, WikiStyle.inset)
-    }
-
-    private func pickerLabel(_ title: String, symbol: String) -> some View {
-        HStack(spacing: 6) {
-            Image(systemName: symbol)
-                .font(.system(size: 13, weight: .medium))
-            Text(title)
-                .font(WikiStyle.font(13, weight: .medium))
+        .alert(String(localized: "上传失败"), isPresented: errorBinding) {
+            Button(String(localized: "OK"), role: .cancel) { errorText = nil }
+        } message: {
+            Text(errorText ?? "")
         }
-        .foregroundStyle(WikiStyle.ink(scheme))
-        .frame(maxWidth: .infinity, minHeight: 42)
-        .background {
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(WikiStyle.chip(scheme).opacity(0.7))
-        }
-        .contentShape(.rect)
-        .opacity(isBusy ? 0.45 : 1)
     }
 
     // MARK: - Photos
 
-    private func importPhotos(_ selection: [PhotosPickerItem]) {
-        guard !selection.isEmpty, !isBusy else { return }
-        isBusy = true
-        errorText = nil
-        Task {
-            var files: [WikiUploadFile] = []
-            var readError: String?
-            let stamp = Self.timestamp()
-            for (index, item) in selection.enumerated() {
-                do {
-                    guard let data = try await item.loadTransferable(type: Data.self) else {
-                        continue
-                    }
-                    if !WikiUploadPlan.isValid(size: data.count) {
-                        readError = String(
-                            format: String(localized: "「%@」超过 100 MB，无法上传。"),
-                            "照片 \(stamp)"
-                        )
-                        continue
-                    }
-                    let ext = item.supportedContentTypes.first?.preferredFilenameExtension ?? "jpg"
-                    let suffix = index == 0 ? "" : " \(index + 1)"
-                    files.append(
-                        WikiUploadFile(
-                            name: WikiPathName.editorSafeName("照片 \(stamp)\(suffix).\(ext)"),
-                            data: data
-                        )
-                    )
-                } catch {
-                    readError = error.localizedDescription
+    private func loadPhotos(_ items: [PhotosPickerItem]) async {
+        photoItems = []
+        let stamp = Self.timestamp()
+        var files: [WikiUploadFile] = []
+        for (index, item) in items.enumerated() {
+            do {
+                guard let data = try await item.loadTransferable(type: Data.self) else {
+                    continue
                 }
+                guard WikiUploadPlan.isValid(size: data.count) else {
+                    errorText = String(
+                        format: String(localized: "「%@」超过 100 MB，无法上传。"),
+                        "照片 \(stamp)"
+                    )
+                    continue
+                }
+                let ext = item.supportedContentTypes.first?.preferredFilenameExtension ?? "jpg"
+                let suffix = index == 0 ? "" : " \(index + 1)"
+                files.append(
+                    WikiUploadFile(
+                        name: WikiPathName.editorSafeName("照片 \(stamp)\(suffix).\(ext)"),
+                        data: data
+                    )
+                )
+            } catch {
+                errorText = error.localizedDescription
             }
-            photoItems = []
-            if files.isEmpty {
-                isBusy = false
-                errorText = readError ?? String(localized: "上传失败")
-                return
-            }
-            await upload(files, earlierError: readError)
         }
+        if files.isEmpty {
+            return
+        }
+        await upload(files)
+    }
+
+    private static func photoFile(_ data: Data) -> WikiUploadFile {
+        // Recent-photo batches share one timestamp; the random suffix keeps
+        // two same-second picks from fighting over one name.
+        let suffix = UUID().uuidString.prefix(4)
+        return WikiUploadFile(
+            name: WikiPathName.editorSafeName("照片 \(timestamp())-\(suffix).jpg"),
+            data: data
+        )
     }
 
     // MARK: - Files
 
-    private func importFiles(_ urls: [URL]) {
-        guard !urls.isEmpty, !isBusy else { return }
-        isBusy = true
-        errorText = nil
-        Task {
-            var files: [WikiUploadFile] = []
-            var readError: String?
-            for url in urls {
-                let accessing = url.startAccessingSecurityScopedResource()
-                defer {
-                    if accessing { url.stopAccessingSecurityScopedResource() }
-                }
-                do {
-                    let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize
-                    if let size, size > WikiUploadLimits.maxFileSize {
-                        readError = String(
-                            format: String(localized: "「%@」超过 100 MB，无法上传。"),
-                            url.lastPathComponent
-                        )
-                        continue
-                    }
-                    // Large files must not block the main thread while the
-                    // sheet animates; the security scope stays open until the
-                    // read finishes.
-                    let data = try await Task.detached(priority: .userInitiated) {
-                        try Data(contentsOf: url)
-                    }.value
-                    files.append(
-                        WikiUploadFile(
-                            name: WikiPathName.editorSafeName(url.lastPathComponent),
-                            data: data
-                        )
+    private func loadFiles(_ urls: [URL]) async {
+        var files: [WikiUploadFile] = []
+        for url in urls {
+            let accessing = url.startAccessingSecurityScopedResource()
+            defer {
+                if accessing { url.stopAccessingSecurityScopedResource() }
+            }
+            do {
+                let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize
+                if let size, size > WikiUploadLimits.maxFileSize {
+                    errorText = String(
+                        format: String(localized: "「%@」超过 100 MB，无法上传。"),
+                        url.lastPathComponent
                     )
-                } catch {
-                    readError = error.localizedDescription
+                    continue
                 }
+                // Large files must not block the main thread while the sheet
+                // animates; the security scope stays open until the read ends.
+                let data = try await Task.detached(priority: .userInitiated) {
+                    try Data(contentsOf: url)
+                }.value
+                files.append(
+                    WikiUploadFile(
+                        name: WikiPathName.editorSafeName(url.lastPathComponent),
+                        data: data
+                    )
+                )
+            } catch {
+                errorText = error.localizedDescription
             }
-            if files.isEmpty {
-                isBusy = false
-                errorText = readError ?? String(localized: "上传失败")
-                return
-            }
-            await upload(files, earlierError: readError)
         }
+        if files.isEmpty {
+            return
+        }
+        await upload(files)
     }
 
     // MARK: - Upload
 
-    private func upload(_ files: [WikiUploadFile], earlierError: String?) async {
+    private func upload(_ files: [WikiUploadFile]) async {
+        guard !isWorking else { return }
+        isWorking = true
+        errorText = nil
         var markdown: [String] = []
-        var failureCount = 0
         var firstError: String?
 
         for file in files {
             if Task.isCancelled { break }
             if let path = await model.uploadForEditor(file, folder: folder) {
                 markdown.append(insertion(for: path, fallbackName: file.name))
-            } else {
-                failureCount += 1
-                if firstError == nil { firstError = model.errorMessage }
+            } else if firstError == nil {
+                firstError = model.errorMessage
             }
         }
 
-        isBusy = false
-        // Successful files still belong in the note; a failed sibling must not
-        // discard them.
+        isWorking = false
         for value in markdown {
             onInsert(value)
         }
 
-        if markdown.isEmpty || failureCount > 0 {
-            errorText = firstError ?? earlierError ?? String(localized: "上传失败")
+        if let firstError {
+            errorText = firstError
         } else {
             dismiss()
         }
@@ -269,6 +211,10 @@ struct WikiAttachmentPicker: View {
             return WikiMarkdownEditing.imageMarkdown(path: path, alt: displayName)
         }
         return WikiMarkdownEditing.fileLinkMarkdown(path: path, name: displayName)
+    }
+
+    private var errorBinding: Binding<Bool> {
+        Binding(get: { errorText != nil }, set: { if !$0 { errorText = nil } })
     }
 
     private static func timestamp() -> String {

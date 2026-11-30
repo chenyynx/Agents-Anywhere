@@ -26389,6 +26389,64 @@
         }
       }
     },
+    "%lld 篇 · %lld 个文件 · %lld 个文件夹" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld note · %lld file · %lld folder"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld notes · %lld files · %lld folders"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld 篇 · %lld 个文件 · %lld 个文件夹"
+          }
+        }
+      }
+    },
+    "%lld 个文件夹 · %lld 篇笔记" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld folder · %lld note"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld folders · %lld notes"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld 个文件夹 · %lld 篇笔记"
+          }
+        }
+      }
+    },
     "删除失败" : {
       "extractionState" : "manual",
       "localizations" : {

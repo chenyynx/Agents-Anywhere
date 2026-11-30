@@ -197,11 +197,18 @@ struct WikiDomainScreen: View {
     }
 
     private var header: some View {
-        HStack(spacing: 6) {
+        let fileCount = model.subtreeAttachmentCount(in: folder)
+        return HStack(spacing: 6) {
             Text("\(model.subtreeNoteCount(in: folder)) 篇")
             Circle()
                 .fill(WikiStyle.secondary(scheme).opacity(0.4))
                 .frame(width: 3, height: 3)
+            if fileCount > 0 {
+                Text("\(fileCount) 个文件")
+                Circle()
+                    .fill(WikiStyle.secondary(scheme).opacity(0.4))
+                    .frame(width: 3, height: 3)
+            }
             Text("\(model.subtreeFolderCount(in: folder)) 个文件夹")
             Spacer(minLength: 8)
         }
@@ -230,6 +237,16 @@ struct WikiDomainScreen: View {
         .background { WikiPaperCard(scheme: scheme, ruled: false, grain: false) }
     }
 
+    /// Note count normally; a folder holding files but no notes reports its
+    /// file count instead, so it never reads as empty.
+    private func folderCountLabel(_ node: WikiTreeNode) -> String {
+        if node.noteCount == 0 {
+            let fileCount = model.subtreeAttachmentCount(in: node.path)
+            if fileCount > 0 { return "\(fileCount) 个文件" }
+        }
+        return "\(node.noteCount)"
+    }
+
     private func folderRow(_ node: WikiTreeNode, level: Int) -> some View {
         let expanded = model.expandedFolders.contains(node.path)
         return Button {
@@ -249,7 +266,7 @@ struct WikiDomainScreen: View {
                     .foregroundStyle(WikiStyle.ink(scheme))
                     .lineLimit(1)
                 Spacer(minLength: 8)
-                Text("\(node.noteCount)")
+                Text(folderCountLabel(node))
                     .font(WikiStyle.mono(10))
                     .foregroundStyle(WikiStyle.secondary(scheme).opacity(0.7))
             }

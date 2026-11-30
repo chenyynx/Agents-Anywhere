@@ -21,7 +21,13 @@ final class WikiModel {
     }
     /// Non-markdown files from the same scan. They render in the file tree and
     /// in previews, but never in note counts, the graph or search.
-    private(set) var attachments: [WikiAttachmentSummary] = []
+    private(set) var attachments: [WikiAttachmentSummary] = [] {
+        didSet { rebuildAttachmentSubtreeCounts() }
+    }
+    /// Non-markdown files per folder subtree ("folder" and everything below).
+    /// Cached with the attachments so counter rows never filter the whole
+    /// attachment list inside a view body (tab-switch red line).
+    private(set) var attachmentSubtreeCounts: [String: Int] = [:]
     /// True when the attachment walk hit its file cap or failed: the tree is
     /// showing only part of the vault's files.
     private(set) var attachmentsTruncated = false
@@ -182,6 +188,25 @@ final class WikiModel {
         // exist in the tree, including intermediate path-only folders. The
         // vault root is not a folder.
         folderTotal = domainNodes.count + domainNodes.reduce(0) { $0 + $1.folderCount }
+    }
+
+    /// Counts attachments for every folder and each of its ancestors, so a
+    /// folder row can say "N 个文件" without walking the attachment list.
+    private func rebuildAttachmentSubtreeCounts() {
+        var counts: [String: Int] = [:]
+        for attachment in attachments {
+            counts["", default: 0] += 1
+            var folder = attachment.folder
+            while !folder.isEmpty {
+                counts[folder, default: 0] += 1
+                guard let slash = folder.lastIndex(of: "/") else {
+                    folder = ""
+                    break
+                }
+                folder = String(folder[..<slash])
+            }
+        }
+        attachmentSubtreeCounts = counts
     }
 
     /// Applies a drag order and switches the visible sort to "自定义顺序".
@@ -1068,6 +1093,11 @@ final class WikiModel {
 
     func subtreeFolderCount(in folder: String) -> Int {
         node(at: folder)?.folderCount ?? 0
+    }
+
+    /// Non-markdown files in `folder` and everything below it.
+    func subtreeAttachmentCount(in folder: String) -> Int {
+        attachmentSubtreeCounts[folder] ?? 0
     }
 
     func search(_ query: String) -> [WikiNoteSummary] {

@@ -198,6 +198,7 @@ struct WikiHomeScreen: View {
                     ForEach(model.domainNodes) { node in
                         WikiDomainCard(
                             node: node,
+                            attachmentCount: model.subtreeAttachmentCount(in: node.path),
                             scheme: scheme,
                             action: { path.append(.domain(node.path)) },
                             onCompose: onCompose,
@@ -345,7 +346,7 @@ struct WikiHomeScreen: View {
                 .font(WikiStyle.font(13, weight: .medium))
                 .foregroundStyle(WikiStyle.header(scheme))
             Spacer(minLength: 8)
-            Text("\(model.domainNodes.count) 个文件夹 · \(model.looseNotes.count) 个文件")
+            Text("\(model.domainNodes.count) 个文件夹 · \(model.looseNotes.count) 篇笔记")
                 .font(WikiStyle.font(10.5, weight: .medium))
                 .foregroundStyle(WikiStyle.secondary(scheme).opacity(0.7))
         }
@@ -509,6 +510,9 @@ struct WikiHomeScreen: View {
 /// glyph, the warm paper tone and the count, not an external tab.
 struct WikiDomainCard: View {
     let node: WikiTreeNode
+    /// Non-markdown files under this folder. A folder with files but no notes
+    /// says "N 个文件" instead of claiming to be empty.
+    var attachmentCount: Int = 0
     let scheme: ColorScheme
     let action: () -> Void
     /// Long-press "new note in this folder". The home delays before presenting
@@ -526,13 +530,25 @@ struct WikiDomainCard: View {
     }
 
     private var meta: String {
-        guard node.noteCount > 0 else { return "空" }
+        if node.noteCount == 0 {
+            return attachmentCount > 0 ? "\(attachmentCount) 个文件" : "空"
+        }
         var parts: [String] = []
         if node.folderCount > 0 {
             parts.append("\(node.folderCount) 个文件夹")
         }
         parts.append(node.latestModified.formatted(.relative(presentation: .named)))
         return parts.joined(separator: " · ")
+    }
+
+    private var accessibilityTitle: String {
+        if node.noteCount > 0 {
+            return "\(node.name)，\(node.noteCount) 篇"
+        }
+        if attachmentCount > 0 {
+            return "\(node.name)，\(attachmentCount) 个文件"
+        }
+        return "\(node.name)，空"
     }
 
     var body: some View {
@@ -633,9 +649,7 @@ struct WikiDomainCard: View {
             }
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(
-            Text(node.noteCount == 0 ? "\(node.name)，空" : "\(node.name)，\(node.noteCount) 篇")
-        )
+        .accessibilityLabel(Text(accessibilityTitle))
         .accessibilityAddTraits(.isButton)
     }
 }
@@ -781,7 +795,7 @@ struct WikiCountsFooter: View {
     var body: some View {
         VStack(spacing: 3) {
             HStack(spacing: 6) {
-                Text("\(model.notes.count) 篇 · \(model.folderTotal) 个文件夹")
+                Text("\(model.notes.count) 篇 · \(model.attachments.count) 个文件 · \(model.folderTotal) 个文件夹")
                     .foregroundStyle(WikiStyle.secondary(scheme))
 
                 if model.scanErrorMessage != nil {

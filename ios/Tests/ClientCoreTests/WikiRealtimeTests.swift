@@ -61,7 +61,10 @@ import Testing
         var accumulator = WikiRealtimeAccumulator()
         accumulator.receive(event)
         #expect(accumulator.hasPending == false)
-        #expect(accumulator.commit() == false)
+        // `#expect` cannot call a mutating member inside its expression; the
+        // commit result is captured first.
+        let committed = accumulator.commit()
+        #expect(committed == false)
         #expect(accumulator.revision == 0)
     }
 
@@ -70,11 +73,13 @@ import Testing
         accumulator.receive(event("changes", ["B.md", "A.md"]))
         accumulator.receive(event("changes", ["B.md", "C.md"]))
         #expect(accumulator.hasPending)
-        #expect(accumulator.commit())
+        let firstCommit = accumulator.commit()
+        #expect(firstCommit)
         #expect(accumulator.revision == 1)
         #expect(accumulator.paths == ["A.md", "B.md", "C.md"])
         #expect(accumulator.resync == false)
-        #expect(accumulator.commit() == false)
+        let secondCommit = accumulator.commit()
+        #expect(secondCommit == false)
         #expect(accumulator.revision == 1)
     }
 
@@ -82,18 +87,21 @@ import Testing
         var accumulator = WikiRealtimeAccumulator()
         accumulator.receive(event("changes", ["A.md"]))
         accumulator.receive(event("resync", ["B.md"]))
-        #expect(accumulator.commit())
+        let firstCommit = accumulator.commit()
+        #expect(firstCommit)
         #expect(accumulator.revision == 1)
         #expect(accumulator.resync)
         #expect(accumulator.paths.isEmpty)
-        #expect(accumulator.commit() == false)
+        let secondCommit = accumulator.commit()
+        #expect(secondCommit == false)
     }
 
     @Test func pathsAfterAResyncDoNotResurrectAPartialWindow() {
         var accumulator = WikiRealtimeAccumulator()
         accumulator.receive(event("resync"))
         accumulator.receive(event("changes", ["A.md"]))
-        #expect(accumulator.commit())
+        let committed = accumulator.commit()
+        #expect(committed)
         #expect(accumulator.resync)
         #expect(accumulator.paths.isEmpty)
     }
@@ -103,7 +111,8 @@ import Testing
         accumulator.receive(event("changes", ["A.md"]))
         accumulator.discardPending()
         #expect(accumulator.hasPending == false)
-        #expect(accumulator.commit() == false)
+        let committed = accumulator.commit()
+        #expect(committed == false)
         #expect(accumulator.revision == 0)
     }
 
@@ -111,18 +120,21 @@ import Testing
         var accumulator = WikiRealtimeAccumulator()
         accumulator.receive(event("changes"))
         #expect(accumulator.hasPending == false)
-        #expect(accumulator.commit() == false)
+        let committed = accumulator.commit()
+        #expect(committed == false)
     }
 
     @Test func affectsNoteOnlyForItsOwnPath() {
         var accumulator = WikiRealtimeAccumulator()
         accumulator.receive(event("changes", ["附件/photo.jpg"]))
-        #expect(accumulator.commit())
+        let firstCommit = accumulator.commit()
+        #expect(firstCommit)
         #expect(accumulator.affectsNote("笔记/A.md") == false)
         #expect(accumulator.affectsNote("附件/photo.jpg"))
 
         accumulator.receive(event("changes", ["笔记/B.md"]))
-        #expect(accumulator.commit())
+        let secondCommit = accumulator.commit()
+        #expect(secondCommit)
         // Another note's body does not repaint this page; backlinks refresh on
         // the next visit instead of on every vault write.
         #expect(accumulator.affectsNote("笔记/A.md") == false)
@@ -132,7 +144,8 @@ import Testing
     @Test func resyncAffectsEveryNote() {
         var accumulator = WikiRealtimeAccumulator()
         accumulator.receive(event("resync"))
-        #expect(accumulator.commit())
+        let committed = accumulator.commit()
+        #expect(committed)
         #expect(accumulator.affectsNote("笔记/A.md"))
     }
 }

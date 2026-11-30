@@ -1,6 +1,57 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "已切换设备，请在新设备上重新选择文件夹。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Device switched. Choose the folder again on the new device."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已切换设备，请在新设备上重新选择文件夹。"
+          }
+        }
+      }
+    },
+    "请先选择设备，再选择文件夹。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Select a device before choosing a folder."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请先选择设备，再选择文件夹。"
+          }
+        }
+      }
+    },
+    "这里没有可以进入的文件夹。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "There are no folders to open here."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这里没有可以进入的文件夹。"
+          }
+        }
+      }
+    },
     "文件夹路径：%@": {
       "extractionState": "manual",
       "localizations": {

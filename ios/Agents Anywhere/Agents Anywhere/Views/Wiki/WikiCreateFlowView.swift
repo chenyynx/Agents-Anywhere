@@ -105,7 +105,7 @@ struct WikiCreateFlowView: View {
     @State private var connectorId: String?
     @FocusState private var focusedField: Field?
     @State private var name = ""
-    @State private var root = "~/AgentsAnywhere/wiki"
+    @State private var root = WorkspaceFolderPath.defaultVaultRoot
     @State private var manualRootEditing = false
     @State private var folderPicker: FolderPickerRequest?
     @State private var creating = false
@@ -174,14 +174,19 @@ struct WikiCreateFlowView: View {
                 isOnline: request.isOnline,
                 service: request.service
             ) { path in
-                // Picking only changes the string the TextField already
-                // accepted: the create call keeps its existing semantics.
+                // Picking only changes the path string the TextField accepts
+                // (`~` form when the folder is under the device home); the
+                // create call keeps its existing semantics.
                 root = path
                 manualRootEditing = false
                 focusedField = nil
+                errorText = nil
                 folderPicker = nil
                 selectionTrigger += 1
             }
+        }
+        .onChange(of: connectorId) { oldValue, newValue in
+            handleDeviceChange(from: oldValue, to: newValue)
         }
         .sensoryFeedback(.selection, trigger: selectionTrigger)
         .sensoryFeedback(.success, trigger: createdTrigger)
@@ -836,7 +841,7 @@ struct WikiCreateFlowView: View {
             locationRow("文件夹") {
                 if manualRootEditing {
                     HStack(spacing: 10) {
-                        TextField("~/AgentsAnywhere/wiki", text: $root)
+                        TextField(WorkspaceFolderPath.defaultVaultRoot, text: $root)
                             .font(WikiStyle.font(15.5))
                             .foregroundStyle(WikiStyle.ink(scheme))
                             .textInputAutocapitalization(.never)
@@ -977,10 +982,10 @@ struct WikiCreateFlowView: View {
     }
 
     /// The path row shows the effective string; a blank field falls back to
-    /// the same default `WikiModel.addVault` uses.
+    /// the same default `WikiModel.addVault` (and the picker) uses.
     private var rootDisplayValue: String {
         let trimmed = root.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? "~/AgentsAnywhere/wiki" : root
+        return trimmed.isEmpty ? WorkspaceFolderPath.defaultVaultRoot : root
     }
 
     private func startManualRootEditing() {
@@ -993,8 +998,23 @@ struct WikiCreateFlowView: View {
         }
     }
 
+    /// A device switch invalidates an absolute path: `/home/…` or `C:\…`
+    /// means nothing on another machine. `~` and relative paths are portable
+    /// and stay; clearing shows the default the picker will open at.
+    private func handleDeviceChange(from oldValue: String?, to newValue: String?) {
+        guard oldValue != nil, oldValue != newValue else { return }
+        guard WorkspaceFolderPath.isDeviceSpecificPath(root) else { return }
+        manualRootEditing = false
+        focusedField = nil
+        root = ""
+        errorText = String(localized: "已切换设备，请在新设备上重新选择文件夹。")
+    }
+
     private func openFolderPicker() {
-        guard let connectorId else { return }
+        guard let connectorId else {
+            errorText = String(localized: "请先选择设备，再选择文件夹。")
+            return
+        }
         guard let service = appState.workspaceFilesService else {
             errorText = String(localized: "登录状态已失效，请重新登录后再选择文件夹。")
             return

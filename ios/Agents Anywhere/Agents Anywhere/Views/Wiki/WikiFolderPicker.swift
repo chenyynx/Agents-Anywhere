@@ -13,21 +13,29 @@ struct WikiFolderPicker: View {
     let connectorId: V2ConnectorID
     let deviceName: String
     let deviceOS: String?
-    /// The create flow's current path string. Blank opens the remote home.
+    /// The create flow's current path string. Blank opens the default vault
+    /// path, matching the row's display and `addVault`'s fallback.
     let initialPath: String
     let isOnline: Bool
     let service: V2WorkspaceFilesService
-    /// Receives the resolved absolute path of the confirmed folder.
+    /// Receives the confirmed folder: `~/…` when it lives under the device
+    /// home, otherwise the resolved absolute path.
     let onSelect: (String) -> Void
 
     @State private var model = WorkspaceFolderBrowserModel()
     @State private var requestedPath = "."
     @State private var reloadToken = 0
     @State private var newFolder: NewFolderRequest?
+    /// Home resolution starts when the picker opens; confirming awaits it so
+    /// a fast tap cannot silently produce an absolute path for a folder that
+    /// would otherwise come back as `~/…`.
+    @State private var homeTask: Task<Void, Never>?
 
     private var browseRoot: String { WorkspaceFolderPath.browseRoot(initialPath) }
     private var windowsFlavor: Bool {
-        deviceOS == "windows" || ProjectWorkspacePath.windowsAnchor(model.resolvedPath) != nil
+        deviceOS == "windows"
+            || ProjectWorkspacePath.windowsAnchor(model.resolvedPath) != nil
+            || ProjectWorkspacePath.windowsAnchor(model.remoteHome ?? "") != nil
     }
 
     var body: some View {
@@ -65,6 +73,13 @@ struct WikiFolderPicker: View {
                                 path: requestedPath, token: reloadToken)) {
                 await loadCurrent()
             }
+            .task {
+                let task = Task {
+                    await model.loadHome(connectorId: connectorId, service: service)
+                }
+                homeTask = task
+                await task.value
+            }
             .sheet(item: $newFolder) { request in
                 NewFolderSheet(
                     mode: request.mode,
@@ -99,6 +114,18 @@ struct WikiFolderPicker: View {
             if let error = model.errorMessage {
                 inlineFailureRow(error)
             }
+            if model.isLoading {
+                // Navigating from a non-empty listing keeps the old rows
+                // visible; this row is the only sign that a load is running.
+                HStack(spacing: 8) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text(String(localized: "正在读取文件夹…"))
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+                .accessibilityElement(children: .combine)
+            }
             if let parent = WorkspaceFolderPath.parent(model.resolvedPath) {
                 Button {
                     open(parent)
@@ -117,7 +144,7 @@ struct WikiFolderPicker: View {
                 ContentUnavailableView(
                     String(localized: "没有子文件夹"),
                     appSymbol: "folder",
-                    description: Text(String(localized: "这里没有可以进入的文件夹。可以直接选这个文件夹，或新建一个。"))
+                    description: Text(emptyFolderDescription)
                 )
             } else {
                 ForEach(model.directories) { entry in
@@ -203,9 +230,9 @@ struct WikiFolderPicker: View {
         } actions: {
             Button(String(localized: "Retry")) { reload() }
                 .buttonStyle(.borderedProminent)
-            if requestedPath != WorkspaceFolderPath.defaultBrowseRoot {
+            if requestedPath != WorkspaceFolderPath.homeRoot {
                 Button(String(localized: "从主目录开始")) {
-                    open(WorkspaceFolderPath.defaultBrowseRoot)
+                    open(WorkspaceFolderPath.homeRoot)
                 }
             }
         }
@@ -216,13 +243,24 @@ struct WikiFolderPicker: View {
             Image(systemName: "exclamationmark.triangle.fill")
                 .font(.footnote)
                 .foregroundStyle(.orange)
-            Text(error)
+            Text(errorDescription(error))
                 .font(.footnote)
                 .foregroundStyle(.secondary)
             Spacer(minLength: 0)
             Button(String(localized: "Retry")) { reload() }
                 .font(.footnote)
         }
+    }
+
+    /// "You can choose this folder" is only true for an existing directory; a
+    /// missing/file target cannot be confirmed even though its nearest
+    /// existing parent is listed.
+    private var emptyFolderDescription: String {
+        let type = model.targetType
+        if type == "missing" || type == "file" || type == "other" {
+            return String(localized: "这里没有可以进入的文件夹。")
+        }
+        return String(localized: "这里没有可以进入的文件夹。可以直接选这个文件夹，或新建一个。")
     }
 
     private var errorTitle: String {
@@ -341,9 +379,7 @@ struct WikiFolderPicker: View {
                 style: .prominent,
                 disabled: model.selectablePath == nil
             ) {
-                guard let path = model.selectablePath else { return }
-                onSelect(path)
-                dismiss()
+                confirmSelection()
             }
             .accessibilityHint(String(localized: "返回当前文件夹"))
         }
@@ -351,6 +387,24 @@ struct WikiFolderPicker: View {
     }
 
     // MARK: - Actions
+
+    private func confirmSelection() {
+        Task { @MainActor in
+            // Home resolution is a convenience for the `~` form; a failed
+            // request still confirms with the absolute path.
+            await homeTask?.value
+            guard let path = model.selectablePath else { return }
+            // A path under the device home goes back as `~/…`, the form the
+            // create flow already stores, so vault-root dedupe hits.
+            let selected = WorkspaceFolderPath.homeRelativePath(
+                path,
+                home: model.remoteHome,
+                windows: windowsFlavor
+            ) ?? path
+            onSelect(selected)
+            dismiss()
+        }
+    }
 
     private func open(_ path: String) {
         guard path != requestedPath else {

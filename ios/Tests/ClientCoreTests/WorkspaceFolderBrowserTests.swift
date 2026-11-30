@@ -32,9 +32,54 @@ import Testing
         #expect(WorkspaceFolderPath.visibleDirectories(entries).map(\.path) == ["/a/Same", "/b/Same"])
     }
 
-    @Test func blankBrowsingPathsFallBackToTheRemoteHome() {
-        #expect(WorkspaceFolderPath.browseRoot("   ") == "~")
+    @Test func blankBrowsingPathsFallBackToTheDefaultVault() {
+        #expect(WorkspaceFolderPath.browseRoot("   ") == "~/AgentsAnywhere/wiki")
         #expect(WorkspaceFolderPath.browseRoot(" /srv/wiki ") == "/srv/wiki")
+    }
+
+    @Test func onlyAbsolutePathsAreDeviceSpecific() {
+        #expect(WorkspaceFolderPath.isDeviceSpecificPath("/home/me/wiki"))
+        #expect(WorkspaceFolderPath.isDeviceSpecificPath("C:\\Users\\me"))
+        #expect(WorkspaceFolderPath.isDeviceSpecificPath("\\\\build\\share\\wiki"))
+        #expect(!WorkspaceFolderPath.isDeviceSpecificPath("~/AgentsAnywhere/wiki"))
+        #expect(!WorkspaceFolderPath.isDeviceSpecificPath("wiki"))
+        #expect(!WorkspaceFolderPath.isDeviceSpecificPath(""))
+    }
+
+    @Test func homeRelativePathsShortenOnlyPathsUnderHome() {
+        #expect(WorkspaceFolderPath.homeRelativePath(
+            "/home/ubuntu/AgentsAnywhere/wiki", home: "/home/ubuntu", windows: false
+        ) == "~/AgentsAnywhere/wiki")
+        #expect(WorkspaceFolderPath.homeRelativePath(
+            "/home/ubuntu", home: "/home/ubuntu/", windows: false
+        ) == "~")
+        #expect(WorkspaceFolderPath.homeRelativePath(
+            "/home/ubuntu2/wiki", home: "/home/ubuntu", windows: false
+        ) == nil)
+        #expect(WorkspaceFolderPath.homeRelativePath(
+            "/srv/wiki", home: "/home/ubuntu", windows: false
+        ) == nil)
+        #expect(WorkspaceFolderPath.homeRelativePath(
+            "/home/ubuntu/wiki", home: nil, windows: false
+        ) == nil)
+        #expect(WorkspaceFolderPath.homeRelativePath(
+            "/wiki", home: "/", windows: false
+        ) == nil)
+    }
+
+    @Test func homeRelativePathsHandleWindowsCasingAndSeparators() {
+        #expect(WorkspaceFolderPath.homeRelativePath(
+            "C:\\Users\\Me\\AgentsAnywhere\\wiki", home: "C:\\Users\\Me", windows: true
+        ) == "~/AgentsAnywhere/wiki")
+        #expect(WorkspaceFolderPath.homeRelativePath(
+            "c:\\users\\me\\wiki", home: "C:\\Users\\Me", windows: true
+        ) == "~/wiki")
+        #expect(WorkspaceFolderPath.homeRelativePath(
+            "C:\\Users\\MeX\\wiki", home: "C:\\Users\\Me", windows: true
+        ) == nil)
+        #expect(WorkspaceFolderPath.homeRelativePath(
+            "\\\\build\\share\\docs", home: "\\\\build\\share", windows: true
+        ) == "~/docs")
     }
 
     @Test func breadcrumbsWalkAPosixPathFromItsRoot() {
@@ -134,6 +179,29 @@ import Testing
         #expect(model.errorMessage == nil && !model.isLoading)
         #expect(http.calls.first?.body?["root"] == .string("~"))
         #expect(http.calls.first?.body?["path"] == .string("."))
+    }
+
+    @Test func loadHomeResolvesTheDeviceHomeWithoutTouchingTheListing() async throws {
+        let http = TestHTTPTransport()
+        http.respond = { _ in try self.directory("/home/me", entries: []) }
+        let model = WorkspaceFolderBrowserModel()
+
+        await model.loadHome(connectorId: "device", service: service(http))
+
+        #expect(model.remoteHome == "/home/me")
+        #expect(model.directories.isEmpty)
+        #expect(http.calls.first?.body?["root"] == .string("~"))
+        #expect(http.calls.first?.body?["path"] == .string("."))
+    }
+
+    @Test func failedHomeResolutionLeavesAbsolutePathsInPlace() async throws {
+        let http = TestHTTPTransport()
+        http.respond = { _ in throw URLError(.timedOut) }
+        let model = WorkspaceFolderBrowserModel()
+
+        await model.loadHome(connectorId: "device", service: service(http))
+
+        #expect(model.remoteHome == nil)
     }
 
     @Test func missingTargetIsNotSelectable() async throws {

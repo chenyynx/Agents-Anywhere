@@ -54,6 +54,10 @@ final class WorkspaceFolderBrowserModel {
     private(set) var isTruncated = false
     private(set) var errorMessage: String?
     private(set) var errorKind: WorkspaceFolderErrorKind = .other
+    /// The device home's resolved absolute path, resolved once when the picker
+    /// opens. Confirmed paths under it go back to the create flow as `~/…`;
+    /// nil (unresolved or failed) simply means the absolute path is used.
+    private(set) var remoteHome: String?
     @ObservationIgnored private var revision = 0
 
     /// The path the confirm button would return. A failed load or a
@@ -77,6 +81,23 @@ final class WorkspaceFolderBrowserModel {
         guard errorMessage == nil, !isLoading else { return false }
         guard targetType == nil || targetType == "directory" else { return false }
         return !resolvedPath.isEmpty
+    }
+
+    /// Resolves the device home through the same `fs/list` call the browser
+    /// uses. A failure is silent: the picker still works with absolute paths,
+    /// it only cannot shorten them to `~`.
+    func loadHome(connectorId: V2ConnectorID, service: V2WorkspaceFilesService) async {
+        do {
+            let directory = try await service.directory(
+                connectorId: connectorId,
+                root: WorkspaceFolderPath.homeRoot,
+                path: "."
+            )
+            try Task.checkCancellation()
+            remoteHome = directory.path
+        } catch {
+            remoteHome = nil
+        }
     }
 
     /// Reads and filters one directory through the workspace-files service.

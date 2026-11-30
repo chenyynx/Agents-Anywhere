@@ -22,19 +22,60 @@ nonisolated enum WorkspaceFolderNameProblem: Equatable, Sendable {
 
 /// Remote-path rules for the folder picker. The connector owns the device
 /// filesystem, so this never touches the phone's file system: it only filters
-/// listing entries, builds breadcrumbs and joins a new folder name. Path
-/// flavors are detected the same way the server detects them (drive letter,
-/// leading "\\", or a POSIX leading "/").
+/// listing entries, builds breadcrumbs, joins a new folder name, and rewrites
+/// a confirmed path under the remote home into the `~` form. Path flavors are
+/// detected the same way the server detects them (drive letter, leading "\\",
+/// or a POSIX leading "/").
 nonisolated enum WorkspaceFolderPath {
-    /// Where browsing opens when the create flow has no path yet. The picker's
-    /// job is to find an existing folder, so it must start somewhere that
-    /// exists — the remote home — not at the (often missing) default vault.
-    static let defaultBrowseRoot = "~"
+    /// The vault path `WikiModel.addVault` uses when the field is blank.
+    /// The picker opens here too, so the row and the picker agree.
+    static let defaultVaultRoot = "~/AgentsAnywhere/wiki"
+
+    /// The `root` query value that resolves to the device's home directory.
+    static let homeRoot = "~"
 
     /// The `root` query value for `fs/list`.
     static func browseRoot(_ raw: String) -> String {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? defaultBrowseRoot : trimmed
+        return trimmed.isEmpty ? defaultVaultRoot : trimmed
+    }
+
+    /// A path that only means something on one device: an absolute POSIX path
+    /// or a Windows drive/UNC path. `~` and relative paths move between
+    /// devices unchanged.
+    static func isDeviceSpecificPath(_ raw: String) -> Bool {
+        let path = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if path.hasPrefix("/") { return true }
+        return ProjectWorkspacePath.windowsAnchor(path) != nil
+    }
+
+    /// Rewrites a confirmed path under the device home as `~/<relative>` so the
+    /// create flow stores the same string the user typed (and `addVault`'s
+    /// exact-string dedupe hits). Both flavors use "/" after `~`: the
+    /// connector expands `~` before joining, so `~/a/b` works on Windows too.
+    /// Returns nil when home is unknown, the path is outside home, or home is
+    /// the filesystem root.
+    static func homeRelativePath(_ path: String, home: String?, windows: Bool) -> String? {
+        guard let home, !path.isEmpty, !home.isEmpty else { return nil }
+        var homeSlashes = home.replacingOccurrences(of: "\\", with: "/")
+        while homeSlashes.count > 1 && homeSlashes.hasSuffix("/") {
+            homeSlashes.removeLast()
+        }
+        guard homeSlashes != "/" else { return nil }
+        let pathSlashes = path.replacingOccurrences(of: "\\", with: "/")
+        guard pathSlashes.count >= homeSlashes.count else { return nil }
+
+        let prefix = String(pathSlashes.prefix(homeSlashes.count))
+        let matches = windows
+            ? prefix.lowercased() == homeSlashes.lowercased()
+            : prefix == homeSlashes
+        guard matches else { return nil }
+
+        let remainder = pathSlashes.dropFirst(homeSlashes.count)
+        if remainder.isEmpty { return "~" }
+        guard remainder.hasPrefix("/") else { return nil }
+        let relative = remainder.dropFirst()
+        return relative.isEmpty ? "~" : "~/" + relative
     }
 
     /// Dotfiles are hidden in the picker even though `fs/list` returns them.

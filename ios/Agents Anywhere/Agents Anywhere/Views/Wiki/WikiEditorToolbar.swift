@@ -62,8 +62,7 @@ struct WikiEditorToolbar: View {
             Button("H3") { onCommand(.heading(3)) }
         } label: {
             HStack(spacing: 2) {
-                Text("H1")
-                    .font(WikiStyle.font(13, weight: .semibold))
+                AppSymbol("textformat", size: 15)
                 Image(systemName: "chevron.down")
                     .font(.system(size: 8, weight: .semibold))
             }

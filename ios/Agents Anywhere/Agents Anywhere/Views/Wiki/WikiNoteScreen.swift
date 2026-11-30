@@ -380,7 +380,7 @@ struct WikiNoteScreen: View {
     /// Keyboard chrome: `[[` completion (when active), save state, then the
     /// floating formatting capsule. The paper stays visible around it.
     private var editorChrome: some View {
-        VStack(spacing: 0) {
+        VStack(spacing: 6) {
             if let context = linkContext {
                 WikiLinkCompletionPanel(
                     query: context.query,
@@ -391,6 +391,7 @@ struct WikiNoteScreen: View {
                     onCreate: { Task { await createLinkNote() } },
                     onClose: { linkContext = nil }
                 )
+                .padding(.horizontal, 16)
             }
             if saving {
                 editorStatus(String(localized: "正在保存…"), retry: nil)
@@ -403,9 +404,14 @@ struct WikiNoteScreen: View {
             WikiEditorToolbar { command in
                 handle(command)
             }
+            .padding(.horizontal, 16)
             .disabled(saving || conflict != nil)
         }
-        .background(WikiStyle.card(scheme))
+        // Float above the keyboard instead of painting a full-width band
+        // directly against it; the paper shows through the margins.
+        .padding(.top, 6)
+        .padding(.bottom, 8)
+        .background(Color.clear)
     }
 
     private func editorStatus(_ text: String, retry: (() -> Void)?) -> some View {

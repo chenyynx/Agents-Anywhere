@@ -36,6 +36,9 @@ final class V2ClientServices {
     private var agentModels: [String: DeviceAgentModel] = [:]
     let deviceManagement: V2DeviceManagementService
     let workspaceFiles: V2WorkspaceFilesService
+    /// The same socket stack the chat uses; Wiki opens its own vault-scoped
+    /// connection through it.
+    let wikiRealtime: V2RealtimeAPI
     let newSession: NewSessionModel
     let phoneBridge: PhoneBridgeClient
 
@@ -88,6 +91,7 @@ final class V2ClientServices {
             connectorAPI: api.connectors,
             serverURL: api.serverURL
         )
+        wikiRealtime = api.realtime
         newSession = NewSessionModel(scope: scope, devices: deviceManagement,
             preparation: sessionPreparation, creation: sessionCreation, projectAPI: api.projects)
         newSession.onProjectResolved = { [weak self] in self?.dashboardRepository.upsertProject($0) }

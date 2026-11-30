@@ -5,6 +5,11 @@ nonisolated protocol V2RealtimeAPIProtocol {
     func recover(sessionId: V2SessionID, after cursor: String) async throws -> V2EventRecoveryResponse
     func sessionEvents(sessionId: V2SessionID, ticket: String) throws -> AsyncThrowingStream<V2SessionEvent, Error>
     func dashboardSnapshots(ticket: String) throws -> AsyncThrowingStream<V2DashboardSnapshot, Error>
+    func wikiChanges(
+        connectorId: String,
+        root: String,
+        ticket: String
+    ) throws -> AsyncThrowingStream<V2WikiChangeEvent, Error>
 }
 
 nonisolated struct V2RealtimeAPI: V2RealtimeAPIProtocol {
@@ -65,6 +70,23 @@ nonisolated struct V2RealtimeAPI: V2RealtimeAPIProtocol {
         try decodedMessages(path: "/api/v2/dashboard/ws", ticket: ticket, as: V2DashboardSnapshot.self)
     }
 
+    func wikiChanges(
+        connectorId: String,
+        root: String,
+        ticket: String
+    ) throws -> AsyncThrowingStream<V2WikiChangeEvent, Error> {
+        // The connector id is a path segment; the vault root is a query value
+        // that `webSocketURL` percent-encodes byte for byte (`/`, `:`, `+`,
+        // non-ASCII included).
+        let path = "/api/v2/connectors/\(connectorId.v2URLPathComponentEncoded)/wiki/ws"
+        return try decodedMessages(
+            path: path,
+            queryItems: [URLQueryItem(name: "root", value: root)],
+            ticket: ticket,
+            as: V2WikiChangeEvent.self
+        )
+    }
+
     /// Raw phone-bridge socket. Frames are JSON text; the caller owns the
     /// heartbeat and the reconnect loop because it also owns the TCP tunnels.
     func phoneBridgeConnection(ticket: String) throws -> any WebSocketConnection {
@@ -75,10 +97,13 @@ nonisolated struct V2RealtimeAPI: V2RealtimeAPIProtocol {
 
     private func decodedMessages<Value: Decodable>(
         path: String,
+        queryItems: [URLQueryItem] = [],
         ticket: String,
         as valueType: Value.Type
     ) throws -> AsyncThrowingStream<Value, Error> {
-        let connection = webSocketTransport.connect(url: try webSocketURL(path: path, ticket: ticket))
+        let connection = webSocketTransport.connect(
+            url: try webSocketURL(path: path, queryItems: queryItems, ticket: ticket)
+        )
         return AsyncThrowingStream(bufferingPolicy: .bufferingOldest(2048)) { continuation in
             var lastFrame = ContinuousClock.now
             // Both session and dashboard endpoints send a frame/keepalive every 15s.
@@ -120,7 +145,11 @@ nonisolated struct V2RealtimeAPI: V2RealtimeAPIProtocol {
         }
     }
 
-    private func webSocketURL(path: String, ticket: String) throws -> URL {
+    private func webSocketURL(
+        path: String,
+        queryItems: [URLQueryItem] = [],
+        ticket: String
+    ) throws -> URL {
         guard var components = URLComponents(
             url: URL(string: path, relativeTo: serverURL)?.absoluteURL ?? serverURL,
             resolvingAgainstBaseURL: false
@@ -128,11 +157,33 @@ nonisolated struct V2RealtimeAPI: V2RealtimeAPIProtocol {
             throw HTTPError.invalidRequestURL(path: path)
         }
         components.scheme = components.scheme == "https" ? "wss" : "ws"
-        components.queryItems = [URLQueryItem(name: "ticket", value: ticket)]
+        // `URLComponents.queryItems` leaves `+` alone, but HTTP query parsers
+        // decode it as a space; a vault root containing `+` would then not
+        // match the ticket scope. Encode every value strictly instead.
+        let pairs = queryItems.map { ($0.name, $0.value ?? "") }
+            + [("ticket", ticket)]
+        components.percentEncodedQuery = pairs
+            .map { "\($0.0)=\(Self.percentEncodeQueryValue($0.1))" }
+            .joined(separator: "&")
         guard let url = components.url else {
             throw HTTPError.invalidRequestURL(path: path)
         }
         return url
+    }
+
+    /// RFC 3986 unreserved bytes only; everything else (including `/`, `:`,
+    /// `+` and non-ASCII) is percent-encoded from its UTF-8 bytes.
+    private static func percentEncodeQueryValue(_ value: String) -> String {
+        var encoded = ""
+        for byte in value.utf8 {
+            switch byte {
+            case 0x30...0x39, 0x41...0x5A, 0x61...0x7A, 0x2D, 0x2E, 0x5F, 0x7E:
+                encoded.append(Character(UnicodeScalar(byte)))
+            default:
+                encoded += String(format: "%%%02X", byte)
+            }
+        }
+        return encoded
     }
 }
 

@@ -43,6 +43,10 @@ private final class TicketGatedRealtime: V2RealtimeAPIProtocol {
     func dashboardSnapshots(ticket: String) throws -> AsyncThrowingStream<V2DashboardSnapshot, Error> {
         try inner.dashboardSnapshots(ticket: ticket)
     }
+
+    func wikiChanges(connectorId: String, root: String, ticket: String) throws -> AsyncThrowingStream<V2WikiChangeEvent, Error> {
+        try inner.wikiChanges(connectorId: connectorId, root: root, ticket: ticket)
+    }
 }
 
 @MainActor

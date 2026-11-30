@@ -30,8 +30,16 @@ struct WikiRootView: View {
     @Environment(AppState.self) private var appState
     @Environment(\.colorScheme) private var scheme
     @Environment(\.shellTabVisible) private var shellTabVisible
+    @Environment(\.scenePhase) private var scenePhase
     @AppStorage("aa.wiki.guide.seen") private var guideSeen = false
     @State private var model: WikiModel?
+    /// Latest visibility the shell asked for. Kept outside the long-running
+    /// `prepare` task: environment values captured by that task are a stale
+    /// snapshot, while `onChange(initial:)` is re-evaluated with the body.
+    @State private var realtimeWanted = false
+    /// `prepare()` owns the first scan; until it returns, a tab-visible
+    /// `refreshIfStale` would walk the vault a second time at launch.
+    @State private var prepared = false
     @State private var path: [WikiRoute] = []
     @State private var showsFirstRun = false
     @State private var showsFlow = false
@@ -99,13 +107,38 @@ struct WikiRootView: View {
         // M1 substitute for the realtime watcher: re-scan when the tab comes
         // back, unless the last walk is still fresh; pull/⋮/retry force a scan.
         // Re-walking a few hundred files on every switch is a tab-switch cost.
-        .onChange(of: shellTabVisible) { _, visible in
-            guard visible, let model else { return }
-            model.updateClient(
-                appState.makeWikiClient(),
-                mirrorDirectory: appState.wikiMirrorDirectory
-            )
+        .onChange(of: shellTabVisible, initial: true) { _, visible in
+            realtimeWanted = visible && scenePhase == .active
+            guard let model else { return }
+            if visible {
+                model.updateClient(
+                    appState.makeWikiClient(),
+                    mirrorDirectory: appState.wikiMirrorDirectory
+                )
+            }
+            // After `updateClient`: the first socket must use the rebuilt
+            // client, not the previous account's stack.
+            applyRealtime()
+            // The initial fire runs alongside `prepare()`; that path owns the
+            // first scan. A refresh here would walk the vault twice at launch.
+            // `prepared` (not `hasLoadedOnce`) keeps a failed first scan
+            // retryable on the next tab return.
+            guard visible, prepared else { return }
             Task { await model.refreshIfStale() }
+        }
+        .onChange(of: scenePhase, initial: true) { _, phase in
+            realtimeWanted = shellTabVisible && phase == .active
+            guard let model else { return }
+            if phase == .active, shellTabVisible {
+                // Services may have been rebuilt while backgrounded (account
+                // switch, token refresh); a stale client must not own the
+                // first socket when the app returns.
+                model.updateClient(
+                    appState.makeWikiClient(),
+                    mirrorDirectory: appState.wikiMirrorDirectory
+                )
+            }
+            applyRealtime()
         }
         .sheet(isPresented: $showsReorder) {
             if let model {
@@ -366,6 +399,14 @@ struct WikiRootView: View {
             guideSeen = true
         }
         await model?.loadIfNeeded()
+        // The initial `onChange` may have run before the model existed; apply
+        // its latest decision now that the model and client are ready.
+        applyRealtime()
+        prepared = true
+    }
+
+    private func applyRealtime() {
+        model?.setRealtimeVisible(realtimeWanted)
     }
 }
 

@@ -4,6 +4,8 @@ nonisolated enum V2RealtimeScope: Hashable {
     case dashboard
     case session(V2SessionID)
     case phone
+    /// Change hints for one Wiki vault folder on one connector.
+    case wiki(connectorId: String, root: String)
 }
 
 nonisolated struct V2WebSocketTicketRequest: Encodable, Hashable {
@@ -15,6 +17,9 @@ nonisolated struct V2WebSocketTicketScope: Encodable, Hashable {
     let sessionId: V2SessionID?
     let dashboard: Bool
     let phone: Bool
+    let wiki: Bool
+    let connectorId: String?
+    let root: String?
 
     init(scope: V2RealtimeScope) {
         switch scope {
@@ -22,14 +27,30 @@ nonisolated struct V2WebSocketTicketScope: Encodable, Hashable {
             sessionId = nil
             dashboard = true
             phone = false
+            wiki = false
+            connectorId = nil
+            root = nil
         case let .session(sessionId):
             self.sessionId = sessionId
             dashboard = false
             phone = false
+            wiki = false
+            connectorId = nil
+            root = nil
         case .phone:
             sessionId = nil
             dashboard = false
             phone = true
+            wiki = false
+            connectorId = nil
+            root = nil
+        case let .wiki(connectorId, root):
+            sessionId = nil
+            dashboard = false
+            phone = false
+            wiki = true
+            self.connectorId = connectorId
+            self.root = root
         }
     }
 }
@@ -68,6 +89,16 @@ nonisolated struct V2EventRecoveryResponse: Decodable, Hashable {
     let nextCursor: String
     let snapshotRequired: Bool
     let serverTime: String
+}
+
+/// One Wiki vault change hint. Hints are not data: the phone always re-scans
+/// the vault, so only the fact that something changed matters.
+nonisolated struct V2WikiChangeEvent: Decodable, Hashable, Sendable {
+    let type: String
+    let kind: String?
+    let paths: [String]?
+    let count: Int?
+    let at: String?
 }
 
 /// One server-decided local-notification record. The server derives these

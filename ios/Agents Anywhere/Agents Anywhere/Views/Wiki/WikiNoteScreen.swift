@@ -1,5 +1,6 @@
 import SwiftUI
 import Textual
+import UIKit
 
 /// 一篇笔记：整页铺纸，不再是一张浮在页面上的卡。
 ///
@@ -35,6 +36,10 @@ struct WikiNoteScreen: View {
     @State private var errorText: String?
     /// Notes that link here, from the shared relationship-graph index.
     @State private var backlinks: [WikiGraphNode] = []
+    /// A watched file changed while this page was in the editor: never replace
+    /// the draft silently, show the banner instead.
+    @State private var remoteUpdateNotice = false
+    @State private var showsRemoteReload = false
     @FocusState private var editorFocused: Bool
 
     var body: some View {
@@ -55,6 +60,14 @@ struct WikiNoteScreen: View {
                 ProgressView()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
+
+            if remoteUpdateNotice, editing {
+                remoteUpdateBanner
+                    .padding(.horizontal, 16)
+                    .padding(.top, 8)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+            }
         }
         .navigationTitle(note?.title ?? "")
         .navigationBarTitleDisplayMode(.inline)
@@ -62,6 +75,7 @@ struct WikiNoteScreen: View {
         .toolbarBackground(.hidden, for: .navigationBar)
         .toolbar { toolbar }
         .task(id: path) {
+            remoteUpdateNotice = false
             await load()
             await autoEditIfNeeded()
             // A freshly created note opens straight into the editor; the
@@ -73,6 +87,17 @@ struct WikiNoteScreen: View {
             Task {
                 await load()
                 await refreshBacklinks()
+            }
+        }
+        .onChange(of: model.realtimeRevision) { _, _ in
+            guard note != nil, model.realtimeAffectsNote(path) else { return }
+            if editing {
+                withAnimation(.easeInOut(duration: 0.2)) { remoteUpdateNotice = true }
+            } else {
+                Task {
+                    await load()
+                    await refreshBacklinks()
+                }
             }
         }
         .alert(String(localized: "Rename Note"), isPresented: $showsRename) {
@@ -106,6 +131,7 @@ struct WikiNoteScreen: View {
         .alert("放弃这次修改？", isPresented: $showsDiscard) {
             Button("放弃", role: .destructive) {
                 draft = note?.content ?? ""
+                remoteUpdateNotice = false
                 editing = false
                 editorFocused = false
             }
@@ -234,6 +260,65 @@ struct WikiNoteScreen: View {
             Text(note.modified.formatted(.relative(presentation: .named)))
                 .font(WikiStyle.font(11))
                 .foregroundStyle(WikiStyle.secondary(scheme).opacity(0.8))
+        }
+    }
+
+    /// Shown only while editing: an external write must not replace a draft.
+    /// The alert lives on this view (not the page) because SwiftUI only keeps
+    /// one alert per view branch alive.
+    private var remoteUpdateBanner: some View {
+        HStack(spacing: 10) {
+            Text("设备上的文件已更新")
+                .font(WikiStyle.font(12, weight: .medium))
+                .foregroundStyle(WikiStyle.ink(scheme))
+                .lineLimit(1)
+            Spacer(minLength: 8)
+            Button("重新加载") { showsRemoteReload = true }
+                .buttonStyle(.plain)
+                .font(WikiStyle.font(12, weight: .medium))
+                .foregroundStyle(WikiStyle.accent)
+            Button {
+                withAnimation(.easeInOut(duration: 0.2)) { remoteUpdateNotice = false }
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(WikiStyle.secondary(scheme))
+                    .frame(width: 22, height: 22)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("关闭提示")
+        }
+        .padding(.leading, 12)
+        .padding(.trailing, 6)
+        .frame(height: 36)
+        .background(
+            Capsule().fill(WikiStyle.card(scheme))
+        )
+        .overlay(
+            Capsule().strokeBorder(
+                scheme == .dark ? Color.white.opacity(0.14) : WikiStyle.cardBorder(scheme),
+                lineWidth: 1 / UIScreen.main.scale
+            )
+        )
+        .shadow(color: .black.opacity(scheme == .dark ? 0.40 : 0.07), radius: 8, x: 0, y: 3)
+        .alert("文件已在设备上更新", isPresented: $showsRemoteReload) {
+            Button("重新加载", role: .destructive) { reloadFromDevice() }
+            Button("继续编辑", role: .cancel) {}
+        } message: {
+            Text("重新加载会放弃当前未保存的修改。")
+        }
+    }
+
+    /// Leaves the editor without saving and paints the file's current body.
+    private func reloadFromDevice() {
+        draft = note?.content ?? ""
+        editing = false
+        editorFocused = false
+        remoteUpdateNotice = false
+        Task {
+            await load()
+            await refreshBacklinks()
         }
     }
 
@@ -385,10 +470,15 @@ struct WikiNoteScreen: View {
         // connector for a body that is already local. The network read below
         // replaces it with the newest text when it lands.
         if note == nil, let cached = await model.cachedNote(path: path) {
+            guard !editing else { return }
             apply(cached)
         }
 
         if let loaded = await model.note(path: path) {
+            // The user may have entered the editor while this read was in
+            // flight. Replacing `note` then would swap the save's base hash
+            // under the draft and silently overwrite the device-side change.
+            guard !editing else { return }
             apply(loaded)
             loadErrorMessage = nil
             offlineUnavailable = false
@@ -438,6 +528,7 @@ struct WikiNoteScreen: View {
         // just opened, do not also turn the note underneath into an editor.
         if let linkTapAt, Date().timeIntervalSince(linkTapAt) < 0.6 { return }
         draft = note.content
+        remoteUpdateNotice = false
         editing = true
         Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(220))
@@ -447,6 +538,7 @@ struct WikiNoteScreen: View {
     }
 
     private func requestCancel() {
+        remoteUpdateNotice = false
         guard let note else {
             editing = false
             return
@@ -467,6 +559,7 @@ struct WikiNoteScreen: View {
             if let saved = await model.save(path: path, content: content, baseHash: note.sha256) {
                 self.apply(saved)
                 self.draft = saved.content
+                self.remoteUpdateNotice = false
                 self.editing = false
                 self.editorFocused = false
                 self.errorText = nil

@@ -59,6 +59,38 @@ final class WikiModel {
     private(set) var scanErrorMessage: String?
     var errorMessage: String?
 
+    /// Change hints from the connector. `revision` changes only after the
+    /// debounce window is published, so the note page reacts once per burst.
+    private var realtime = WikiRealtimeAccumulator()
+    /// Read at each start, not cached in `init`: flipping the kill switch
+    /// takes effect the next time the tab becomes visible.
+    private var realtimeEnabled: Bool {
+        defaults.object(forKey: Self.realtimeKey) as? Bool ?? true
+    }
+    private var realtimeVisible = false
+    private var realtimeTask: Task<Void, Never>?
+    private var realtimeFallbackTask: Task<Void, Never>?
+    private var realtimeDebounceTask: Task<Void, Never>?
+    private var realtimeVaultID: String?
+    /// Bumped by every start/stop. A finishing task may only clear the handle
+    /// when it is still the current generation (a late 4xx callback after a
+    /// restart must not clobber the newer loop).
+    private var realtimeGeneration = 0
+    /// When off, the tab still refreshes on visits and pull-to-refresh; only
+    /// the socket and the 10-minute fallback stop.
+    static let realtimeKey = "aa.wiki.realtime.enabled"
+
+    var realtimeRevision: Int { realtime.revision }
+    var realtimePaths: [String] { realtime.paths }
+    var realtimeResync: Bool { realtime.resync }
+
+    /// Whether the last committed window can alter this note's body or its
+    /// backlinks. The note page asks the accumulator instead of re-deriving
+    /// the rule, so the tested logic is the one that runs.
+    func realtimeAffectsNote(_ path: String) -> Bool {
+        realtime.affectsNote(path)
+    }
+
     private let registry: WikiVaultRegistry
     private let defaults: UserDefaults
     private var client: WikiClient?
@@ -132,6 +164,7 @@ final class WikiModel {
             // Account switch: drop the previous account's list and scan state
             // before anything can read the new (empty) mirror bucket.
             self.mirrorDirectory = mirrorDirectory
+            stopRealtime()
             scanGeneration += 1
             isLoading = false
             directoryPaths = []
@@ -151,6 +184,7 @@ final class WikiModel {
         if client == nil {
             // Signing out must also invalidate a scan that is still in flight,
             // or its result repaints the wiki after the account is gone.
+            stopRealtime()
             scanGeneration += 1
             isLoading = false
             directoryPaths = []
@@ -161,6 +195,11 @@ final class WikiModel {
             cancelAllUploads()
             isShowingCachedData = false
             Task { [weak self] in await self?.closeMirror() }
+        } else if realtimeVisible {
+            // A rebuilt client (sign-in, account or server change) owns a new
+            // socket stack; the old loop must not keep the previous account's
+            // connection alive.
+            restartRealtime()
         }
     }
 
@@ -513,6 +552,7 @@ final class WikiModel {
         lastScanStartedAt = nil
         await loadMirror(for: vault)
         await refresh()
+        if realtimeVisible { restartRealtime() }
     }
 
     // MARK: - Vaults
@@ -552,6 +592,7 @@ final class WikiModel {
             lastScanStartedAt = nil
             await loadMirror(for: existing)
             await refresh()
+            if realtimeVisible { restartRealtime() }
             return existing
         }
         let vault = WikiVault(
@@ -593,6 +634,7 @@ final class WikiModel {
         lastScanAt = nil
         lastScanStartedAt = nil
         await refresh()
+        if realtimeVisible { restartRealtime() }
         return vault
     }
 
@@ -636,7 +678,9 @@ final class WikiModel {
             previewStamps = [:]
             await loadMirror(for: current)
             await refresh()
+            if realtimeVisible { restartRealtime() }
         } else {
+            stopRealtime()
             registry.clearLastVaultID()
             expandedFolders = []
             isLoading = false
@@ -811,6 +855,155 @@ final class WikiModel {
                 expectedModified: stamp.modified,
                 expectedSize: stamp.size
             )
+        }
+    }
+
+    // MARK: - Realtime
+
+    /// Called by the Wiki tab when it becomes visible or the app returns to
+    /// the foreground. Hidden tabs and backgrounded apps keep no socket open.
+    func setRealtimeVisible(_ visible: Bool) {
+        realtimeVisible = visible
+        if visible {
+            startRealtimeIfNeeded()
+        } else {
+            stopRealtime()
+        }
+    }
+
+    private func startRealtimeIfNeeded() {
+        guard realtimeEnabled, realtimeVisible, let client, client.realtime != nil,
+              let vault = current
+        else {
+            stopRealtime()
+            return
+        }
+        // Same vault and a live loop: nothing to do. A different vault (or a
+        // rebuilt client after sign-in) goes through `restartRealtime`.
+        if realtimeTask != nil, realtimeVaultID == vault.id {
+            return
+        }
+        stopRealtime()
+        realtimeGeneration += 1
+        let generation = realtimeGeneration
+        realtimeVaultID = vault.id
+        let clientID = "ios-wiki-\(UUID().uuidString)"
+        realtimeTask = Task { [weak self] in
+            var attempt = 0
+            while !Task.isCancelled {
+                guard let self, self.realtimeVisible, self.current?.id == vault.id
+                else { return }
+                do {
+                    guard let stream = try await client.updates(vault, clientID: clientID)
+                    else {
+                        if self.realtimeGeneration == generation {
+                            self.realtimeTask = nil
+                            self.realtimeVaultID = nil
+                        }
+                        return
+                    }
+                    for try await change in stream {
+                        guard !Task.isCancelled else { return }
+                        // The first frame is `wiki.subscribed`: a frame on the
+                        // wire is the only proof the connection works (the
+                        // ticket request alone does not attempt the handshake).
+                        attempt = 0
+                        self.receiveRealtime(change, vaultID: vault.id)
+                    }
+                    // A finished stream is a dropped socket; fall through to
+                    // the backoff and open a fresh one.
+                } catch is CancellationError {
+                    return
+                } catch {
+                    // A server that rejects this scope outright (old Server,
+                    // deleted connector) will reject every retry: record it
+                    // once and stay on the visit/10-minute fallback.
+                    if let http = error as? HTTPError, let status = http.statusCode,
+                       [400, 404, 422].contains(status) {
+                        ClientDiagnosticsLog.shared.record(
+                            kind: "wiki.realtime.rejected",
+                            detail: ["status": String(status)]
+                        )
+                        // Allow a later tab visit to retry (e.g. after the
+                        // Server is upgraded); the 10-minute fallback keeps
+                        // running for this visit.
+                        if self.realtimeGeneration == generation {
+                            self.realtimeTask = nil
+                            self.realtimeVaultID = nil
+                        }
+                        return
+                    }
+                    // Other failures: request a new ticket next time. The list
+                    // keeps its last scan and reports its own errors.
+                }
+                guard !Task.isCancelled else { return }
+                let delay = Self.realtimeBackoff(attempt)
+                attempt += 1
+                do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+            }
+        }
+        startRealtimeFallback(vaultID: vault.id)
+    }
+
+    /// Restarts after the account-scoped client is rebuilt, even when the
+    /// vault did not change: the old loop still holds the previous client.
+    private func restartRealtime() {
+        stopRealtime()
+        startRealtimeIfNeeded()
+    }
+
+    private func stopRealtime() {
+        realtimeGeneration += 1
+        realtimeTask?.cancel()
+        realtimeTask = nil
+        realtimeFallbackTask?.cancel()
+        realtimeFallbackTask = nil
+        realtimeDebounceTask?.cancel()
+        realtimeDebounceTask = nil
+        realtimeVaultID = nil
+        realtime.discardPending()
+    }
+
+    private func receiveRealtime(_ event: V2WikiChangeEvent, vaultID: String) {
+        guard current?.id == vaultID else { return }
+        realtime.receive(event)
+        guard realtime.hasPending else { return }
+        // Several connector batches can arrive inside one window; they all
+        // accumulate into the open one. Not resetting the timer on every
+        // event keeps a sustained write stream from starving the refresh.
+        guard realtimeDebounceTask == nil else { return }
+        realtimeDebounceTask = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
+            guard let self else { return }
+            self.realtimeDebounceTask = nil
+            guard !Task.isCancelled, self.current?.id == vaultID else { return }
+            guard self.realtime.commit() else { return }
+            await self.refresh()
+        }
+    }
+
+    /// Backstop for dropped watcher events and network filesystems that do not
+    /// emit native notifications: a full scan every ten minutes while open.
+    private func startRealtimeFallback(vaultID: String) {
+        realtimeFallbackTask?.cancel()
+        realtimeFallbackTask = Task { [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(600)) } catch { return }
+                guard let self, !Task.isCancelled, self.realtimeVisible,
+                      self.current?.id == vaultID
+                else { return }
+                await self.refresh()
+            }
+        }
+    }
+
+    private static func realtimeBackoff(_ attempt: Int) -> Int {
+        switch attempt {
+        case 0: 2
+        case 1: 4
+        case 2: 8
+        case 3: 16
+        default: 30
         }
     }
 

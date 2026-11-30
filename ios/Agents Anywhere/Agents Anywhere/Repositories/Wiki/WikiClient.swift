@@ -23,6 +23,30 @@ nonisolated struct WikiScanResult: Sendable {
 
 nonisolated struct WikiClient {
     let files: V2WorkspaceFilesService
+    /// Change hints for the open vault. Optional so previews and tests keep
+    /// building a client with files alone; a missing feed only loses realtime
+    /// freshness, never the wiki itself.
+    var realtime: (any V2RealtimeAPIProtocol)? = nil
+
+    // MARK: - Realtime
+
+    /// Opens the vault's change feed after a single-use ticket. Returns nil
+    /// when this client has no realtime transport (previews/tests).
+    func updates(
+        _ vault: WikiVault,
+        clientID: String
+    ) async throws -> AsyncThrowingStream<V2WikiChangeEvent, Error>? {
+        guard let realtime else { return nil }
+        let ticket = try await realtime.ticket(
+            clientId: clientID,
+            scope: .wiki(connectorId: vault.connectorId, root: vault.root)
+        )
+        return try realtime.wikiChanges(
+            connectorId: vault.connectorId,
+            root: vault.root,
+            ticket: ticket.ticket
+        )
+    }
 
     // MARK: - Reads
 

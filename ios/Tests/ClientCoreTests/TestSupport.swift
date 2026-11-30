@@ -120,6 +120,7 @@ func event(_ type: String, seq: Int = 10, id: String? = nil, sessionID: String =
         }
     }
     func dashboardSnapshots(ticket: String) throws -> AsyncThrowingStream<V2DashboardSnapshot, Error> { AsyncThrowingStream { $0.finish() } }
+    func wikiChanges(connectorId: String, root: String, ticket: String) throws -> AsyncThrowingStream<V2WikiChangeEvent, Error> { AsyncThrowingStream { $0.finish() } }
     func yield(_ event: V2SessionEvent) { streams.last?.yield(event) }
 }
 

@@ -43,6 +43,35 @@ nonisolated private final class CloseState: @unchecked Sendable {
         try await eventually { socket.connection.isClosed }
     }
 
+    @Test func wikiURLKeepsPlusAndUnicodeInTheRoot() throws {
+        let socket = TestSocketTransport()
+        let api = V2RealtimeAPI(
+            serverURL: URL(string: "https://example.test/api/v2")!,
+            transport: TestHTTPTransport(),
+            webSocketTransport: socket
+        )
+        _ = try api.wikiChanges(
+            connectorId: "c1",
+            root: "/srv/C++ 笔记+vault",
+            ticket: "wst_ticket"
+        )
+        #expect(socket.url?.scheme == "wss")
+        #expect(socket.url?.path == "/api/v2/connectors/c1/wiki/ws")
+        #expect(
+            URLComponents(url: socket.url!, resolvingAgainstBaseURL: false)?
+                .queryItems == [
+                    URLQueryItem(name: "root", value: "/srv/C++ 笔记+vault"),
+                    URLQueryItem(name: "ticket", value: "wst_ticket"),
+                ]
+        )
+        // A literal `+` would be decoded as a space by the Server's query
+        // parser and no longer match the ticket scope.
+        let rawQuery = URLComponents(url: socket.url!, resolvingAgainstBaseURL: false)?
+            .percentEncodedQuery ?? ""
+        #expect(rawQuery.contains("%2B"))
+        #expect(!rawQuery.contains("+"))
+    }
+
     @Test func phoneBridgeConnectionUsesPhonePath() throws {
         let socket = TestSocketTransport()
         let api = V2RealtimeAPI(

@@ -130,14 +130,6 @@ struct WikiNoteScreen: View {
             )
             .interactiveDismissDisabled(resolvingConflict)
         }
-        .sheet(item: $previewAttachment) { attachment in
-            WikiFilePreviewSheet(model: model, path: attachment.path, name: attachment.name)
-        }
-        .sheet(isPresented: $showsAttachmentPicker) {
-            WikiAttachmentPicker(model: model, folder: "附件") { markdown in
-                insertAtSelection(markdown)
-            }
-        }
         .alert(String(localized: "Rename Note"), isPresented: $showsRename) {
             TextField(String(localized: "Title"), text: $renameTitle)
             Button(String(localized: "Rename")) {
@@ -233,6 +225,9 @@ struct WikiNoteScreen: View {
             await refreshBacklinks()
         }
         .scrollDismissesKeyboard(.interactively)
+        .sheet(item: $previewAttachment) { attachment in
+            WikiFilePreviewSheet(model: model, path: attachment.path, name: attachment.name)
+        }
     }
 
     /// Linked mentions at the foot of the page, built from the same
@@ -375,6 +370,11 @@ struct WikiNoteScreen: View {
             }
         )
         .safeAreaInset(edge: .bottom, spacing: 0) { editorChrome }
+        .sheet(isPresented: $showsAttachmentPicker) {
+            WikiAttachmentPicker(model: model, folder: "附件") { markdown in
+                insertAtSelection(markdown)
+            }
+        }
     }
 
     /// Keyboard chrome: `[[` completion (when active), save state, then the

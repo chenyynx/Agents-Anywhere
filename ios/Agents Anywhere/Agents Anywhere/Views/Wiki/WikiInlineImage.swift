@@ -112,6 +112,39 @@ nonisolated struct WikiInlineImageAttachment: Attachment {
     }
 }
 
+// MARK: - Load gate
+
+/// Textual builds an attachment view for every image in the document, not
+/// just the visible ones. Without a gate a note with dozens of images starts
+/// dozens of HTTP downloads at once; cap the in-flight count.
+actor WikiInlineImageLoadGate {
+    static let shared = WikiInlineImageLoadGate(limit: 4)
+
+    private let limit: Int
+    private var active = 0
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    private init(limit: Int) {
+        self.limit = limit
+    }
+
+    func acquire() async {
+        if active < limit {
+            active += 1
+            return
+        }
+        await withCheckedContinuation { waiters.append($0) }
+    }
+
+    func release() {
+        if waiters.isEmpty {
+            active = max(0, active - 1)
+        } else {
+            waiters.removeFirst().resume()
+        }
+    }
+}
+
 // MARK: - Memory cache
 
 /// Decoded images survive one note page (and one scroll) without a second
@@ -285,7 +318,9 @@ struct WikiInlineImageView: View {
         }
 
         for candidate in candidates {
+            await WikiInlineImageLoadGate.shared.acquire()
             do {
+                try Task.checkCancellation()
                 let file = try await model.download(path: candidate)
                 try Task.checkCancellation()
                 // Textual instantiates every attachment in the document, so a
@@ -304,8 +339,10 @@ struct WikiInlineImageView: View {
                 image = decoded
                 resolvedPath = candidate
                 resolvedName = (candidate as NSString).lastPathComponent
+                await WikiInlineImageLoadGate.shared.release()
                 return
             } catch {
+                await WikiInlineImageLoadGate.shared.release()
                 // Wrong guess (usually a note-relative name that this note does
                 // not own); try the next candidate, but stop on cancellation.
                 if Task.isCancelled { return }

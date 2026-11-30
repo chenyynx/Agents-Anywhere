@@ -232,8 +232,8 @@ final class WikiGraphSim: ObservableObject {
     private(set) var hub = 0
     /// Nothing is selected on entry: the label only appears after a tap.
     @Published private(set) var selected: Int?
-    /// 星云开关只在手动切换时落盘（setNebula）；开场自动淡出不写，下次仍会
-    /// 亮几秒再淡出。
+    /// 星云偏好只在手动切换时落盘（setNebula）。入场行为由上次选择决定：
+    /// 上次关掉 → 进场先亮几秒再淡出；上次开着或从未设置 → 保持不消失。
     @Published var nebulaOn = true
     @Published var cellsOn = true {
         didSet { WikiGraphSettings.store(WikiGraphSettings.cells, cellsOn) }
@@ -252,8 +252,9 @@ final class WikiGraphSim: ObservableObject {
     @Published var allLabels = false {
         didSet { WikiGraphSettings.store(WikiGraphSettings.allLabels, allLabels) }
     }
-    /// 首次打开时星云先出现，几秒后自动淡出；用户手动改过开关后不再自动。
-    var autoFadeNebula = true
+    /// 入场星云还在等自动淡出。只有「上次设置为关」时为 true：进场先亮几秒再
+    /// 淡出，然后一直保持关；手动改开关会立刻取消这个待淡出。
+    var autoFadeNebula = false
 
     func setNebula(_ on: Bool) {
         autoFadeNebula = false
@@ -309,7 +310,11 @@ final class WikiGraphSim: ObservableObject {
         // called during initialization, so this does not write them back.
         labelsOn = WikiGraphSettings.stored(WikiGraphSettings.labels, default: true)
         allLabels = WikiGraphSettings.stored(WikiGraphSettings.allLabels, default: false)
-        nebulaOn = WikiGraphSettings.stored(WikiGraphSettings.nebula, default: true)
+        let nebulaPreference = WikiGraphSettings.stored(WikiGraphSettings.nebula, default: true)
+        nebulaOn = nebulaPreference
+        // Stored off: still greet the visit with the intro nebula, then fade.
+        // Stored on (or never touched): it stays for the whole visit.
+        autoFadeNebula = !nebulaPreference
         starsOn = WikiGraphSettings.stored(WikiGraphSettings.stars, default: true)
         cellsOn = WikiGraphSettings.stored(WikiGraphSettings.cells, default: true)
         if buildDemo {
@@ -742,15 +747,15 @@ final class WikiGraphSim: ObservableObject {
         guard dt > 0 else { return }
         welcome(dt)
         labelAlpha = smooth((ti - 2.8) / 0.7)
-        // The intro nebula fades away on its own; the sheet switch follows.
-        // `advance` runs inside a view update, so publish outside of it.
+        // Only a stored-off nebula fades after the intro; a stored-on (or
+        // never touched) one stays. The preference switch keeps showing the
+        // stored value: the intro glow is a separate, non-published state.
         if autoFadeNebula, t > 5 {
             autoFadeNebula = false
-            DispatchQueue.main.async { [weak self] in self?.nebulaOn = false }
         }
         focus += (focusTarget - focus) * min(1, dt * (reduceMotion ? 30 : 5.5))
         let k = min(1, dt * (reduceMotion ? 30 : 4))
-        nebA += ((nebulaOn ? 1 : 0) - nebA) * k
+        nebA += (((nebulaOn || autoFadeNebula) ? 1 : 0) - nebA) * k
         cellA += ((cellsOn ? 1 : 0) - cellA) * k
         starA += ((starsOn ? 1 : 0) - starA) * k
         for _ in 0..<3 { step(dt / 3) }

@@ -724,7 +724,20 @@ struct WikiUploadSheet: View {
                     if accessing { url.stopAccessingSecurityScopedResource() }
                 }
                 do {
-                    let data = try Data(contentsOf: url)
+                    let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize
+                    if let size, size > WikiUploadLimits.maxFileSize {
+                        pickerError = String(
+                            format: String(localized: "「%@」超过 100 MB，无法上传。"),
+                            url.lastPathComponent
+                        )
+                        continue
+                    }
+                    // Large files must not block the main thread while the
+                    // sheet animates; the security scope stays open until the
+                    // read finishes.
+                    let data = try await Task.detached(priority: .userInitiated) {
+                        try Data(contentsOf: url)
+                    }.value
                     files.append(
                         WikiUploadFile(
                             name: Self.uniqueName(

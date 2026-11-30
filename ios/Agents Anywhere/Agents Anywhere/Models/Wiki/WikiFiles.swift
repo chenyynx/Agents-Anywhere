@@ -18,11 +18,13 @@ nonisolated enum WikiFileKind: String, Sendable, CaseIterable {
         switch (name as NSString).pathExtension.lowercased() {
         case "md", "markdown", "mdown", "mkd":
             self = .markdown
-        case "png", "jpg", "jpeg", "gif", "heic", "heif", "webp", "bmp", "tif", "tiff", "svg":
+        case "png", "jpg", "jpeg", "gif", "heic", "heif", "webp", "bmp", "tif", "tiff":
             self = .image
         case "pdf":
             self = .pdf
-        case "txt", "text", "csv", "json", "xml", "yaml", "yml", "log",
+        // SVG is vector XML: UIImage cannot decode it, and the Web preview
+        // renders it correctly, so it stays on the text path.
+        case "txt", "text", "csv", "json", "xml", "yaml", "yml", "log", "svg",
              "swift", "py", "js", "ts", "tsx", "jsx", "html", "css", "sh",
              "toml", "ini", "conf":
             self = .text
@@ -336,7 +338,7 @@ nonisolated enum WikiNameIssue: Equatable, Sendable {
         case .empty:
             return String(localized: "名称不能为空。")
         case .invalidCharacters:
-            return String(localized: "名称不能包含这些字符：/ \\ : * ? < > | 或控制字符。")
+            return String(localized: "名称不能包含斜杠、冒号、星号、问号等符号或控制字符。")
         case .reserved:
             return String(localized: "这个名称不能使用。")
         case .duplicate:
@@ -500,7 +502,7 @@ nonisolated struct WikiUploadItem: Identifiable, Equatable, Sendable {
     }
 
     let id: UUID
-    let name: String
+    var name: String
     let folder: String
     var state: State
 

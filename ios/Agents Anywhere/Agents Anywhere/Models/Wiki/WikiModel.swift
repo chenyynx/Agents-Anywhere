@@ -69,6 +69,9 @@ final class WikiModel {
     private var uploadData: [UUID: Data] = [:]
     private var uploadNames: [UUID: String] = [:]
     private var uploadTasks: [UUID: Task<Void, Never>] = [:]
+    /// One token per upload attempt. A cancelled attempt that finishes late
+    /// must not overwrite the state of a retry started in the meantime.
+    private var uploadGenerations: [UUID: UUID] = [:]
     private var uploadRefreshTask: Task<Void, Never>?
 
     static let sortKey = "aa.wiki.sortOrder"
@@ -373,6 +376,13 @@ final class WikiModel {
         errorMessage = error.localizedDescription
     }
 
+    /// File operations go through the connector's fs surface; its messages
+    /// (and offline/exists failures) get the shared readable mapping.
+    private func reportFileError(_ error: Error) {
+        guard !Self.isCancellation(error) else { return }
+        errorMessage = WikiFileErrorMapping.message(for: error)
+    }
+
     func open(_ vault: WikiVault) async {
         guard vault.id != current?.id else { return }
         current = vault
@@ -605,7 +615,7 @@ final class WikiModel {
             await refresh()
             return true
         } catch {
-            report(error)
+            reportFileError(error)
             return false
         }
     }
@@ -639,7 +649,7 @@ final class WikiModel {
             await refresh()
             return path
         } catch {
-            report(error)
+            reportFileError(error)
             return nil
         }
     }
@@ -652,7 +662,7 @@ final class WikiModel {
             await refresh()
             return destination
         } catch {
-            report(error)
+            reportFileError(error)
             return nil
         }
     }
@@ -665,7 +675,7 @@ final class WikiModel {
             await refresh()
             return destination
         } catch {
-            report(error)
+            reportFileError(error)
             return nil
         }
     }
@@ -716,12 +726,17 @@ final class WikiModel {
     func restore(_ entries: [WikiTrashEntry], keepBoth: Bool) async -> [WikiTrashFailure] {
         guard let client, let vault = current, !entries.isEmpty else { return [] }
         var failures: [WikiTrashFailure] = []
+        // Keep-both must reserve names as it goes: two deletions of the same
+        // original path would otherwise both pick `名字 2` and the second
+        // restore would fail on the first one's destination.
+        var occupied = knownPaths
         for entry in entries {
             let destination = keepBoth
-                ? WikiPathName.availablePath(entry.restorePath, existing: knownPaths)
+                ? WikiPathName.availablePath(entry.restorePath, existing: occupied)
                 : entry.restorePath
             do {
                 try await client.restore(vault, entry: entry, destination: destination)
+                occupied.insert(destination)
             } catch {
                 failures.append(
                     WikiTrashFailure(
@@ -811,6 +826,7 @@ final class WikiModel {
     func cancelUpload(_ id: UUID) {
         uploadTasks[id]?.cancel()
         uploadTasks[id] = nil
+        uploadGenerations[id] = nil
         updateUpload(id) { item in
             if item.state.isActive { item.state = .cancelled }
         }
@@ -841,7 +857,10 @@ final class WikiModel {
             occupied: WikiPathName.occupiedNames(in: item.folder, existing: existing)
         )
         uploadNames[id] = available
-        updateUpload(id) { $0.state = .waiting }
+        updateUpload(id) { item in
+            item.name = available
+            item.state = .waiting
+        }
         startUpload(id)
     }
 
@@ -852,6 +871,7 @@ final class WikiModel {
         uploadData[id] = nil
         uploadNames[id] = nil
         uploadTasks[id] = nil
+        uploadGenerations[id] = nil
     }
 
     func clearFinishedUploads() {
@@ -870,7 +890,17 @@ final class WikiModel {
               let name = uploadNames[id],
               let folder = uploadItems.first(where: { $0.id == id })?.folder
         else { return }
+        let targetPath = WikiPathName.joined(folder, name)
+        // The cached tree catches the common name clash before a single byte
+        // is sent; the final move still handles a file that appeared since.
+        if knownPaths.contains(targetPath)
+            || knownPaths.contains(where: { $0.hasPrefix(targetPath + "/") }) {
+            finishUpload(id, state: .conflict)
+            return
+        }
         uploadTasks[id]?.cancel()
+        let generation = UUID()
+        uploadGenerations[id] = generation
         updateUpload(id) { $0.state = .uploading(progress: 0) }
         let vaultID = vault.id
         let task = Task { [weak self] in
@@ -882,7 +912,10 @@ final class WikiModel {
                     data: data
                 ) { sent in
                     Task { @MainActor [weak self] in
-                        guard let self, self.current?.id == vaultID else { return }
+                        guard let self,
+                              self.current?.id == vaultID,
+                              self.uploadGenerations[id] == generation
+                        else { return }
                         let total = max(data.count, 1)
                         self.updateUpload(id) {
                             $0.state = .uploading(progress: min(Double(sent) / Double(total), 1))
@@ -890,18 +923,19 @@ final class WikiModel {
                     }
                 }
                 guard let self, self.current?.id == vaultID else { return }
-                self.finishUpload(id, state: .done)
+                self.finishUpload(id, state: .done, generation: generation)
             } catch is CancellationError {
                 guard let self else { return }
-                self.finishUpload(id, state: .cancelled)
+                self.finishUpload(id, state: .cancelled, generation: generation)
             } catch {
                 guard let self, self.current?.id == vaultID else { return }
                 if WikiFileErrorMapping.isAlreadyExists(error) {
-                    self.finishUpload(id, state: .conflict)
+                    self.finishUpload(id, state: .conflict, generation: generation)
                 } else {
                     self.finishUpload(
                         id,
-                        state: .failed(WikiFileErrorMapping.message(for: error))
+                        state: .failed(WikiFileErrorMapping.message(for: error)),
+                        generation: generation
                     )
                 }
             }
@@ -909,10 +943,19 @@ final class WikiModel {
         uploadTasks[id] = task
     }
 
-    private func finishUpload(_ id: UUID, state: WikiUploadItem.State) {
+    private func finishUpload(
+        _ id: UUID,
+        state: WikiUploadItem.State,
+        generation: UUID? = nil
+    ) {
+        if let generation, uploadGenerations[id] != generation { return }
+        uploadGenerations[id] = nil
         uploadTasks[id] = nil
         updateUpload(id) { $0.state = state }
         if state == .done {
+            // A finished upload never needs its bytes again; failures,
+            // cancels and conflicts keep them for retry/keep-both.
+            uploadData[id] = nil
             scheduleUploadRefresh()
         }
     }
@@ -940,6 +983,7 @@ final class WikiModel {
         uploadItems.removeAll()
         uploadData.removeAll()
         uploadNames.removeAll()
+        uploadGenerations.removeAll()
     }
 
     // MARK: - Lookup

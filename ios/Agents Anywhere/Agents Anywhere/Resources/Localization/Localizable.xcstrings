@@ -1,6 +1,57 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "The item could not be deleted.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The item could not be deleted."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "项目没能删除。"
+          }
+        }
+      }
+    },
+    "The file could not be uploaded.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The file could not be uploaded."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文件没能上传。"
+          }
+        }
+      }
+    },
+    "搜索笔记": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Search notes"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "搜索笔记"
+          }
+        }
+      }
+    },
     "删除的笔记和附件会先放在这里，可以随时恢复。": {
       "extractionState": "manual",
       "localizations": {
@@ -52,7 +103,7 @@
         }
       }
     },
-    "名称不能包含这些字符：/ \\ : * ? < > | 或控制字符。": {
+    "名称不能包含斜杠、冒号、星号、问号等符号或控制字符。": {
       "extractionState": "manual",
       "localizations": {
         "en": {
@@ -64,7 +115,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "名称不能包含这些字符：/ \\ : * ? < > | 或控制字符。"
+            "value": "名称不能包含斜杠、冒号、星号、问号等符号或控制字符。"
           }
         }
       }

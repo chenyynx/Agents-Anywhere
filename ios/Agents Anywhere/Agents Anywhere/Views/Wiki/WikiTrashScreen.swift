@@ -60,11 +60,13 @@ struct WikiTrashScreen: View {
 
     var body: some View {
         Group {
-            if model.isTrashLoading && model.trashSnapshot == nil {
-                loadingState
-            } else if let message = model.trashErrorMessage,
-                      (model.trashSnapshot?.isEmpty ?? true) {
+            if let message = model.trashErrorMessage,
+               model.trashGroups.isEmpty,
+               !model.isTrashLoading {
                 errorState(message)
+            } else if model.trashSnapshot == nil
+                || (model.isTrashLoading && model.trashGroups.isEmpty) {
+                loadingState
             } else if model.trashGroups.isEmpty {
                 emptyState
             } else {

@@ -349,7 +349,11 @@ struct WikiDomainScreen: View {
                 .frame(height: 0.5)
         }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel(Text(attachment.name))
+        .accessibilityLabel(
+            Text(
+                "\(attachment.name)，\(WikiFileFormat.size(attachment.size))，\(WikiFileFormat.relativeDate(attachment.modified))"
+            )
+        )
         .accessibilityAddTraits(.isButton)
     }
 

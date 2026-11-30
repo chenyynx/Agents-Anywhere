@@ -38,7 +38,7 @@ import Testing
             try JSONSerialization.jsonObject(with: data) as? [String: Any]
         )
         #expect(json["dashboard"] as? Bool == true)
-        #expect(json["wiki"] as? Bool == false)
+        #expect(json["wiki"] == nil)
         #expect(json["connectorId"] == nil)
         #expect(json["root"] == nil)
     }

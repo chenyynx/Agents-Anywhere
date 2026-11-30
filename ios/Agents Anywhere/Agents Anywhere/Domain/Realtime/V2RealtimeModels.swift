@@ -17,7 +17,8 @@ nonisolated struct V2WebSocketTicketScope: Encodable, Hashable {
     let sessionId: V2SessionID?
     let dashboard: Bool
     let phone: Bool
-    let wiki: Bool
+    /// Sent only for the wiki scope: existing scopes keep their exact body.
+    let wiki: Bool?
     let connectorId: String?
     let root: String?
 
@@ -27,21 +28,21 @@ nonisolated struct V2WebSocketTicketScope: Encodable, Hashable {
             sessionId = nil
             dashboard = true
             phone = false
-            wiki = false
+            wiki = nil
             connectorId = nil
             root = nil
         case let .session(sessionId):
             self.sessionId = sessionId
             dashboard = false
             phone = false
-            wiki = false
+            wiki = nil
             connectorId = nil
             root = nil
         case .phone:
             sessionId = nil
             dashboard = false
             phone = true
-            wiki = false
+            wiki = nil
             connectorId = nil
             root = nil
         case let .wiki(connectorId, root):

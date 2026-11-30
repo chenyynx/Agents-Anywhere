@@ -514,6 +514,8 @@ class FileOps:
         """
         root = workspace_root(params)
         source = resolve_path(root, required_string(params, "path"))
+        if source == root:
+            raise ValueError("the workspace root cannot be trashed")
         trash_dir = (root / ".trash").resolve(strict=False)
         if source == trash_dir or trash_dir in source.parents:
             raise ValueError("path is already in .trash")

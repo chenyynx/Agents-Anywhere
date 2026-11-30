@@ -388,11 +388,13 @@ def test_trash_uses_a_suffix_when_the_same_second_already_has_a_batch(tmp_path, 
 
 
 def test_trash_rejects_paths_outside_the_workspace_and_missing_paths(tmp_path) -> None:
-    outside = tmp_path.parent / "outside.md"
+    outside = tmp_path.parent / f"{tmp_path.name}-outside.md"
     outside.write_text("x")
     try:
         with pytest.raises(ValueError):
             trash(tmp_path, str(outside))
+        with pytest.raises(ValueError, match="workspace root"):
+            trash(tmp_path, ".")
         with pytest.raises(FileNotFoundError):
             trash(tmp_path, "missing.md")
     finally:

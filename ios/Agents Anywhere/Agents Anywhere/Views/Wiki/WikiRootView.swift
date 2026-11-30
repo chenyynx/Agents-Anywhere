@@ -8,6 +8,8 @@ nonisolated enum WikiRoute: Hashable {
     case newNote(String)
     /// The relationship graph over the current vault.
     case graph
+    /// Recently deleted items, restore / purge / empty.
+    case trash
 }
 
 /// The folder a new note is being written into.
@@ -39,6 +41,8 @@ struct WikiRootView: View {
     @State private var createdNotice: String?
     @State private var removeTarget: WikiVault?
     @State private var showsReorder = false
+    @State private var nameAction: WikiNameAction?
+    @State private var uploadTarget: WikiUploadTarget?
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -84,6 +88,8 @@ struct WikiRootView: View {
                         )
                     case .graph:
                         WikiGraphScreen(model: model, path: $path)
+                    case .trash:
+                        WikiTrashScreen(model: model)
                     }
                 }
             }
@@ -101,6 +107,16 @@ struct WikiRootView: View {
         .sheet(isPresented: $showsReorder) {
             if let model {
                 WikiReorderSheet(model: model)
+            }
+        }
+        .sheet(item: $nameAction) { action in
+            if let model {
+                WikiNameSheet(model: model, action: action) { _ in }
+            }
+        }
+        .sheet(item: $uploadTarget) { target in
+            if let model {
+                WikiUploadSheet(model: model, folder: target.folder)
             }
         }
         .fullScreenCover(isPresented: $showsFlow) { flowCover }
@@ -168,7 +184,10 @@ struct WikiRootView: View {
                 WikiMoreMenu(
                     model: model,
                     onReorder: showReorderFromMenu,
-                    onGraph: showGraphFromMenu
+                    onGraph: showGraphFromMenu,
+                    onNewFolder: { presentNameAction(.newFolder(parent: "")) },
+                    onUpload: { presentUpload(folder: "") },
+                    onTrash: showTrashFromMenu
                 ) {
                     composeFromMenu("")
                 }
@@ -261,6 +280,27 @@ struct WikiRootView: View {
         Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(250))
             path.append(.graph)
+        }
+    }
+
+    private func showTrashFromMenu() {
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(250))
+            path.append(.trash)
+        }
+    }
+
+    private func presentNameAction(_ action: WikiNameAction) {
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(280))
+            nameAction = action
+        }
+    }
+
+    private func presentUpload(folder: String) {
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(280))
+            uploadTarget = WikiUploadTarget(folder: folder)
         }
     }
 

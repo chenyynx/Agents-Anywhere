@@ -1,14 +1,19 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import binascii
+import json
 import mimetypes
 import hashlib
 import os
+import shutil
 import sys
 import time
 import unicodedata
 from bisect import bisect_left
 from collections.abc import Iterator
+from pathlib import Path
 from typing import Any
 
 from connector.local.common import (
@@ -26,6 +31,12 @@ from connector.local.common import (
 
 MAX_WALK_FILES = 20_000
 MAX_WIKI_LINK_BYTES = 8 * 1024 * 1024
+MAX_UPLOAD_CHUNK_BYTES = 512 * 1024
+MAX_UPLOAD_BYTES = 100 * 1024 * 1024
+# Must stay in sync with iOS WikiTrashParser.manifestName and
+# WikiUploadLimits.sidecarPrefix (docs/api/wiki.md has the same note).
+TRASH_MANIFEST_NAME = ".aa-trash.json"
+UPLOAD_SIDECAR_PREFIX = ".aa-upload-"
 
 # The same set as Swift's `CharacterSet.whitespaces`; Python's default strip()
 # also eats vertical tab / form feed, which flips fence detection.
@@ -34,6 +45,48 @@ _WIKI_WHITESPACE = (
     "\u2008\u2009\u200a\u202f\u205f\u3000"
 )
 SKIPPED_WALK_DIRS = {"node_modules"}
+
+
+def _timestamp() -> str:
+    """Trash batch stamp in the connector host's local time.
+
+    Kept as a module function so tests can pin it; the batch suffix loop makes
+    two deletions inside the same second land in separate batch folders.
+    """
+    return time.strftime("%Y%m%d-%H%M%S")
+
+
+def _record_trash_root(batch_dir: Path, relative: Path) -> None:
+    """Append one deleted root (file or directory) to the batch manifest.
+
+    The walk alone cannot tell a trashed directory from a file deleted deep
+    inside a folder; the manifest records the path that was actually moved so
+    the trash UI can show the original item as one row. A failed write only
+    means clients fall back to the leaf listing for this batch, so it must not
+    fail a delete that already happened.
+    """
+    manifest = batch_dir / TRASH_MANIFEST_NAME
+    roots: list[str] = []
+    if manifest.is_file():
+        try:
+            payload = json.loads(manifest.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            payload = None
+        if isinstance(payload, dict):
+            raw_roots = payload.get("roots")
+            if isinstance(raw_roots, list):
+                roots = [item for item in raw_roots if isinstance(item, str)]
+    value = relative.as_posix()
+    if value not in roots:
+        roots.append(value)
+    try:
+        manifest.parent.mkdir(parents=True, exist_ok=True)
+        manifest.write_text(
+            json.dumps({"version": 1, "roots": roots}, ensure_ascii=False),
+            encoding="utf-8",
+        )
+    except OSError:
+        pass
 
 
 def _attaches_to_previous(char: str) -> bool:
@@ -195,7 +248,6 @@ class FileOps:
             return []
 
         entries: list[dict[str, Any]] = []
-        from pathlib import Path
 
         for code in range(ord("A"), ord("Z") + 1):
             letter = chr(code)
@@ -471,34 +523,184 @@ class FileOps:
         return {"path": str(path), "created": True}
 
     async def move(self, params: dict[str, Any]) -> dict[str, Any]:
-        """Rename/move one file without overwriting an existing destination."""
+        """Rename/move a file or directory without overwriting the destination.
+
+        Both sides must stay inside the workspace root; moving a path out of
+        `.trash` is allowed so the trash UI can restore an entry, but the trash
+        folder itself and new destinations inside it are refused. The parent of
+        the destination must already exist.
+        """
         root = workspace_root(params)
         source = resolve_path(root, required_string(params, "path"))
         destination = resolve_path(root, required_string(params, "destination"))
-        if not source.is_file():
-            raise FileNotFoundError(f"file not found: {source}")
+        trash_dir = (root / ".trash").resolve(strict=False)
+        if source == root:
+            raise ValueError("the workspace root cannot be moved")
+        if source == trash_dir:
+            raise ValueError("the .trash directory cannot be moved")
+        if not source.is_relative_to(root):
+            raise ValueError("source must be inside the workspace root")
+        if destination == root or destination.is_relative_to(trash_dir):
+            raise ValueError("destination cannot be the workspace root or inside .trash")
+        if not destination.is_relative_to(root):
+            raise ValueError("destination must be inside the workspace root")
+        if not source.exists():
+            raise FileNotFoundError(f"path not found: {source}")
         if destination.exists():
             raise FileExistsError(f"destination already exists: {destination}")
         if not destination.parent.is_dir():
             raise FileNotFoundError(f"parent directory not found: {destination.parent}")
+        if source.is_dir() and destination.is_relative_to(source):
+            raise ValueError("destination must not be inside the source directory")
         source.rename(destination)
         return {"path": str(destination), "previousPath": str(source)}
 
     async def trash(self, params: dict[str, Any]) -> dict[str, Any]:
-        """Move one file into `<root>/.trash/` instead of deleting it."""
+        """Move a file or directory into `<root>/.trash/<batch>/`.
+
+        The batch folder is named from the local time (`yyyyMMdd-HHmmss`, with
+        `-2`, `-3`, … when that second already has a batch) and mirrors the
+        original relative path, so a restore is a plain move back. Moving a
+        path that is already inside `.trash` is refused.
+        """
         root = workspace_root(params)
         source = resolve_path(root, required_string(params, "path"))
-        if not source.is_file():
-            raise FileNotFoundError(f"file not found: {source}")
-        trash_dir = root / ".trash"
-        if trash_dir == source.parent or trash_dir in source.parents:
-            raise ValueError("file is already in .trash")
+        if source == root:
+            raise ValueError("the workspace root cannot be trashed")
+        trash_dir = (root / ".trash").resolve(strict=False)
+        if source == trash_dir or trash_dir in source.parents:
+            raise ValueError("path is already in .trash")
+        if not source.exists():
+            raise FileNotFoundError(f"path not found: {source}")
+        try:
+            relative = source.relative_to(root)
+        except ValueError as exc:
+            raise ValueError("path must be inside the workspace root") from exc
+        if relative == Path(TRASH_MANIFEST_NAME):
+            raise ValueError("the trash manifest name is reserved")
+
         trash_dir.mkdir(parents=True, exist_ok=True)
-        stamp = time.strftime("%Y%m%d-%H%M%S")
-        destination = trash_dir / f"{stamp}-{source.name}"
-        counter = 2
-        while destination.exists():
-            destination = trash_dir / f"{stamp}-{counter}-{source.name}"
-            counter += 1
-        source.rename(destination)
-        return {"path": str(destination), "previousPath": str(source)}
+        stamp = _timestamp()
+        # Claim the batch atomically: two connector processes on the same
+        # vault can hit the same second, and a plain exists-then-mkdir would
+        # let them share a batch (and race the manifest).
+        counter = 1
+        while True:
+            batch = stamp if counter == 1 else f"{stamp}-{counter}"
+            batch_dir = trash_dir / batch
+            try:
+                batch_dir.mkdir(exist_ok=False)
+            except FileExistsError:
+                counter += 1
+                continue
+            break
+        destination = batch_dir / relative
+        try:
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            source.rename(destination)
+        except OSError:
+            # Remove the empty scaffolding the failed move created (deepest
+            # parent first, up to and including the claimed batch) so the
+            # trash never shows a phantom empty folder row.
+            current = destination.parent
+            while True:
+                try:
+                    current.rmdir()
+                except OSError:
+                    break
+                if current == batch_dir:
+                    break
+                current = current.parent
+            raise
+        _record_trash_root(batch_dir, relative)
+        return {
+            "path": str(destination),
+            "previousPath": str(source),
+            "relativePath": relative.as_posix(),
+            "batch": batch,
+        }
+
+    async def delete(self, params: dict[str, Any]) -> dict[str, Any]:
+        """Permanently delete a file or directory, but only inside `.trash`.
+
+        The path is resolved first, so `../` and symlinks cannot escape the
+        trash folder; a symlink inside the trash is therefore handled as its
+        target. A directory with many files is removed on a worker thread so a
+        purge never stalls the connector event loop.
+        """
+        root = workspace_root(params)
+        path = resolve_path(root, required_string(params, "path"))
+        trash_dir = (root / ".trash").resolve(strict=False)
+        if path == trash_dir or trash_dir not in path.parents:
+            raise ValueError("only paths inside .trash can be deleted")
+        if path.is_dir():
+            await asyncio.to_thread(shutil.rmtree, path)
+        elif path.exists():
+            await asyncio.to_thread(path.unlink)
+        else:
+            raise FileNotFoundError(f"path not found: {path}")
+        return {"path": str(path), "deleted": True}
+
+    async def upload(self, params: dict[str, Any]) -> dict[str, Any]:
+        """Append one base64 chunk to a binary upload.
+
+        The caller streams the file in order: block 0 uses `offset: 0`, every
+        later block must match the current on-disk size. `overwrite` only
+        applies to block 0, where it allows replacing an existing file instead
+        of failing with `FileExistsError`. The connector accepts chunks up to
+        512 KiB and refuses to grow a file past 100 MB, removing the partial
+        file so a failed upload never lingers.
+        """
+        root = workspace_root(params)
+        path = resolve_path(root, required_string(params, "path"))
+        offset = params.get("offset")
+        if not isinstance(offset, int) or isinstance(offset, bool) or offset < 0:
+            raise ValueError("offset must be a non-negative integer")
+        raw_data = params.get("dataBase64")
+        if not isinstance(raw_data, str):
+            raise ValueError("dataBase64 is required")
+        eof = params.get("eof", False)
+        if not isinstance(eof, bool):
+            raise ValueError("eof must be a boolean")
+        overwrite = params.get("overwrite", False)
+        if not isinstance(overwrite, bool):
+            raise ValueError("overwrite must be a boolean")
+        try:
+            chunk = base64.b64decode(raw_data, validate=True)
+        except (binascii.Error, ValueError) as exc:
+            raise ValueError("dataBase64 must be valid base64") from exc
+        if len(chunk) > MAX_UPLOAD_CHUNK_BYTES:
+            raise ValueError("chunk exceeds 512 KiB")
+        if path.is_dir():
+            raise ValueError(f"path is a directory: {path}")
+        if not path.parent.is_dir():
+            raise FileNotFoundError(f"parent directory not found: {path.parent}")
+
+        # Appending is only for an upload's own hidden sidecar; a client must
+        # not extend an arbitrary note or attachment by guessing its size.
+        if offset > 0 and not path.name.startswith(UPLOAD_SIDECAR_PREFIX):
+            raise ValueError("offset > 0 is only allowed for upload sidecars")
+
+        exists = path.is_file()
+        if offset == 0:
+            if exists and not overwrite:
+                raise FileExistsError(f"file already exists: {path}")
+            mode = "wb"
+        else:
+            if not exists:
+                raise ValueError(f"offset {offset} does not match an existing upload")
+            current_size = path.stat().st_size
+            if current_size != offset:
+                raise ValueError(
+                    f"offset mismatch (expected {current_size}, got {offset})"
+                )
+            mode = "ab"
+
+        if offset + len(chunk) > MAX_UPLOAD_BYTES:
+            if offset > 0:
+                path.unlink(missing_ok=True)
+            raise ValueError("upload exceeds 100 MB")
+
+        with open(path, mode) as handle:
+            handle.write(chunk)
+        return {"path": str(path), "size": path.stat().st_size, "done": eof}

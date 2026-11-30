@@ -4,7 +4,8 @@ Wiki 是一个由 connector 主机拥有的 markdown 文件夹。文件是唯一
 手机端只做浏览、编辑和本地显示，不产生第二份正本。
 
 本期没有独立的 `/wiki` 资源：iOS 直接使用 connector 的 workspace 文件接口，
-并新增了三个文件操作。实时 watcher、服务端库注册表和 MCP 在后续里程碑。
+并新增了文件操作（walk/mkdir/move/trash/delete/upload）。实时 watcher、服务端
+库注册表和 MCP 在后续里程碑。
 
 ## 复用的接口
 
@@ -97,7 +98,17 @@ Wiki 是一个由 connector 主机拥有的 markdown 文件夹。文件是唯一
 
 ### `POST /connectors/{id}/fs/move?root=`
 
-重命名/移动文件；目标已存在时失败，不覆盖。
+重命名/移动文件或目录；目标必须不存在（已存在时报错，不覆盖），目标父目录
+必须已存在。允许把 `.trash` 内的路径移出来，最近删除的「恢复」走这条路径。
+
+拒绝以下情况（解析后判断）：
+
+- 源是库根自身；
+- 源不在库根之下（库外绝对路径）；
+- 源是 `.trash` 目录自身；
+- 目标是库根自身或位于 `.trash` 内；
+- 目标不在库根之下；
+- 目录被移进自己的子目录。
 
 ```json
 { "path": "A.md", "destination": "笔记/A.md" }
@@ -105,18 +116,125 @@ Wiki 是一个由 connector 主机拥有的 markdown 文件夹。文件是唯一
 
 ### `POST /connectors/{id}/fs/trash?root=`
 
-把文件移入库内 `.trash/`，不物理删除。
+把文件或目录移入库内 `.trash/`，不物理删除。
 
 ```json
 { "path": "笔记/A.md" }
 ```
 
-返回 `{ "path": "<trash path>", "previousPath": "<source>" }`。
+每次删除进入一个批次目录 `.trash/<yyyyMMdd-HHmmss>/`（同一秒已有批次时用
+`-2`、`-3`… 后缀），并在批次内保留原相对路径。目录整体移动，不做拍平。
+
+返回：
+
+```json
+{
+  "path": "/home/user/AgentsWiki/.trash/20261130-081500/笔记/A.md",
+  "previousPath": "/home/user/AgentsWiki/笔记/A.md",
+  "relativePath": "笔记/A.md",
+  "batch": "20261130-081500"
+}
+```
+
+旧格式（`.trash` 根下的 `时间戳-名字`）不会迁移，只在客户端读取时兼容。
+客户端读取回收站时用 `fs/walk(path=".trash", skipHidden=false, includeDirs=true)`
+拿到批次目录和其中的文件；`.trash` 必须先存在，客户端通常先发一次幂等的
+`fs/mkdir(path=".trash")`。
+
+每个批次目录还带一个隐藏的清单 `.trash/<batch>/.aa-trash.json`：
+
+```json
+{ "version": 1, "roots": ["笔记", "A.md"] }
+```
+
+- `roots` 记录本次删除实际移动的根路径（文件或整目录）；整目录删除在回收站里
+  是一条目录条目，恢复/永久删除都是一次 `fs/move` / `fs/delete`，不再拆成子文件；
+- 清单本身不是用户条目，客户端不得显示；`fs/walk` 默认 `skipHidden=true` 时
+  也看不到它；
+- 没有清单的旧批次（或清单损坏）按叶子文件列表展示，保持兼容；
+- 上传中断留下的 `.aa-upload-*` 隐藏文件不属于回收站内容，客户端应过滤。
+- iOS 打开回收站时只并发读取（最多 6 个 in-flight）最新 100 个批次的清单；
+  更旧的批次按叶子列表展示，避免一次打开产生过多串行 RPC。
+
+### `POST /connectors/{id}/fs/delete?root=`
+
+永久删除。只接受解析后位于库内 `.trash/` 下的路径，其他路径返回错误；
+文件直接删除，目录递归删除。
+
+```json
+{ "path": ".trash/20261130-081500/笔记/A.md" }
+```
+
+返回 `{ "path": "<deleted path>", "deleted": true }`。
+
+### `POST /connectors/{id}/fs/upload?root=`
+
+二进制分块上传（Wiki 的附件上传）。客户端按块顺序发送，每块携带已经写入的
+字节数 `offset`：
+
+```json
+{
+  "path": "附件/photo.jpg",
+  "offset": 0,
+  "dataBase64": "……",
+  "eof": false,
+  "overwrite": false
+}
+```
+
+- 首块 `offset` 必须为 0；后续块必须等于设备上当前文件大小，否则报错；
+- `offset > 0` 只允许目标文件名以 `.aa-upload-` 开头（上传会话的隐藏 sidecar）；
+  对普通笔记/附件追加一律拒绝，避免按大小猜写已有文件；
+- `overwrite=false` 且首块时文件已存在 → `FileExistsError`；`overwrite=true`
+  时首块截断重写；
+- 单块解码后最大 512 KiB，整文件最大 100 MB（超限报错并清理半成品）；
+- `eof=true` 表示最后一块，返回 `{ "path": ..., "size": <当前大小>, "done": true }`。
+
+Server 只做参数校验和转发，分块规则由 connector 执行。
 
 ## iOS 侧
 
 - 库注册表在手机本地（`aa.wiki.vaults.v1`），记录 connector、绝对路径、
   模板和创建时间；服务端注册表在后续里程碑加入。
-- 笔记列表来自 `fs/walk`；正文按需 `fs/readText`；保存带上次读取的 `sha256`。
+- 笔记列表来自一次 md-only `fs/walk`（笔记、树、搜索不再与附件共用 20k 上限）；
+  附件另走一次全文件 walk，并以**笔记路径集合做差集**（笔记是权威）。因此
+  `.md` 之外的 markdown 变体（`.markdown`、`.mdown`、`.mkd`）以附件形式可见、
+  可预览、可删除，不会两边都消失；附件不参与笔记计数、图谱和搜索。附件 walk
+  达到上限或失败时，文件树底部显示「部分文件未显示」；正文按需 `fs/readText`；
+  保存带上次读取的 `sha256`。
+- 删除走 `fs/trash`（批次目录 + 原相对路径）；「最近删除」按批次读取 `.trash`，
+  恢复是 `fs/move`，永久删除和清空走 `fs/delete`。
+- 上传按 256 KiB 块调用 `fs/upload`，先写隐藏的临时文件名，最后一块后用
+  `fs/move` 改成真实文件名；中途失败不会在库里留下半个附件。失败/取消时
+  清理任务在独立任务里把临时文件移入 `.trash` 后立即 `fs/delete`，不进入
+  回收站列表，也不会把隐藏半成品留在库目录。
 - 模板由 connector 在创建时确定性写入：目录 + 使用说明 + AGENTS.md +
   笔记模板；写入失败不会覆盖已有文件。
+
+## 已知限制
+
+- **旧批次幽灵行**：没有 manifest 的旧批次，若在里面删过子目录中的文件，恢复
+  后其父目录可能作为空目录条目出现；新批次由 manifest 记录根路径，不再出现。
+- **大小写不一致退化成叶子行**：manifest 根路径在大小写不敏感文件系统上若与
+  实际返回的路径大小写不同，目录行匹配失败，该批次按叶子文件展示（可恢复，
+  只是不合并为一条目录）。
+- **`.aa-upload-*` 同名用户文件不可见**：该前缀保留给上传临时文件，回收站与
+  扫描会隐藏同名前缀的用户文件。
+- **多 alert 叠放待真机验证**：首页/领域页的分享失败、移动失败与删除失败各用
+  独立 alert；SwiftUI 多 alert 同视图叠放在真机上的表现需验收。
+- **批次时间时区**：批次名是 connector 本地时间、无 epoch，手机与 connector
+  时区不同时显示时间会偏移（排序不受影响）。
+- **清单/sidecar 常量有两份**：`.aa-trash.json` 与 `.aa-upload-` 在 connector
+  （`file_ops.py`）和 iOS（`WikiFiles.swift`）各定义一次；修改任一侧必须同步
+  另一侧，否则清单/清理会失配。
+- **回收站列表上限**：`.trash` 的 walk 继承 20k 上限，`truncated` 时列表可能
+  不全；空批次 sweep 在 truncated 时被禁止，避免误删未看到的文件。
+- **manifest-only 批次清理时机**：只在 restore/purge/emptyTrash 时 sweep，单纯
+  打开回收站不会写操作；sidecar 清理留下的空批次可能在下一次回收站操作前存在。
+- **笔记 walk 上限**：md-only walk 仍有 20k 上限，达到时笔记列表截断且当前
+  没有单独的「笔记未显示」提示（附件另有提示）。
+- **大小写不敏感盘上只改大小写的重命名**：目标路径被视为已存在，重命名会失败；
+  需要先改成临时名再改回目标大小写。
+- **sidecar 清理是 best-effort**：上传失败/取消后的清理请求若也失败，隐藏的
+  `.aa-upload-*` 可能残留在库目录；扫描与回收站都不显示，后续回收站操作会
+  sweep 掉仅含 manifest/sidecar 的批次。

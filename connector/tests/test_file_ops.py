@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import json
 import os
+import shutil
 from pathlib import Path
 
 import pytest
@@ -98,6 +101,25 @@ def move(root, path: str, destination: str):
 
 def trash(root, path: str):
     return asyncio.run(FileOps().trash({"root": str(root), "path": path}))
+
+
+def delete(root, path: str):
+    return asyncio.run(FileOps().delete({"root": str(root), "path": path}))
+
+
+def upload(root, path: str, offset: int, data: bytes, eof: bool = False, overwrite: bool = False):
+    return asyncio.run(
+        FileOps().upload(
+            {
+                "root": str(root),
+                "path": path,
+                "offset": offset,
+                "dataBase64": base64.b64encode(data).decode("ascii"),
+                "eof": eof,
+                "overwrite": overwrite,
+            }
+        )
+    )
 
 
 def test_walk_filters_extensions_and_skips_hidden_directories(tmp_path) -> None:
@@ -291,19 +313,395 @@ def test_move_renames_without_overwriting(tmp_path) -> None:
         move(tmp_path, "notes/C.md", "B.md")
 
 
-def test_trash_moves_the_file_into_dot_trash(tmp_path) -> None:
+def test_trash_moves_the_file_into_a_batch_that_keeps_its_relative_path(tmp_path) -> None:
     source = tmp_path / "A.md"
     source.write_text("a")
 
     result = trash(tmp_path, "A.md")
 
     destination = Path(result["path"])
-    assert destination.parent == (tmp_path / ".trash").resolve()
+    trash_dir = (tmp_path / ".trash").resolve()
+    assert destination.parent.parent == trash_dir
+    assert destination.parent.name == result["batch"]
     assert destination.read_text() == "a"
+    assert result["relativePath"] == "A.md"
+    assert result["previousPath"] == str(source.resolve())
     assert not source.exists()
 
     with pytest.raises(ValueError):
         trash(tmp_path, str(destination))
+
+
+def test_trash_keeps_a_subdirectory_path_and_creates_its_parents(tmp_path) -> None:
+    notes = tmp_path / "notes" / "deep"
+    notes.mkdir(parents=True)
+    source = notes / "A.md"
+    source.write_text("a")
+
+    result = trash(tmp_path, "notes/deep/A.md")
+
+    destination = Path(result["path"])
+    assert destination == (tmp_path / ".trash").resolve() / result["batch"] / "notes" / "deep" / "A.md"
+    assert destination.read_text() == "a"
+    assert result["relativePath"] == "notes/deep/A.md"
+
+
+def test_trash_moves_a_directory_as_a_whole(tmp_path) -> None:
+    folder = tmp_path / "notes"
+    (folder / "deep").mkdir(parents=True)
+    (folder / "A.md").write_text("a")
+    (folder / "deep" / "B.md").write_text("b")
+
+    result = trash(tmp_path, "notes")
+
+    destination = Path(result["path"])
+    assert destination.is_dir()
+    assert (destination / "A.md").read_text() == "a"
+    assert (destination / "deep" / "B.md").read_text() == "b"
+    assert not folder.exists()
+    assert result["relativePath"] == "notes"
+
+
+def test_trash_keeps_hidden_path_segments(tmp_path) -> None:
+    hidden = tmp_path / ".hidden"
+    hidden.mkdir()
+    (hidden / "A.md").write_text("a")
+
+    result = trash(tmp_path, ".hidden/A.md")
+
+    destination = Path(result["path"])
+    assert destination.name == "A.md"
+    assert destination.parent.name == ".hidden"
+    assert destination.read_text() == "a"
+
+
+def test_trash_uses_a_suffix_when_the_same_second_already_has_a_batch(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr("connector.local.file_ops._timestamp", lambda: "20260101-000000")
+    (tmp_path / "A.md").write_text("a")
+    (tmp_path / "B.md").write_text("b")
+
+    first = trash(tmp_path, "A.md")
+    second = trash(tmp_path, "B.md")
+
+    assert first["batch"] == "20260101-000000"
+    assert second["batch"] == "20260101-000000-2"
+    assert Path(first["path"]).read_text() == "a"
+    assert Path(second["path"]).read_text() == "b"
+
+
+def test_trash_writes_a_manifest_for_files_and_directories(tmp_path) -> None:
+    (tmp_path / "A.md").write_text("a")
+    (tmp_path / "notes").mkdir()
+    (tmp_path / "notes" / "B.md").write_text("b")
+
+    file_result = trash(tmp_path, "A.md")
+    dir_result = trash(tmp_path, "notes")
+
+    file_manifest = json.loads(
+        (Path(file_result["path"]).parent / ".aa-trash.json").read_text(encoding="utf-8")
+    )
+    dir_manifest = json.loads(
+        (Path(dir_result["path"]).parent / ".aa-trash.json").read_text(encoding="utf-8")
+    )
+    assert file_manifest == {"version": 1, "roots": ["A.md"]}
+    assert dir_manifest == {"version": 1, "roots": ["notes"]}
+
+
+def test_trash_walk_hides_the_manifest_by_default(tmp_path) -> None:
+    (tmp_path / "A.md").write_text("a")
+    result = trash(tmp_path, "A.md")
+
+    default = walk(tmp_path, ".trash")
+    visible = walk(tmp_path, ".trash", skipHidden=False, includeDirs=True)
+
+    assert all(item["name"] != ".aa-trash.json" for item in default["files"])
+    assert any(item["name"] == ".aa-trash.json" for item in visible["files"])
+    assert Path(result["path"]).is_file()
+
+
+def test_trash_rejects_the_reserved_manifest_name(tmp_path) -> None:
+    (tmp_path / ".aa-trash.json").write_text("{}")
+
+    with pytest.raises(ValueError, match="manifest"):
+        trash(tmp_path, ".aa-trash.json")
+
+
+def test_move_can_restore_a_whole_trashed_directory(tmp_path) -> None:
+    notes = tmp_path / "notes"
+    (notes / "deep").mkdir(parents=True)
+    (notes / "A.md").write_text("a")
+    (notes / "deep" / "B.md").write_text("b")
+    trashed = trash(tmp_path, "notes")
+
+    restored = move(tmp_path, trashed["path"], "notes")
+
+    assert restored["path"] == str((tmp_path / "notes").resolve())
+    assert (tmp_path / "notes" / "A.md").read_text() == "a"
+    assert (tmp_path / "notes" / "deep" / "B.md").read_text() == "b"
+
+
+def test_same_second_trash_keeps_one_manifest_per_batch(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr("connector.local.file_ops._timestamp", lambda: "20260101-000000")
+    (tmp_path / "A.md").write_text("a")
+    (tmp_path / "B.md").write_text("b")
+
+    first = trash(tmp_path, "A.md")
+    second = trash(tmp_path, "B.md")
+
+    assert first["batch"] != second["batch"]
+    first_manifest = json.loads(
+        (Path(first["path"]).parent / ".aa-trash.json").read_text(encoding="utf-8")
+    )
+    second_manifest = json.loads(
+        (Path(second["path"]).parent / ".aa-trash.json").read_text(encoding="utf-8")
+    )
+    assert first_manifest["roots"] == ["A.md"]
+    assert second_manifest["roots"] == ["B.md"]
+
+
+def test_trash_retries_when_the_atomic_batch_claim_collides_once(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr("connector.local.file_ops._timestamp", lambda: "20260101-000000")
+    (tmp_path / "A.md").write_text("a")
+    real_mkdir = Path.mkdir
+    state = {"raised": False}
+
+    def collide_once(self, *args, **kwargs):
+        if (
+            not state["raised"]
+            and self.name == "20260101-000000"
+            and self.parent.name == ".trash"
+        ):
+            state["raised"] = True
+            raise FileExistsError(self)
+        return real_mkdir(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "mkdir", collide_once)
+
+    result = trash(tmp_path, "A.md")
+
+    assert state["raised"] is True
+    assert result["batch"] == "20260101-000000-2"
+    assert Path(result["path"]).read_text() == "a"
+
+
+def test_failed_trash_removes_the_empty_batch_scaffolding(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr("connector.local.file_ops._timestamp", lambda: "20260101-000000")
+    source = tmp_path / "notes" / "deep" / "A.md"
+    source.parent.mkdir(parents=True)
+    source.write_text("a")
+
+    def boom(self, target):
+        raise OSError("simulated rename failure")
+
+    monkeypatch.setattr(Path, "rename", boom)
+
+    with pytest.raises(OSError, match="simulated"):
+        trash(tmp_path, "notes/deep/A.md")
+
+    assert source.read_text() == "a"
+    assert not (tmp_path / ".trash" / "20260101-000000").exists()
+
+
+def test_trash_skips_a_non_directory_claiming_the_batch_name(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr("connector.local.file_ops._timestamp", lambda: "20260101-000000")
+    trash_dir = tmp_path / ".trash"
+    trash_dir.mkdir()
+    (trash_dir / "20260101-000000").write_text("occupied")
+    (tmp_path / "A.md").write_text("a")
+
+    result = trash(tmp_path, "A.md")
+
+    assert result["batch"] == "20260101-000000-2"
+
+
+def test_move_rejects_root_trash_and_paths_outside_the_workspace(tmp_path) -> None:
+    (tmp_path / "A.md").write_text("a")
+    outside = tmp_path.parent / f"{tmp_path.name}-outside"
+    outside.mkdir()
+    (outside / "B.md").write_text("b")
+    try:
+        with pytest.raises(ValueError, match="workspace root"):
+            move(tmp_path, ".", "moved")
+        with pytest.raises(ValueError, match="\\.trash"):
+            move(tmp_path, ".trash", "trash-moved")
+        with pytest.raises(ValueError, match="inside the workspace root"):
+            move(tmp_path, str(outside / "B.md"), "B.md")
+        with pytest.raises(ValueError, match="inside the workspace root"):
+            move(tmp_path, "A.md", str(outside / "C.md"))
+        with pytest.raises(ValueError, match="inside \\.trash"):
+            move(tmp_path, "A.md", ".trash/A.md")
+    finally:
+        shutil.rmtree(outside)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlink creation is not reliably available on Windows CI")
+def test_delete_refuses_a_symlink_that_escapes_dot_trash(tmp_path) -> None:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "keep.txt").write_text("keep")
+    batch = tmp_path / ".trash" / "20260101-000000"
+    batch.mkdir(parents=True)
+    (batch / "escape").symlink_to(outside, target_is_directory=True)
+
+    with pytest.raises(ValueError, match="\\.trash"):
+        delete(tmp_path, ".trash/20260101-000000/escape")
+
+    assert (outside / "keep.txt").read_text() == "keep"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlink creation is not reliably available on Windows CI")
+def test_purging_a_trashed_directory_does_not_follow_symlinks(tmp_path) -> None:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "keep.txt").write_text("keep")
+    notes = tmp_path / "notes"
+    notes.mkdir()
+    (notes / "A.md").write_text("a")
+    (notes / "link").symlink_to(outside, target_is_directory=True)
+    trashed = trash(tmp_path, "notes")
+
+    delete(tmp_path, trashed["path"])
+
+    assert not Path(trashed["path"]).exists()
+    assert (outside / "keep.txt").read_text() == "keep"
+
+
+def test_trash_rejects_paths_outside_the_workspace_and_missing_paths(tmp_path) -> None:
+    outside = tmp_path.parent / f"{tmp_path.name}-outside.md"
+    outside.write_text("x")
+    try:
+        with pytest.raises(ValueError):
+            trash(tmp_path, str(outside))
+        with pytest.raises(ValueError, match="workspace root"):
+            trash(tmp_path, ".")
+        with pytest.raises(FileNotFoundError):
+            trash(tmp_path, "missing.md")
+    finally:
+        outside.unlink()
+
+
+def test_move_renames_a_directory(tmp_path) -> None:
+    folder = tmp_path / "notes"
+    folder.mkdir()
+    (folder / "A.md").write_text("a")
+    target = tmp_path / "archive"
+    target.mkdir()
+
+    result = move(tmp_path, "notes", "archive/notes")
+
+    assert (target / "notes" / "A.md").read_text() == "a"
+    assert result["path"] == str((target / "notes").resolve())
+    assert not folder.exists()
+
+
+def test_move_refuses_an_existing_destination_or_moving_a_directory_into_itself(tmp_path) -> None:
+    (tmp_path / "A.md").write_text("a")
+    (tmp_path / "notes").mkdir()
+    (tmp_path / "notes" / "B.md").write_text("b")
+
+    with pytest.raises(FileExistsError):
+        move(tmp_path, "A.md", "notes")
+
+    with pytest.raises(ValueError):
+        move(tmp_path, "notes", "notes/deep")
+
+
+def test_move_can_restore_a_path_out_of_dot_trash(tmp_path) -> None:
+    (tmp_path / "notes").mkdir()
+    (tmp_path / "notes" / "A.md").write_text("a")
+    trashed = trash(tmp_path, "notes/A.md")
+
+    restored = move(tmp_path, trashed["path"], "notes/A.md")
+
+    assert (tmp_path / "notes" / "A.md").read_text() == "a"
+    assert restored["path"] == str((tmp_path / "notes" / "A.md").resolve())
+    assert not Path(trashed["path"]).exists()
+
+
+def test_delete_only_removes_paths_inside_dot_trash(tmp_path) -> None:
+    (tmp_path / "A.md").write_text("a")
+    (tmp_path / "notes").mkdir()
+    (tmp_path / "notes" / "B.md").write_text("b")
+    trashed_file = trash(tmp_path, "A.md")
+    trashed_dir = trash(tmp_path, "notes")
+
+    with pytest.raises(ValueError):
+        delete(tmp_path, "A.md")
+    with pytest.raises(ValueError):
+        delete(tmp_path, ".trash")
+    with pytest.raises(ValueError):
+        delete(tmp_path, ".trash/../A.md")
+    with pytest.raises(FileNotFoundError):
+        delete(tmp_path, ".trash/missing.md")
+
+    file_result = delete(tmp_path, trashed_file["path"])
+    assert file_result["deleted"] is True
+    assert not Path(trashed_file["path"]).exists()
+
+    dir_result = delete(tmp_path, trashed_dir["path"])
+    assert dir_result["deleted"] is True
+    assert not Path(trashed_dir["path"]).exists()
+
+
+def test_upload_concatenates_chunks_in_order(tmp_path) -> None:
+    first = upload(tmp_path, ".aa-upload-photo.bin", 0, b"abc")
+    second = upload(tmp_path, ".aa-upload-photo.bin", 3, b"def", eof=True)
+
+    assert first["size"] == 3
+    assert first["done"] is False
+    assert second["size"] == 6
+    assert second["done"] is True
+    assert (tmp_path / ".aa-upload-photo.bin").read_bytes() == b"abcdef"
+
+
+def test_upload_rejects_an_offset_that_does_not_match_the_file_size(tmp_path) -> None:
+    upload(tmp_path, ".aa-upload-photo.bin", 0, b"abc")
+
+    with pytest.raises(ValueError, match="offset mismatch"):
+        upload(tmp_path, ".aa-upload-photo.bin", 1, b"def")
+    with pytest.raises(ValueError, match="does not match an existing upload"):
+        upload(tmp_path, ".aa-upload-missing.bin", 2, b"def")
+
+
+def test_upload_rejects_appending_to_a_regular_file(tmp_path) -> None:
+    (tmp_path / "note.md").write_text("hello")
+
+    with pytest.raises(ValueError, match="upload sidecars"):
+        upload(tmp_path, "note.md", 5, b"!")
+    assert (tmp_path / "note.md").read_text() == "hello"
+
+
+def test_upload_respects_the_overwrite_flag_on_the_first_block(tmp_path) -> None:
+    (tmp_path / "photo.bin").write_bytes(b"old")
+
+    with pytest.raises(FileExistsError):
+        upload(tmp_path, "photo.bin", 0, b"new")
+
+    result = upload(tmp_path, "photo.bin", 0, b"new", eof=True, overwrite=True)
+    assert result["size"] == 3
+    assert (tmp_path / "photo.bin").read_bytes() == b"new"
+
+
+def test_upload_rejects_oversized_chunks_and_cleans_up_an_oversized_file(tmp_path, monkeypatch) -> None:
+    with pytest.raises(ValueError, match="512 KiB"):
+        upload(tmp_path, "big.bin", 0, b"x" * (512 * 1024 + 1))
+
+    monkeypatch.setattr("connector.local.file_ops.MAX_UPLOAD_BYTES", 10)
+    upload(tmp_path, ".aa-upload-grow.bin", 0, b"12345")
+    with pytest.raises(ValueError, match="100 MB"):
+        upload(tmp_path, ".aa-upload-grow.bin", 5, b"678901")
+    assert not (tmp_path / ".aa-upload-grow.bin").exists()
+
+
+def test_upload_rejects_invalid_base64_and_a_missing_parent(tmp_path) -> None:
+    with pytest.raises(ValueError, match="valid base64"):
+        asyncio.run(
+            FileOps().upload(
+                {"root": str(tmp_path), "path": "A.bin", "offset": 0, "dataBase64": "***"}
+            )
+        )
+    with pytest.raises(FileNotFoundError):
+        upload(tmp_path, "missing/A.bin", 0, b"abc")
 
 
 @pytest.mark.skipif(os.name == "nt", reason="symlink creation is not reliably available on Windows CI")

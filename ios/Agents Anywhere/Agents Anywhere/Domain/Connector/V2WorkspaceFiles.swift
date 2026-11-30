@@ -151,6 +151,31 @@ nonisolated struct V2WorkspaceTrashRequest: Encodable, Hashable {
     let path: String
 }
 
+nonisolated struct V2WorkspaceDeleteRequest: Encodable, Hashable {
+    let path: String
+}
+
+nonisolated struct V2WorkspaceUploadRequest: Encodable, Hashable {
+    let path: String
+    /// Bytes already written; the first block uses 0.
+    let offset: Int
+    let dataBase64: String
+    let eof: Bool
+    let overwrite: Bool
+}
+
+nonisolated struct V2WorkspaceUploadResponse: Decodable, Hashable {
+    let ok: Bool
+    let result: V2WorkspaceUploadResult?
+    let error: V2RuntimeError?
+}
+
+nonisolated struct V2WorkspaceUploadResult: Decodable, Hashable {
+    let path: String
+    let size: Int
+    let done: Bool
+}
+
 nonisolated struct V2WorkspacePathResponse: Decodable, Hashable {
     let ok: Bool
     let result: V2WorkspacePathResult?
@@ -160,4 +185,9 @@ nonisolated struct V2WorkspacePathResponse: Decodable, Hashable {
 nonisolated struct V2WorkspacePathResult: Decodable, Hashable {
     let path: String?
     let previousPath: String?
+    /// Batch-trash extras; absent on older connectors.
+    let relativePath: String?
+    let batch: String?
+    /// Present on `fs/delete` responses.
+    let deleted: Bool?
 }

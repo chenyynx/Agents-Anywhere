@@ -22,6 +22,9 @@ final class WikiModel {
     /// Non-markdown files from the same scan. They render in the file tree and
     /// in previews, but never in note counts, the graph or search.
     private(set) var attachments: [WikiAttachmentSummary] = []
+    /// True when the attachment walk hit its file cap or failed: the tree is
+    /// showing only part of the vault's files.
+    private(set) var attachmentsTruncated = false
     /// Latest `.trash` read; nil until the trash screen first loads.
     private(set) var trashSnapshot: WikiTrashSnapshot?
     private(set) var isTrashLoading = false
@@ -73,6 +76,9 @@ final class WikiModel {
     /// must not overwrite the state of a retry started in the meantime.
     private var uploadGenerations: [UUID: UUID] = [:]
     private var uploadRefreshTask: Task<Void, Never>?
+    /// Monotonic token for trash loads; a late snapshot from an older load is
+    /// discarded like a stale scan.
+    private var trashGeneration = 0
 
     static let sortKey = "aa.wiki.sortOrder"
 
@@ -106,6 +112,7 @@ final class WikiModel {
             directoryPaths = []
             notes = []
             attachments = []
+            attachmentsTruncated = false
             trashSnapshot = nil
             cancelAllUploads()
         }
@@ -304,6 +311,7 @@ final class WikiModel {
             directoryPaths = []
             notes = []
             attachments = []
+            attachmentsTruncated = false
             trashSnapshot = nil
             scanErrorMessage = String(localized: "Sign in and connect a device first.")
             return
@@ -314,6 +322,7 @@ final class WikiModel {
             directoryPaths = []
             notes = []
             attachments = []
+            attachmentsTruncated = false
             trashSnapshot = nil
             return
         }
@@ -340,6 +349,7 @@ final class WikiModel {
             // sees both at once.
             directoryPaths = scanned.directories
             attachments = scanned.attachments
+            attachmentsTruncated = scanned.attachmentsTruncated
             notes = scanned.notes
             hasLoadedOnce = true
             scanErrorMessage = nil
@@ -402,6 +412,7 @@ final class WikiModel {
         directoryPaths = []
         notes = []
         attachments = []
+        attachmentsTruncated = false
         trashSnapshot = nil
         cancelAllUploads()
         hasLoadedOnce = false
@@ -436,6 +447,7 @@ final class WikiModel {
             directoryPaths = []
             notes = []
             attachments = []
+            attachmentsTruncated = false
             trashSnapshot = nil
             cancelAllUploads()
             hasLoadedOnce = false
@@ -472,6 +484,7 @@ final class WikiModel {
         directoryPaths = []
         notes = []
         attachments = []
+        attachmentsTruncated = false
         trashSnapshot = nil
         cancelAllUploads()
         hasLoadedOnce = false
@@ -492,6 +505,7 @@ final class WikiModel {
         directoryPaths = []
         notes = []
         attachments = []
+        attachmentsTruncated = false
         trashSnapshot = nil
         cancelAllUploads()
         hasLoadedOnce = false
@@ -711,19 +725,27 @@ final class WikiModel {
 
     func loadTrash() async {
         guard let client, let vault = current else {
+            trashGeneration += 1
+            isTrashLoading = false
             trashSnapshot = .empty
             trashErrorMessage = nil
             return
         }
+        trashGeneration += 1
+        let generation = trashGeneration
         isTrashLoading = true
         trashErrorMessage = nil
-        defer { isTrashLoading = false }
+        defer {
+            if generation == trashGeneration { isTrashLoading = false }
+        }
         do {
             let snapshot = try await client.trashSnapshot(vault)
-            guard current?.id == vault.id else { return }
+            // A slower, older load must not paint over a newer one or another
+            // vault the user switched to while it was in flight.
+            guard generation == trashGeneration, current?.id == vault.id else { return }
             trashSnapshot = snapshot
         } catch {
-            guard !Self.isCancellation(error) else { return }
+            guard generation == trashGeneration, !Self.isCancellation(error) else { return }
             trashErrorMessage = WikiFileErrorMapping.message(for: error)
         }
     }

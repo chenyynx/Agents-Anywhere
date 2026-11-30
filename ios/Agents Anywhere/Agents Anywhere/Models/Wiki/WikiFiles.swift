@@ -166,6 +166,9 @@ nonisolated enum WikiTrashParser {
     /// from accumulating unreachable folders. A manifest must be present:
     /// an empty directory without one may be a trash call still in progress.
     static func emptyBatchNames(from result: V2WorkspaceWalkResult) -> [String] {
+        // A truncated walk may simply not have reached a batch's remaining
+        // files; deleting it would permanently destroy them.
+        guard !result.truncated else { return [] }
         let dirs = (result.dirs ?? []).map { normalize($0.relativePath) }
             .filter { !$0.isEmpty }
         let batchNames = Set(dirs.filter { !$0.contains("/") && batchDate($0) != nil })
@@ -795,6 +798,11 @@ nonisolated enum WikiFileErrorMapping {
     static func message(for error: Error) -> String {
         if isAlreadyExists(error) {
             return String(localized: "同名项目已存在。")
+        }
+        if let error = error as? HTTPError, case let .server(_, message, _) = error,
+           message.localizedCaseInsensitiveContains("unsupported local method")
+            || message.localizedCaseInsensitiveContains("unsupported connector method") {
+            return String(localized: "请更新设备上的 Connector 后重试。")
         }
         if let error = error as? HTTPError {
             switch error {

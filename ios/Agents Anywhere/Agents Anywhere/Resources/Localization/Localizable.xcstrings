@@ -1,6 +1,40 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "部分文件未显示": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Some files aren't shown"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "部分文件未显示"
+          }
+        }
+      }
+    },
+    "请更新设备上的 Connector 后重试。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Update the Connector on your device and try again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请更新设备上的 Connector 后重试。"
+          }
+        }
+      }
+    },
     "移动失败": {
       "extractionState": "manual",
       "localizations": {

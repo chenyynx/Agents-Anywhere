@@ -93,6 +93,20 @@ struct WikiAttachmentRowContent: View {
     }
 }
 
+/// Shown when the attachment walk hit its cap (or failed): the tree is showing
+/// only part of the vault's non-note files, while the notes stay complete.
+struct WikiAttachmentTruncationNotice: View {
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        Text("部分文件未显示")
+            .font(WikiStyle.font(10.5))
+            .foregroundStyle(WikiStyle.secondary(scheme))
+            .frame(maxWidth: .infinity, alignment: .center)
+            .padding(.vertical, 6)
+    }
+}
+
 // MARK: - New folder / rename
 
 nonisolated enum WikiNameAction: Identifiable {
@@ -718,7 +732,8 @@ struct WikiUploadSheet: View {
         Task {
             var files: [WikiUploadFile] = []
             let stamp = Self.timestamp()
-            for (index, url) in urls.enumerated() {
+            var usedNames = Set<String>()
+            for url in urls {
                 let accessing = url.startAccessingSecurityScopedResource()
                 defer {
                     if accessing { url.stopAccessingSecurityScopedResource() }
@@ -740,10 +755,10 @@ struct WikiUploadSheet: View {
                     }.value
                     files.append(
                         WikiUploadFile(
-                            name: Self.uniqueName(
+                            name: Self.uniquePickName(
                                 for: url.lastPathComponent,
-                                index: index,
-                                stamp: stamp
+                                stamp: stamp,
+                                used: &usedNames
                             ),
                             data: data
                         )
@@ -759,16 +774,26 @@ struct WikiUploadSheet: View {
         }
     }
 
-    /// Two picked files may share a name; give the later ones a timestamp so
-    /// the first block does not fail on itself before the user sees a conflict.
-    private static func uniqueName(for name: String, index: Int, stamp: String) -> String {
-        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+    /// Only genuinely repeated names in one pick get a counter; differently
+    /// named files keep their names.
+    private static func uniquePickName(
+        for rawName: String,
+        stamp: String,
+        used: inout Set<String>
+    ) -> String {
+        let trimmed = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
         let base = trimmed.isEmpty ? "文件 \(stamp)" : trimmed
-        guard index > 0 else { return base }
         let parts = WikiPathName.splitExtension(base)
-        return parts.extension.isEmpty
-            ? "\(parts.base) \(index + 1)"
-            : "\(parts.base) \(index + 1).\(parts.extension)"
+        var candidate = base
+        var counter = 2
+        while used.contains(candidate.lowercased()) {
+            candidate = parts.extension.isEmpty
+                ? "\(parts.base) \(counter)"
+                : "\(parts.base) \(counter).\(parts.extension)"
+            counter += 1
+        }
+        used.insert(candidate.lowercased())
+        return candidate
     }
 
     private static func timestamp() -> String {

@@ -239,6 +239,10 @@ struct WikiHomeScreen: View {
                 }
 
                 rootAttachments
+
+                if model.attachmentsTruncated {
+                    WikiAttachmentTruncationNotice()
+                }
             }
 
             WikiCountsFooter(model: model)

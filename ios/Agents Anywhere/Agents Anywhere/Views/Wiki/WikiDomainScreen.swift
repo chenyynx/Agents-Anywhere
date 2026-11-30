@@ -70,6 +70,9 @@ struct WikiDomainScreen: View {
                     header
                     Spacer(minLength: 0)
                     emptyState
+                    if model.attachmentsTruncated {
+                        WikiAttachmentTruncationNotice()
+                    }
                     Spacer(minLength: 0)
                 }
                 .padding(.horizontal, WikiStyle.inset)
@@ -80,6 +83,9 @@ struct WikiDomainScreen: View {
                     VStack(alignment: .leading, spacing: 12) {
                         header
                         treeSheet
+                        if model.attachmentsTruncated {
+                            WikiAttachmentTruncationNotice()
+                        }
                     }
                     .padding(.horizontal, WikiStyle.inset)
                     .padding(.top, 10)

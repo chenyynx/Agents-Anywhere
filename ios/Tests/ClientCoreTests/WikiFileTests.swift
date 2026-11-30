@@ -304,6 +304,18 @@ import Testing
         )
     }
 
+    @Test func emptyBatchSweepNeverRunsOnATruncatedWalk() {
+        let batch = "20261130-081500"
+        let result = V2WorkspaceWalkResult(
+            path: "/vault/.trash",
+            files: [file("\(batch)/.aa-trash.json")],
+            truncated: true,
+            dirs: [dir(batch)]
+        )
+
+        #expect(WikiTrashParser.emptyBatchNames(from: result).isEmpty)
+    }
+
     @Test func manifestDirectorySurvivesAMissingDirsList() {
         let batch = "20261130-081500"
         let result = V2WorkspaceWalkResult(
@@ -493,5 +505,17 @@ import Testing
         let error = HTTPError.server(statusCode: 500, message: "disk full", detail: nil)
         #expect(!WikiFileErrorMapping.isAlreadyExists(error))
         #expect(WikiFileErrorMapping.message(for: error) == "disk full")
+    }
+
+    @Test func unsupportedConnectorMethodsAskForAnUpdate() {
+        let error = HTTPError.server(
+            statusCode: 502,
+            message: "unsupported local method: fs.upload",
+            detail: nil
+        )
+        #expect(
+            WikiFileErrorMapping.message(for: error)
+                == "请更新设备上的 Connector 后重试。"
+        )
     }
 }

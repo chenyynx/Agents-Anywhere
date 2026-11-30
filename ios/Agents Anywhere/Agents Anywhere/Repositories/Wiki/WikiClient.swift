@@ -7,12 +7,15 @@ import Foundation
 /// agent between read and save comes back as a conflict instead of being
 /// silently overwritten.
 nonisolated struct WikiScanResult: Sendable {
-    /// One metadata scan: the notes, the non-markdown attachments (same walk,
-    /// never counted as notes) and folder-only paths (empty folders included,
-    /// so an untouched 收件箱 still renders).
+    /// One metadata scan: the notes, the non-markdown attachments and
+    /// folder-only paths (empty folders included, so an untouched 收件箱 still
+    /// renders). Notes and attachments come from separate walks: a vault with
+    /// many files must not push notes past the walk cap, and an attachment
+    /// walk that filled the cap is reported instead of silently hiding files.
     let notes: [WikiNoteSummary]
     let attachments: [WikiAttachmentSummary]
     let directories: [String]
+    let attachmentsTruncated: Bool
 }
 
 nonisolated struct WikiClient {
@@ -21,15 +24,24 @@ nonisolated struct WikiClient {
     // MARK: - Reads
 
     func scan(_ vault: WikiVault) async throws -> WikiScanResult {
-        // No extension filter: one walk returns the notes and the attachments
-        // the file tree shows. Only `.md` files become notes.
-        let result = try await files.walk(
+        // Notes get their own md-only walk so the attachment listing can never
+        // consume the note cap. The attachment walk is best effort: a failure
+        // keeps the notes and reports truncation instead of blanking the vault.
+        async let noteWalk = files.walk(
+            connectorId: vault.connectorId,
+            root: vault.root,
+            extensions: ["md"],
+            includeDirs: true
+        )
+        async let fileWalk = files.walk(
             connectorId: vault.connectorId,
             root: vault.root,
             extensions: nil,
-            includeDirs: true
+            includeDirs: false
         )
-        return Self.scanResult(from: result)
+        let noteResult = try await noteWalk
+        let fileResult = try? await fileWalk
+        return Self.scanResult(notes: noteResult, files: fileResult)
     }
 
     /// One directory-aware walk for the relationship graph: the raw files
@@ -48,30 +60,39 @@ nonisolated struct WikiClient {
 
     // MARK: - Wire mapping (pure, unit-tested without a transport)
 
-    static func scanResult(from result: V2WorkspaceWalkResult) -> WikiScanResult {
-        var notes: [WikiNoteSummary] = []
+    static func scanResult(
+        notes noteResult: V2WorkspaceWalkResult,
+        files fileResult: V2WorkspaceWalkResult?
+    ) -> WikiScanResult {
+        let notes = noteResult.files
+            .map { summary($0, relativePath: normalizedRelativePath($0.relativePath)) }
+            .sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
+
         var attachments: [WikiAttachmentSummary] = []
-        for file in result.files {
+        for file in fileResult?.files ?? [] {
+            guard WikiFileKind(name: file.name) != .markdown else { continue }
             let relative = normalizedRelativePath(file.relativePath)
-            if WikiFileKind(name: file.name) == .markdown {
-                notes.append(Self.summary(file, relativePath: relative))
-            } else {
-                attachments.append(
-                    WikiAttachmentSummary(
-                        path: relative,
-                        name: file.name,
-                        size: file.size,
-                        modified: Date(timeIntervalSince1970: Double(file.modifiedMs) / 1000)
-                    )
+            attachments.append(
+                WikiAttachmentSummary(
+                    path: relative,
+                    name: file.name,
+                    size: file.size,
+                    modified: Date(timeIntervalSince1970: Double(file.modifiedMs) / 1000)
                 )
-            }
+            )
         }
-        notes.sort { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
         attachments.sort { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
-        let directories = (result.dirs ?? []).map {
+
+        let directories = (noteResult.dirs ?? []).map {
             $0.relativePath.replacingOccurrences(of: "\\", with: "/")
         }
-        return WikiScanResult(notes: notes, attachments: attachments, directories: directories)
+        return WikiScanResult(
+            notes: notes,
+            attachments: attachments,
+            directories: directories,
+            // A failed attachment walk is just as partial as a capped one.
+            attachmentsTruncated: fileResult == nil || fileResult?.truncated == true
+        )
     }
 
     static func graphData(from result: V2WorkspaceWalkResult) -> WikiGraphData {

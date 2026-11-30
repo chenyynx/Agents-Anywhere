@@ -118,6 +118,30 @@ import Testing
         #expect(graph.edges.map { [$0.a, $0.b] } == [[0, 1]])
         #expect(graph.nodes[1].degree == 1)
     }
+
+    @Test func inboundNodesAnswersTheBacklinksSection() {
+        let notes = [note("A.md"), note("B.md"), note("Folder/C.md")]
+        let links = [
+            "A.md": ["B", "Folder/C"],
+            "Folder/C.md": ["A.md"]
+        ]
+
+        let graph = WikiGraphBuilder.build(notes: notes, links: links)
+
+        #expect(graph.inboundNodes(for: "B.md").map(\.path) == ["A.md"])
+        #expect(graph.inboundNodes(for: "Folder/C.md").map(\.path) == ["A.md"])
+        #expect(graph.inboundNodes(for: "A.md").map(\.path) == ["Folder/C.md"])
+        #expect(graph.inboundNodes(for: "Missing.md").isEmpty)
+    }
+
+    @Test func inboundNodesToleratesBackslashPaths() {
+        let notes = [note("A.md"), note("Folder\\B.md")]
+        let links = ["A.md": ["Folder/B"]]
+
+        let graph = WikiGraphBuilder.build(notes: notes, links: links)
+
+        #expect(graph.inboundNodes(for: "Folder\\B.md").map(\.path) == ["A.md"])
+    }
 }
 
 @Suite struct WikiGraphWalkDTOTests {
@@ -176,29 +200,5 @@ import Testing
         let dictionary = try #require(object as? [String: Any])
         #expect(dictionary["includeLinks"] as? Bool == true)
         #expect(dictionary["includeDirs"] as? Bool == true)
-    }
-
-    @Test func inboundNodesAnswersTheBacklinksSection() {
-        let notes = [note("A.md"), note("B.md"), note("Folder/C.md")]
-        let links = [
-            "A.md": ["B", "Folder/C"],
-            "Folder/C.md": ["A.md"]
-        ]
-
-        let graph = WikiGraphBuilder.build(notes: notes, links: links)
-
-        #expect(graph.inboundNodes(for: "B.md").map(\.path) == ["A.md"])
-        #expect(graph.inboundNodes(for: "Folder/C.md").map(\.path) == ["A.md"])
-        #expect(graph.inboundNodes(for: "A.md").map(\.path) == ["Folder/C.md"])
-        #expect(graph.inboundNodes(for: "Missing.md").isEmpty)
-    }
-
-    @Test func inboundNodesToleratesBackslashPaths() {
-        let notes = [note("A.md"), note("Folder\\B.md")]
-        let links = ["A.md": ["Folder/B"]]
-
-        let graph = WikiGraphBuilder.build(notes: notes, links: links)
-
-        #expect(graph.inboundNodes(for: "Folder\\B.md").map(\.path) == ["A.md"])
     }
 }

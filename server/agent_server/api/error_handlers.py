@@ -7,6 +7,7 @@ from agent_server.services.connector_rpc import (
     ConnectorProtocolError,
     ConnectorRequestTimeoutError,
     ConnectorServiceError,
+    ConnectorStaleError,
     ConnectorUnavailableError,
     ConnectorUpstreamError,
 )
@@ -24,6 +25,13 @@ async def connector_service_error_handler(
         status_code = 409
     elif isinstance(exc, ConnectorRequestTimeoutError):
         status_code = 504
+    elif isinstance(exc, ConnectorStaleError):
+        # Optimistic-concurrency failure: clients branch on the code, and the
+        # message carries the connector's explanation (expected/found hashes).
+        return JSONResponse(
+            status_code=412,
+            content={"detail": {"code": "stale", "message": exc.detail}},
+        )
     elif isinstance(exc, (ConnectorUpstreamError, ConnectorProtocolError)):
         status_code = 502
     else:

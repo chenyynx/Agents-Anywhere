@@ -9,6 +9,7 @@ from agent_server.services.connector_rpc import (
     ConnectorProtocolError,
     ConnectorRequestTimeoutError,
     ConnectorServiceError,
+    ConnectorStaleError,
     ConnectorUnavailableError,
     ConnectorUpstreamError,
 )
@@ -19,6 +20,11 @@ def raise_connector_service_error(exc: ConnectorServiceError) -> None:
         status_code = 409
     elif isinstance(exc, ConnectorRequestTimeoutError):
         status_code = 504
+    elif isinstance(exc, ConnectorStaleError):
+        raise HTTPException(
+            status_code=412,
+            detail={"code": "stale", "message": exc.detail},
+        ) from exc
     elif isinstance(exc, (ConnectorUpstreamError, ConnectorProtocolError)):
         status_code = 502
     else:

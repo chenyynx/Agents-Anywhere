@@ -1381,6 +1381,7 @@ class FakeLocalRpc:
         self.terminal_relay_sockets: dict[str, FakeWebSocket] = {}
         self.terminal_relay_messages: list[dict[str, Any]] = []
         self.fail = False
+        self.fail_write_file: ConnectorRpcError | None = None
         self.timeout_session_methods: set[str] = set()
 
     async def is_online(self, connector_id: str) -> bool:
@@ -1422,6 +1423,8 @@ class FakeLocalRpc:
         self.requests.append((connector_id, method, params, timeout))
         if self.fail:
             raise ConnectorRpcError("codex_error", "request gone")
+        if method == "fs.writeFile" and self.fail_write_file is not None:
+            raise self.fail_write_file
         if method in self.timeout_session_methods:
             raise TimeoutError(f"{method} timed out")
         if method == "terminal.create":
@@ -11578,6 +11581,36 @@ def test_fs_and_shell_rpc_forward_validated_workspace_params(tmp_path):
             125.0,
         ),
     ]
+
+
+def test_fs_write_stale_if_match_returns_412(tmp_path):
+    client = make_client(tmp_path)
+    connector_id, _, _, headers = create_connector_and_session(client)
+    fake_rpc = FakeLocalRpc()
+    client.app.state.rpc = fake_rpc
+    asyncio.run(client.app.state.store.set_connector_status(connector_id, "online"))
+
+    fake_rpc.fail_write_file = ConnectorRpcError(
+        "stale", "file changed on disk (expected sha256=old, found sha256=new)"
+    )
+    stale_response = client.post(
+        f"/connectors/{connector_id}/fs/write?root=/repo",
+        headers=headers,
+        json={"path": "wiki/A.md", "content": "mine", "ifMatch": "0" * 64},
+    )
+    assert stale_response.status_code == 412, stale_response.text
+    detail = stale_response.json()["detail"]
+    assert detail["code"] == "stale"
+    assert "file changed on disk" in detail["message"]
+
+    fake_rpc.fail_write_file = ConnectorRpcError("codex_error", "request gone")
+    upstream_response = client.post(
+        f"/connectors/{connector_id}/fs/write?root=/repo",
+        headers=headers,
+        json={"path": "wiki/A.md", "content": "mine"},
+    )
+    assert upstream_response.status_code == 502, upstream_response.text
+    assert upstream_response.json()["detail"] == "request gone"
 
 
 def test_wiki_fs_rpc_forwards_walk_move_and_trash(tmp_path):

@@ -13,6 +13,7 @@ from agent_server.infra.connector_rpc import (
 )
 from agent_server.services.connector_rpc import (
     ConnectorRequestTimeoutError,
+    ConnectorStaleError,
     ConnectorUnavailableError,
     ConnectorUpstreamError,
 )
@@ -113,6 +114,8 @@ async def request_connector(
     except ConnectorOfflineError as exc:
         raise ConnectorUnavailableError(str(exc)) from exc
     except ConnectorRpcError as exc:
+        if exc.code == "stale":
+            raise ConnectorStaleError(exc.message or exc.code) from exc
         raise ConnectorUpstreamError(exc.message or exc.code) from exc
     except TimeoutError as exc:
         raise ConnectorRequestTimeoutError(f"{method} timed out") from exc
@@ -136,6 +139,8 @@ async def request_connector_bound(
     except ConnectorOfflineError as exc:
         raise ConnectorUnavailableError(str(exc)) from exc
     except ConnectorRpcError as exc:
+        if exc.code == "stale":
+            raise ConnectorStaleError(exc.message or exc.code) from exc
         raise ConnectorUpstreamError(exc.message or exc.code) from exc
     except TimeoutError as exc:
         raise ConnectorRequestTimeoutError(f"{method} timed out") from exc

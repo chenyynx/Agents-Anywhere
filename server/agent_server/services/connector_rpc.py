@@ -17,6 +17,10 @@ class ConnectorUpstreamError(ConnectorServiceError):
     pass
 
 
+class ConnectorStaleError(ConnectorServiceError):
+    """Optimistic-concurrency failure reported by the connector (ifMatch)."""
+
+
 class ConnectorRequestTimeoutError(ConnectorServiceError):
     pass
 

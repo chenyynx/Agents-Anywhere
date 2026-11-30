@@ -18,9 +18,20 @@ Wiki 是一个由 connector 主机拥有的 markdown 文件夹。文件是唯一
 
 `fs/write` 的 `ifMatch`：
 
-- 64 位 sha256：文件必须仍等于该 hash，否则返回 `stale`；
-- 空字符串：**仅创建**，文件已存在时返回 `stale`；
-- `null`：无条件写入（只用于非笔记场景）。
+- 64 位 sha256：文件必须仍等于该 hash；
+- 空字符串：**仅创建**，文件已存在时视为不匹配；
+- `null`：无条件写入（只用于非笔记场景，不做冲突判定）。
+
+sha 不匹配或 create-only 失败时返回 **HTTP 412 Precondition Failed**：
+
+```json
+{"detail": {"code": "stale", "message": "file changed on disk (expected sha256=..., found sha256=...)"}}
+```
+
+兼容期备注：升级前的 server 把 connector 的 `stale` 错误当普通 upstream 错误，
+返回 **502** 且 `detail` 是纯字符串，例如 `file changed on disk ...`、
+`file already exists (create-only write)`、`file disappeared (expected sha256=...`。
+客户端先按 412 判定，再按这些文案兜底。
 
 ## 新增接口
 

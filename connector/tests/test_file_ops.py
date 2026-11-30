@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import json
 import os
 from pathlib import Path
 
@@ -385,6 +386,57 @@ def test_trash_uses_a_suffix_when_the_same_second_already_has_a_batch(tmp_path, 
     assert second["batch"] == "20260101-000000-2"
     assert Path(first["path"]).read_text() == "a"
     assert Path(second["path"]).read_text() == "b"
+
+
+def test_trash_writes_a_manifest_for_files_and_directories(tmp_path) -> None:
+    (tmp_path / "A.md").write_text("a")
+    (tmp_path / "notes").mkdir()
+    (tmp_path / "notes" / "B.md").write_text("b")
+
+    file_result = trash(tmp_path, "A.md")
+    dir_result = trash(tmp_path, "notes")
+
+    file_manifest = json.loads(
+        (Path(file_result["path"]).parent / ".aa-trash.json").read_text(encoding="utf-8")
+    )
+    dir_manifest = json.loads(
+        (Path(dir_result["path"]).parent / ".aa-trash.json").read_text(encoding="utf-8")
+    )
+    assert file_manifest == {"version": 1, "roots": ["A.md"]}
+    assert dir_manifest == {"version": 1, "roots": ["notes"]}
+
+
+def test_trash_walk_hides_the_manifest_by_default(tmp_path) -> None:
+    (tmp_path / "A.md").write_text("a")
+    result = trash(tmp_path, "A.md")
+
+    default = walk(tmp_path, ".trash")
+    visible = walk(tmp_path, ".trash", skipHidden=False, includeDirs=True)
+
+    assert all(item["name"] != ".aa-trash.json" for item in default["files"])
+    assert any(item["name"] == ".aa-trash.json" for item in visible["files"])
+    assert Path(result["path"]).is_file()
+
+
+def test_trash_rejects_the_reserved_manifest_name(tmp_path) -> None:
+    (tmp_path / ".aa-trash.json").write_text("{}")
+
+    with pytest.raises(ValueError, match="manifest"):
+        trash(tmp_path, ".aa-trash.json")
+
+
+def test_move_can_restore_a_whole_trashed_directory(tmp_path) -> None:
+    notes = tmp_path / "notes"
+    (notes / "deep").mkdir(parents=True)
+    (notes / "A.md").write_text("a")
+    (notes / "deep" / "B.md").write_text("b")
+    trashed = trash(tmp_path, "notes")
+
+    restored = move(tmp_path, trashed["path"], "notes")
+
+    assert restored["path"] == str((tmp_path / "notes").resolve())
+    assert (tmp_path / "notes" / "A.md").read_text() == "a"
+    assert (tmp_path / "notes" / "deep" / "B.md").read_text() == "b"
 
 
 def test_trash_rejects_paths_outside_the_workspace_and_missing_paths(tmp_path) -> None:

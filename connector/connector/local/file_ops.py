@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+import json
 import mimetypes
 import hashlib
 import os
@@ -12,6 +13,7 @@ import time
 import unicodedata
 from bisect import bisect_left
 from collections.abc import Iterator
+from pathlib import Path
 from typing import Any
 
 from connector.local.common import (
@@ -31,6 +33,7 @@ MAX_WALK_FILES = 20_000
 MAX_WIKI_LINK_BYTES = 8 * 1024 * 1024
 MAX_UPLOAD_CHUNK_BYTES = 512 * 1024
 MAX_UPLOAD_BYTES = 100 * 1024 * 1024
+TRASH_MANIFEST_NAME = ".aa-trash.json"
 
 # The same set as Swift's `CharacterSet.whitespaces`; Python's default strip()
 # also eats vertical tab / form feed, which flips fence detection.
@@ -48,6 +51,39 @@ def _timestamp() -> str:
     two deletions inside the same second land in separate batch folders.
     """
     return time.strftime("%Y%m%d-%H%M%S")
+
+
+def _record_trash_root(batch_dir: Path, relative: Path) -> None:
+    """Append one deleted root (file or directory) to the batch manifest.
+
+    The walk alone cannot tell a trashed directory from a file deleted deep
+    inside a folder; the manifest records the path that was actually moved so
+    the trash UI can show the original item as one row. A failed write only
+    means clients fall back to the leaf listing for this batch, so it must not
+    fail a delete that already happened.
+    """
+    manifest = batch_dir / TRASH_MANIFEST_NAME
+    roots: list[str] = []
+    if manifest.is_file():
+        try:
+            payload = json.loads(manifest.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            payload = None
+        if isinstance(payload, dict):
+            raw_roots = payload.get("roots")
+            if isinstance(raw_roots, list):
+                roots = [item for item in raw_roots if isinstance(item, str)]
+    value = relative.as_posix()
+    if value not in roots:
+        roots.append(value)
+    try:
+        manifest.parent.mkdir(parents=True, exist_ok=True)
+        manifest.write_text(
+            json.dumps({"version": 1, "roots": roots}, ensure_ascii=False),
+            encoding="utf-8",
+        )
+    except OSError:
+        pass
 
 
 def _attaches_to_previous(char: str) -> bool:
@@ -209,7 +245,6 @@ class FileOps:
             return []
 
         entries: list[dict[str, Any]] = []
-        from pathlib import Path
 
         for code in range(ord("A"), ord("Z") + 1):
             letter = chr(code)
@@ -525,6 +560,8 @@ class FileOps:
             relative = source.relative_to(root)
         except ValueError as exc:
             raise ValueError("path must be inside the workspace root") from exc
+        if relative == Path(TRASH_MANIFEST_NAME):
+            raise ValueError("the trash manifest name is reserved")
 
         trash_dir.mkdir(parents=True, exist_ok=True)
         stamp = _timestamp()
@@ -533,9 +570,11 @@ class FileOps:
         while (trash_dir / batch).exists():
             batch = f"{stamp}-{counter}"
             counter += 1
-        destination = trash_dir / batch / relative
+        batch_dir = trash_dir / batch
+        destination = batch_dir / relative
         destination.parent.mkdir(parents=True, exist_ok=True)
         source.rename(destination)
+        _record_trash_root(batch_dir, relative)
         return {
             "path": str(destination),
             "previousPath": str(source),
@@ -546,20 +585,20 @@ class FileOps:
     async def delete(self, params: dict[str, Any]) -> dict[str, Any]:
         """Permanently delete a file or directory, but only inside `.trash`.
 
-        The path is validated after resolution so `../` and symlinks cannot
-        escape the trash folder. A symlink is removed itself, never followed.
+        The path is resolved first, so `../` and symlinks cannot escape the
+        trash folder; a symlink inside the trash is therefore handled as its
+        target. A directory with many files is removed on a worker thread so a
+        purge never stalls the connector event loop.
         """
         root = workspace_root(params)
         path = resolve_path(root, required_string(params, "path"))
         trash_dir = (root / ".trash").resolve(strict=False)
         if path == trash_dir or trash_dir not in path.parents:
             raise ValueError("only paths inside .trash can be deleted")
-        if path.is_symlink():
-            path.unlink()
-        elif path.is_dir():
-            shutil.rmtree(path)
+        if path.is_dir():
+            await asyncio.to_thread(shutil.rmtree, path)
         elif path.exists():
-            path.unlink()
+            await asyncio.to_thread(path.unlink)
         else:
             raise FileNotFoundError(f"path not found: {path}")
         return {"path": str(path), "deleted": True}

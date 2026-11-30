@@ -107,6 +107,9 @@ struct WikiCreateFlowView: View {
     @State private var name = ""
     @State private var root = WorkspaceFolderPath.defaultVaultRoot
     @State private var manualRootEditing = false
+    /// True while `root` is the value the picker returned. A picked `~` path
+    /// is still tied to the device it was picked on; a typed `~` path is not.
+    @State private var rootFromPicker = false
     @State private var folderPicker: FolderPickerRequest?
     @State private var creating = false
     @State private var errorText: String?
@@ -178,6 +181,7 @@ struct WikiCreateFlowView: View {
                 // (`~` form when the folder is under the device home); the
                 // create call keeps its existing semantics.
                 root = path
+                rootFromPicker = true
                 manualRootEditing = false
                 focusedField = nil
                 errorText = nil
@@ -991,6 +995,9 @@ struct WikiCreateFlowView: View {
     private func startManualRootEditing() {
         focusedField = nil
         manualRootEditing = true
+        // The user takes over the field: whatever string they keep is their
+        // own choice, so a device switch no longer treats it as picker output.
+        rootFromPicker = false
         // The TextField exists only after the state flips; focus one turn later.
         Task { @MainActor in
             await Task.yield()
@@ -998,15 +1005,17 @@ struct WikiCreateFlowView: View {
         }
     }
 
-    /// A device switch invalidates an absolute path: `/home/…` or `C:\…`
-    /// means nothing on another machine. `~` and relative paths are portable
-    /// and stay; clearing shows the default the picker will open at.
+    /// A device switch invalidates an absolute path (`/home/…`, `C:\…`) and
+    /// any path the picker returned, even `~/…`: a picked `~` means *that*
+    /// device's home, not the new one's. Paths the user typed themselves are
+    /// kept. Clearing shows the default the picker will open at.
     private func handleDeviceChange(from oldValue: String?, to newValue: String?) {
         guard oldValue != nil, oldValue != newValue else { return }
-        guard WorkspaceFolderPath.isDeviceSpecificPath(root) else { return }
+        guard rootFromPicker || WorkspaceFolderPath.isDeviceSpecificPath(root) else { return }
         manualRootEditing = false
         focusedField = nil
         root = ""
+        rootFromPicker = false
         errorText = String(localized: "已切换设备，请在新设备上重新选择文件夹。")
     }
 

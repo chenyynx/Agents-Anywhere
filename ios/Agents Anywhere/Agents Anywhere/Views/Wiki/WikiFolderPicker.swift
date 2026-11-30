@@ -30,6 +30,12 @@ struct WikiFolderPicker: View {
     /// a fast tap cannot silently produce an absolute path for a folder that
     /// would otherwise come back as `~/…`.
     @State private var homeTask: Task<Void, Never>?
+    /// The confirm tap is waiting on home resolution. The button is disabled
+    /// meanwhile, so a second tap cannot call back twice.
+    @State private var confirming = false
+    /// Set on disappearance: a swipe-down while the confirm wait is running
+    /// must not write the path back (cancel changes nothing).
+    @State private var isDismissed = false
 
     private var browseRoot: String { WorkspaceFolderPath.browseRoot(initialPath) }
     private var windowsFlavor: Bool {
@@ -96,6 +102,7 @@ struct WikiFolderPicker: View {
             }
         }
         .appSheetPresentation(.expanded)
+        .onDisappear { isDismissed = true }
     }
 
     // MARK: - List content
@@ -377,7 +384,7 @@ struct WikiFolderPicker: View {
                 String(localized: "选此文件夹"),
                 systemImage: "checkmark",
                 style: .prominent,
-                disabled: model.selectablePath == nil
+                disabled: model.selectablePath == nil || confirming
             ) {
                 confirmSelection()
             }
@@ -389,17 +396,26 @@ struct WikiFolderPicker: View {
     // MARK: - Actions
 
     private func confirmSelection() {
+        guard !confirming else { return }
+        // Snapshot at the tap. The wait below is only for home resolution, so
+        // a navigation or reload that lands meanwhile must not change what
+        // the user pointed at, and a dismissal must not write anything back.
+        guard let path = model.selectablePath else { return }
+        let windows = deviceOS == "windows"
+            || ProjectWorkspacePath.windowsAnchor(model.remoteHome ?? "") != nil
+            || ProjectWorkspacePath.windowsAnchor(path) != nil
+        confirming = true
         Task { @MainActor in
             // Home resolution is a convenience for the `~` form; a failed
             // request still confirms with the absolute path.
             await homeTask?.value
-            guard let path = model.selectablePath else { return }
+            guard !isDismissed, !Task.isCancelled else { return }
             // A path under the device home goes back as `~/…`, the form the
             // create flow already stores, so vault-root dedupe hits.
             let selected = WorkspaceFolderPath.homeRelativePath(
                 path,
                 home: model.remoteHome,
-                windows: windowsFlavor
+                windows: windows
             ) ?? path
             onSelect(selected)
             dismiss()

@@ -85,7 +85,9 @@ final class WorkspaceFolderBrowserModel {
 
     /// Resolves the device home through the same `fs/list` call the browser
     /// uses. A failure is silent: the picker still works with absolute paths,
-    /// it only cannot shorten them to `~`.
+    /// it only cannot shorten them to `~`. `fs/list` answers the nearest
+    /// existing ancestor when the target is missing, so only a directory
+    /// result counts as home.
     func loadHome(connectorId: V2ConnectorID, service: V2WorkspaceFilesService) async {
         do {
             let directory = try await service.directory(
@@ -94,9 +96,22 @@ final class WorkspaceFolderBrowserModel {
                 path: "."
             )
             try Task.checkCancellation()
-            remoteHome = directory.path
+            let resolved = (directory.targetType == nil || directory.targetType == "directory")
+                && !directory.path.isEmpty
+            remoteHome = resolved ? directory.path : nil
+            ClientDiagnosticsLog.shared.record(
+                kind: "wiki.folder.home",
+                detail: ["ok": resolved ? "1" : "0"],
+                dedupe: true
+            )
         } catch {
             remoteHome = nil
+            guard !Task.isCancelled else { return }
+            ClientDiagnosticsLog.shared.record(
+                kind: "wiki.folder.home",
+                detail: ["ok": "0"],
+                dedupe: true
+            )
         }
     }
 

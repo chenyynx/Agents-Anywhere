@@ -37,10 +37,12 @@ import Testing
         #expect(WorkspaceFolderPath.browseRoot(" /srv/wiki ") == "/srv/wiki")
     }
 
-    @Test func onlyAbsolutePathsAreDeviceSpecific() {
+    @Test func deviceSpecificPathsCoverPosixAndWindowsForms() {
         #expect(WorkspaceFolderPath.isDeviceSpecificPath("/home/me/wiki"))
         #expect(WorkspaceFolderPath.isDeviceSpecificPath("C:\\Users\\me"))
         #expect(WorkspaceFolderPath.isDeviceSpecificPath("\\\\build\\share\\wiki"))
+        #expect(WorkspaceFolderPath.isDeviceSpecificPath("C:"))
+        #expect(WorkspaceFolderPath.isDeviceSpecificPath("d:relative"))
         #expect(!WorkspaceFolderPath.isDeviceSpecificPath("~/AgentsAnywhere/wiki"))
         #expect(!WorkspaceFolderPath.isDeviceSpecificPath("wiki"))
         #expect(!WorkspaceFolderPath.isDeviceSpecificPath(""))
@@ -78,8 +80,20 @@ import Testing
             "C:\\Users\\MeX\\wiki", home: "C:\\Users\\Me", windows: true
         ) == nil)
         #expect(WorkspaceFolderPath.homeRelativePath(
-            "\\\\build\\share\\docs", home: "\\\\build\\share", windows: true
+            "\\\\build\\share\\home\\me\\docs", home: "\\\\build\\share\\home\\me", windows: true
         ) == "~/docs")
+    }
+
+    @Test func rootLikeHomesAreNotRewritten() {
+        #expect(WorkspaceFolderPath.homeRelativePath(
+            "C:\\Users\\me\\wiki", home: "C:\\", windows: true
+        ) == nil)
+        #expect(WorkspaceFolderPath.homeRelativePath(
+            "C:/Users/me/wiki", home: "C:", windows: true
+        ) == nil)
+        #expect(WorkspaceFolderPath.homeRelativePath(
+            "\\\\build\\share\\docs", home: "\\\\build\\share", windows: true
+        ) == nil)
     }
 
     @Test func breadcrumbsWalkAPosixPathFromItsRoot() {
@@ -202,6 +216,18 @@ import Testing
         await model.loadHome(connectorId: "device", service: service(http))
 
         #expect(model.remoteHome == nil)
+    }
+
+    @Test func homeResolutionIgnoresNonDirectoryTargets() async throws {
+        let http = TestHTTPTransport()
+        http.respond = { _ in
+            try self.directory("/existing-parent", type: "missing", target: "/home/me")
+        }
+        let model = WorkspaceFolderBrowserModel()
+
+        await model.loadHome(connectorId: "device", service: service(http))
+
+        #expect(model.remoteHome == nil, "fs/list answers the nearest ancestor for a missing home")
     }
 
     @Test func missingTargetIsNotSelectable() async throws {

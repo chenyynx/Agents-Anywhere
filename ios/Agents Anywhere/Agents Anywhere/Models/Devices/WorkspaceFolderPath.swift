@@ -42,26 +42,31 @@ nonisolated enum WorkspaceFolderPath {
 
     /// A path that only means something on one device: an absolute POSIX path
     /// or a Windows drive/UNC path. `~` and relative paths move between
-    /// devices unchanged.
+    /// devices unchanged. A drive prefix alone counts, matching the server's
+    /// `_looks_like_windows_path` (`C:foo` is drive-relative, not POSIX).
     static func isDeviceSpecificPath(_ raw: String) -> Bool {
         let path = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        if path.hasPrefix("/") { return true }
-        return ProjectWorkspacePath.windowsAnchor(path) != nil
+        if path.range(of: "^[A-Za-z]:", options: .regularExpression) != nil { return true }
+        if ProjectWorkspacePath.windowsAnchor(path) != nil { return true }
+        return path.hasPrefix("/")
     }
 
     /// Rewrites a confirmed path under the device home as `~/<relative>` so the
     /// create flow stores the same string the user typed (and `addVault`'s
     /// exact-string dedupe hits). Both flavors use "/" after `~`: the
     /// connector expands `~` before joining, so `~/a/b` works on Windows too.
+    ///
     /// Returns nil when home is unknown, the path is outside home, or home is
-    /// the filesystem root.
+    /// a filesystem root (POSIX "/", a drive root like "C:", or a UNC share
+    /// root). `~` expands to a user home, so a root here means the lookup did
+    /// not find a real home; the absolute path is the safe answer.
     static func homeRelativePath(_ path: String, home: String?, windows: Bool) -> String? {
         guard let home, !path.isEmpty, !home.isEmpty else { return nil }
         var homeSlashes = home.replacingOccurrences(of: "\\", with: "/")
         while homeSlashes.count > 1 && homeSlashes.hasSuffix("/") {
             homeSlashes.removeLast()
         }
-        guard homeSlashes != "/" else { return nil }
+        guard !isRootHome(homeSlashes) else { return nil }
         let pathSlashes = path.replacingOccurrences(of: "\\", with: "/")
         guard pathSlashes.count >= homeSlashes.count else { return nil }
 
@@ -76,6 +81,12 @@ nonisolated enum WorkspaceFolderPath {
         guard remainder.hasPrefix("/") else { return nil }
         let relative = remainder.dropFirst()
         return relative.isEmpty ? "~" : "~/" + relative
+    }
+
+    private static func isRootHome(_ slashes: String) -> Bool {
+        if slashes == "/" { return true }
+        if slashes.range(of: "^[A-Za-z]:$", options: .regularExpression) != nil { return true }
+        return slashes.range(of: "^//[^/]+/[^/]+$", options: .regularExpression) != nil
     }
 
     /// Dotfiles are hidden in the picker even though `fs/list` returns them.

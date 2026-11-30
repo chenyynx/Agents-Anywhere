@@ -263,6 +263,9 @@ class BackendRpcClient:
             if self._http_client is not None:
                 await self._http_client.aclose()
                 self._http_client = None
+            # Watchers only belong to a dead process; a backend reconnect in
+            # `run_once` must keep them alive so hints survive the gap.
+            await self.local_ops.close()
 
     async def run_once(self) -> None:
         access_token = await self.ensure_access_token(force=True)

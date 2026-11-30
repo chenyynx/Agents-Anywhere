@@ -7,6 +7,7 @@ from connector.local.common import Notify
 from connector.local.file_ops import FileOps
 from connector.local.shell import ShellBackend, UnixShellBackend, WindowsShellBackend
 from connector.local.terminal import TerminalBackend, default_terminal_backend
+from connector.local.watch import WikiWatchManager
 
 
 class LocalOps:
@@ -16,10 +17,12 @@ class LocalOps:
         files: FileOps,
         shell: ShellBackend,
         terminal: TerminalBackend,
+        watch: WikiWatchManager | None = None,
     ) -> None:
         self.files = files
         self.shell = shell
         self.terminal = terminal
+        self.watch = watch or WikiWatchManager()
 
     @property
     def notify(self) -> Notify | None:
@@ -29,6 +32,10 @@ class LocalOps:
     def notify(self, value: Notify | None) -> None:
         self.shell.notify = value
         self.terminal.notify = value
+        self.watch.notify = value
+
+    async def close(self) -> None:
+        await self.watch.close()
 
     async def prepare_download(self, params: dict[str, Any]) -> dict[str, Any]:
         return await self.files.prepare_download(params)
@@ -62,6 +69,12 @@ class LocalOps:
 
     async def upload(self, params: dict[str, Any]) -> dict[str, Any]:
         return await self.files.upload(params)
+
+    async def fs_watch(self, params: dict[str, Any]) -> dict[str, Any]:
+        return await self.watch.watch(params)
+
+    async def fs_unwatch(self, params: dict[str, Any]) -> dict[str, Any]:
+        return await self.watch.unwatch(params)
 
     async def shell_exec(self, params: dict[str, Any]) -> dict[str, Any]:
         return await self.shell.exec(params)
@@ -110,4 +123,9 @@ def create_local_ops(
     else:
         shell = UnixShellBackend(notify=notify)
     terminal = default_terminal_backend(notify=notify)
-    return LocalOps(files=files, shell=shell, terminal=terminal)
+    return LocalOps(
+        files=files,
+        shell=shell,
+        terminal=terminal,
+        watch=WikiWatchManager(notify=notify),
+    )

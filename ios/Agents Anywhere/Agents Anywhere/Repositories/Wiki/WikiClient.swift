@@ -236,6 +236,10 @@ nonisolated struct WikiClient {
     /// Reads `.trash` through one walk. Creating the folder first keeps an
     /// empty trash and a never-used trash identical instead of surfacing a
     /// connector "directory not found" error.
+    ///
+    /// Each batch may carry a hidden `.aa-trash.json` manifest naming the roots
+    /// that were moved (a directory stays one restorable row). A batch without
+    /// a readable manifest falls back to the pre-manifest leaf listing.
     func trashSnapshot(_ vault: WikiVault) async throws -> WikiTrashSnapshot {
         _ = try await files.makeDirectory(
             connectorId: vault.connectorId,
@@ -250,7 +254,42 @@ nonisolated struct WikiClient {
             includeDirs: true,
             skipHidden: false
         )
-        return WikiTrashParser.snapshot(from: result)
+        let manifests = await Self.readTrashManifests(vault: vault, result: result, files: files)
+        return WikiTrashParser.snapshot(from: result, manifests: manifests)
+    }
+
+    private static func readTrashManifests(
+        vault: WikiVault,
+        result: V2WorkspaceWalkResult,
+        files: V2WorkspaceFilesService
+    ) async -> [String: [String]] {
+        var manifests: [String: [String]] = [:]
+        for file in result.files {
+            let parts = file.relativePath
+                .replacingOccurrences(of: "\\", with: "/")
+                .split(separator: "/", omittingEmptySubsequences: true)
+                .map(String.init)
+            guard parts.count == 2,
+                  parts[1] == WikiTrashParser.manifestName,
+                  WikiTrashParser.batchDate(parts[0]) != nil
+            else { continue }
+            do {
+                let response = try await files.readText(
+                    connectorId: vault.connectorId,
+                    root: vault.root,
+                    path: ".trash/" + parts.joined(separator: "/"),
+                    maxBytes: 64 * 1024
+                )
+                if let roots = WikiTrashParser.decodeManifest(response.content) {
+                    manifests[parts[0]] = roots
+                }
+            } catch {
+                // No manifest for this batch: the parser keeps the legacy
+                // leaf listing instead of dropping the batch.
+                continue
+            }
+        }
+        return manifests
     }
 
     func restore(
@@ -350,14 +389,17 @@ nonisolated struct WikiClient {
         onProgress: (@Sendable (Int) -> Void)? = nil
     ) async throws -> String {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !trimmed.contains("/") else {
+        guard WikiPathName.isValidFileName(trimmed) else {
             throw WikiFileError.invalidName
         }
         guard WikiUploadPlan.isValid(size: data.count) else {
             throw WikiFileError.uploadTooLarge(name: trimmed)
         }
         let finalPath = WikiPathName.joined(folder, trimmed)
-        let temporaryPath = WikiPathName.joined(folder, ".aa-upload-\(UUID().uuidString)")
+        let temporaryPath = WikiPathName.joined(
+            folder,
+            WikiUploadLimits.sidecarPrefix + UUID().uuidString
+        )
 
         do {
             let chunks = WikiUploadPlan.chunks(size: data.count)
@@ -383,17 +425,40 @@ nonisolated struct WikiClient {
             )
             return finalPath
         } catch {
-            // Best effort: a failed upload must not leave its sidecar behind.
-            // The sidecar is hidden, so scans already ignore it if this fails.
-            _ = try? await files.trash(
-                connectorId: vault.connectorId,
-                root: vault.root,
-                path: temporaryPath
-            )
+            // The upload task is already cancelled/failed, so cleanup must run
+            // in an unstructured task: a cancelled task's own network calls
+            // are dropped before they start.
+            Self.discardSidecar(files: files, vault: vault, temporaryPath: temporaryPath)
             if WikiFileErrorMapping.isAlreadyExists(error) {
                 throw WikiFileError.nameConflict(path: finalPath)
             }
             throw error
+        }
+    }
+
+    /// Moves a failed upload's hidden sidecar into `.trash`, then permanently
+    /// deletes it there (the connector only allows permanent delete inside the
+    /// trash). Unstructured on purpose; see the call site.
+    private static func discardSidecar(
+        files: V2WorkspaceFilesService,
+        vault: WikiVault,
+        temporaryPath: String
+    ) {
+        Task {
+            guard let trashed = try? await files.trash(
+                connectorId: vault.connectorId,
+                root: vault.root,
+                path: temporaryPath
+            ) else { return }
+            // Each trash call gets its own batch, so deleting the batch also
+            // removes the manifest the connector wrote beside the sidecar.
+            let trashPath = trashed.batch.map { ".trash/" + $0 } ?? trashed.path
+            guard let trashPath else { return }
+            _ = try? await files.delete(
+                connectorId: vault.connectorId,
+                root: vault.root,
+                path: trashPath
+            )
         }
     }
 

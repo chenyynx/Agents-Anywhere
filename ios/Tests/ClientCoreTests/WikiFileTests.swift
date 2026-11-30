@@ -73,6 +73,18 @@ import Testing
         #expect(WikiPathName.joined("notes", "A.md") == "notes/A.md")
     }
 
+    @Test func uploadNamesRejectPathSeparatorsAndTraversal() {
+        #expect(WikiPathName.isValidFileName("photo.png"))
+        #expect(WikiPathName.isValidFileName(".hidden"))
+        #expect(!WikiPathName.isValidFileName("a/b.png"))
+        #expect(!WikiPathName.isValidFileName("a\\b.png"))
+        #expect(!WikiPathName.isValidFileName(".."))
+        #expect(!WikiPathName.isValidFileName("."))
+        #expect(!WikiPathName.isValidFileName("a:b.png"))
+        #expect(!WikiPathName.isValidFileName("name."))
+        #expect(!WikiPathName.isValidFileName("   "))
+    }
+
     @Test func validationFlagsEmptyIllegalAndDuplicateNames() {
         #expect(WikiPathName.validate("  ", folder: "", existing: []) == .empty)
         #expect(WikiPathName.validate("a/b", folder: "", existing: []) == .invalidCharacters)
@@ -181,6 +193,139 @@ import Testing
         #expect(snapshot.entries.count == 1)
     }
 
+    @Test func manifestListsADeletedDirectoryAsOneEntry() throws {
+        let batch = "20261130-081500"
+        let result = V2WorkspaceWalkResult(
+            path: "/vault/.trash",
+            files: [
+                file("\(batch)/.aa-trash.json"),
+                file("\(batch)/notes/A.md", size: 11),
+                file("\(batch)/B.png", size: 22),
+            ],
+            truncated: false,
+            dirs: [dir(batch), dir("\(batch)/notes")]
+        )
+
+        let snapshot = WikiTrashParser.snapshot(
+            from: result,
+            manifests: [batch: ["notes", "B.png"]]
+        )
+
+        #expect(snapshot.entries.count == 2)
+        #expect(!snapshot.entries.contains { $0.trashedPath.hasSuffix(".aa-trash.json") })
+        let folder = try #require(snapshot.entries.first { $0.name == "notes" })
+        #expect(folder.kind == .directory)
+        #expect(folder.originalPath == "notes")
+        #expect(folder.trashedPath == ".trash/\(batch)/notes")
+        #expect(folder.size == 11)
+        #expect(folder.batch == batch)
+        let image = try #require(snapshot.entries.first { $0.name == "B.png" })
+        #expect(image.kind == .file)
+        #expect(image.originalPath == "B.png")
+        #expect(image.size == 22)
+    }
+
+    @Test func manifestWithoutUsableRootsFallsBackToLeafEntries() {
+        let batch = "20261130-081500"
+        let result = V2WorkspaceWalkResult(
+            path: "/vault/.trash",
+            files: [
+                file("\(batch)/.aa-trash.json"),
+                file("\(batch)/notes/A.md"),
+            ],
+            truncated: false,
+            dirs: [dir(batch), dir("\(batch)/notes")]
+        )
+
+        let snapshot = WikiTrashParser.snapshot(from: result, manifests: [batch: []])
+
+        #expect(snapshot.entries.count == 1)
+        #expect(snapshot.entries.first?.originalPath == "notes/A.md")
+        #expect(snapshot.entries.first?.kind == .file)
+        #expect(!snapshot.entries.contains { $0.trashedPath.hasSuffix(".aa-trash.json") })
+    }
+
+    @Test func manifestDirectorySurvivesAMissingDirsList() {
+        let batch = "20261130-081500"
+        let result = V2WorkspaceWalkResult(
+            path: "/vault/.trash",
+            files: [
+                file("\(batch)/.aa-trash.json"),
+                file("\(batch)/notes/A.md", size: 10),
+            ],
+            truncated: false,
+            dirs: []
+        )
+
+        let snapshot = WikiTrashParser.snapshot(
+            from: result,
+            manifests: [batch: ["notes"]]
+        )
+
+        #expect(snapshot.entries.count == 1)
+        #expect(snapshot.entries.first?.kind == .directory)
+        #expect(snapshot.entries.first?.originalPath == "notes")
+        #expect(snapshot.entries.first?.size == 10)
+    }
+
+    @Test func unknownTopLevelTrashDirectoriesStayVisible() {
+        let result = V2WorkspaceWalkResult(
+            path: "/vault/.trash",
+            files: [file("manual/x.md", size: 7)],
+            truncated: false,
+            dirs: [dir("manual")]
+        )
+
+        let snapshot = WikiTrashParser.snapshot(from: result)
+
+        #expect(snapshot.entries.count == 1)
+        #expect(snapshot.entries.first?.name == "x.md")
+        #expect(snapshot.entries.first?.originalPath == nil)
+        #expect(snapshot.entries.first?.isLegacy == true)
+        #expect(snapshot.entries.first?.size == 7)
+    }
+
+    @Test func manifestRootsThatNoLongerExistAreSkipped() {
+        let batch = "20261130-081500"
+        let result = V2WorkspaceWalkResult(
+            path: "/vault/.trash",
+            files: [file("\(batch)/.aa-trash.json")],
+            truncated: false,
+            dirs: [dir(batch)]
+        )
+
+        let snapshot = WikiTrashParser.snapshot(
+            from: result,
+            manifests: [batch: ["ghost-folder"]]
+        )
+
+        #expect(snapshot.entries.isEmpty)
+    }
+
+    @Test func decodeManifestSanitizesAndDedupesRoots() {
+        let content = #"{"version":1,"roots":["notes","notes","../escape","/abs","~/home","a\\b","./c"]}"#
+        #expect(WikiTrashParser.decodeManifest(content) == ["notes", "a/b", "c"])
+        #expect(WikiTrashParser.decodeManifest("not json") == nil)
+        #expect(WikiTrashParser.decodeManifest(#"{"version":1,"roots":[]}"#) == nil)
+    }
+
+    @Test func uploadSidecarsNeverAppearInTheListing() {
+        let batch = "20261130-081500"
+        let result = V2WorkspaceWalkResult(
+            path: "/vault/.trash",
+            files: [
+                file("\(batch)/.aa-upload-1234"),
+                file("\(batch)/A.md"),
+            ],
+            truncated: false,
+            dirs: [dir(batch)]
+        )
+
+        let snapshot = WikiTrashParser.snapshot(from: result)
+
+        #expect(snapshot.entries.map(\.name) == ["A.md"])
+    }
+
     @Test func groupsSortNewestFirstAndLegacyLast() {
         let result = V2WorkspaceWalkResult(
             path: "/vault/.trash",
@@ -269,6 +414,13 @@ import Testing
     @Test func detectsAlreadyExistsFromRuntimeCodes() {
         let error = V2RuntimeError(code: "FileExistsError", message: "boom")
         #expect(WikiFileErrorMapping.isAlreadyExists(error))
+    }
+
+    @Test func detectsTheAppsOwnNameConflictError() {
+        let error = WikiFileError.nameConflict(path: "notes/photo.png")
+        #expect(WikiFileErrorMapping.isAlreadyExists(error))
+        // The test bundle has no string catalog, so this is the zh-Hans key.
+        #expect(WikiFileErrorMapping.message(for: error) == "同名项目已存在。")
     }
 
     @Test func offlineAndCancelledHavePlainCopy() {

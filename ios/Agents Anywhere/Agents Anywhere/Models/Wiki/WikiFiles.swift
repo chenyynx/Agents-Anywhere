@@ -118,26 +118,113 @@ nonisolated struct WikiTrashSnapshot: Equatable, Sendable {
     static let empty = WikiTrashSnapshot(entries: [], groups: [])
 }
 
+/// The hidden per-batch manifest written by the connector's `fs/trash`.
+/// `roots` are the vault-relative paths that were actually moved (a file or a
+/// whole directory), which is the only way to tell a trashed folder from a
+/// single file deleted deep inside one.
+nonisolated struct WikiTrashManifest: Decodable, Equatable, Sendable {
+    let version: Int?
+    let roots: [String]
+}
+
 /// Parses the flat `.trash` walk back into batches and legacy entries.
 nonisolated enum WikiTrashParser {
-    static func snapshot(from result: V2WorkspaceWalkResult) -> WikiTrashSnapshot {
-        var files: [(relative: String, name: String, size: Int)] = []
-        for file in result.files {
-            let relative = normalize(file.relativePath)
-            guard !relative.isEmpty else { continue }
-            files.append((relative, file.name, file.size))
+    static let manifestName = ".aa-trash.json"
+
+    static func decodeManifest(_ content: String) -> [String]? {
+        guard let data = content.data(using: .utf8),
+              let manifest = try? JSONDecoder().decode(WikiTrashManifest.self, from: data)
+        else { return nil }
+        let roots = sanitizeRoots(manifest.roots)
+        return roots.isEmpty ? nil : roots
+    }
+
+    /// Manifest paths come from the connector; treat them as untrusted input
+    /// and keep only vault-relative, non-escaping roots.
+    static func sanitizeRoots(_ roots: [String]) -> [String] {
+        var seen = Set<String>()
+        var result: [String] = []
+        for raw in roots {
+            let normalized = raw.replacingOccurrences(of: "\\", with: "/")
+            let parts = normalized.split(separator: "/", omittingEmptySubsequences: true)
+                .map(String.init)
+                .filter { $0 != "." }
+            guard !normalized.hasPrefix("/"),
+                  !normalized.hasPrefix("~"),
+                  !parts.isEmpty,
+                  !parts.contains("..")
+            else { continue }
+            let clean = parts.joined(separator: "/")
+            guard seen.insert(clean).inserted else { continue }
+            result.append(clean)
         }
+        return result
+    }
+
+    /// `manifests` maps a batch folder name to the roots recorded by the
+    /// connector. Batches without a usable manifest keep the leaf-file
+    /// behaviour used before manifests existed.
+    static func snapshot(
+        from result: V2WorkspaceWalkResult,
+        manifests: [String: [String]] = [:]
+    ) -> WikiTrashSnapshot {
         let dirs = (result.dirs ?? []).map { normalize($0.relativePath) }
             .filter { !$0.isEmpty }
 
-        let batchDirectories = Set(dirs.filter { !$0.contains("/") && batchDate($0) != nil })
+        // A batch is normally a top-level directory, but an older connector or
+        // a missing `includeDirs` must not make every trashed file vanish: a
+        // timestamped first path component also proves a batch.
+        var batchNames = Set(dirs.filter { !$0.contains("/") && batchDate($0) != nil })
+        var rawFiles: [(relative: String, name: String, size: Int)] = []
+        for file in result.files {
+            let relative = normalize(file.relativePath)
+            guard !relative.isEmpty,
+                  !file.name.hasPrefix(WikiUploadLimits.sidecarPrefix)
+            else { continue }
+            let parts = relative.split(separator: "/", omittingEmptySubsequences: true)
+                .map(String.init)
+            if parts.count > 1, let first = parts.first, batchDate(first) != nil {
+                batchNames.insert(first)
+            }
+            rawFiles.append((relative, file.name, file.size))
+        }
+        let batchDirectories = batchNames
+
+        let files = rawFiles.filter { file in
+            let parts = file.relative.split(separator: "/", omittingEmptySubsequences: true)
+                .map(String.init)
+            // Batch metadata; never a user row. A nested `.aa-trash.json` is a
+            // real trashed file and stays visible.
+            return !(parts.count == 2
+                && parts[1] == manifestName
+                && batchDirectories.contains(parts[0]))
+        }
+
+        var manifestRoots: [String: [String]] = [:]
+        for (batch, roots) in manifests where batchDirectories.contains(batch) {
+            let clean = sanitizeRoots(roots)
+            if !clean.isEmpty { manifestRoots[batch] = clean }
+        }
+
+        func isCovered(_ original: String, inBatch batch: String) -> Bool {
+            guard let roots = manifestRoots[batch] else { return false }
+            return roots.contains { root in
+                original == root || original.hasPrefix(root + "/")
+            }
+        }
+
         var entries: [WikiTrashEntry] = []
 
         for file in files {
-            let parts = file.relative.split(separator: "/").map(String.init)
+            let parts = file.relative.split(separator: "/", omittingEmptySubsequences: true)
+                .map(String.init)
             guard let first = parts.first else { continue }
             if parts.count > 1, batchDirectories.contains(first) {
                 let original = parts.dropFirst().joined(separator: "/")
+                // Manifest batches contribute their roots below; leftovers the
+                // manifest does not cover (partial write, old batch) stay leaf
+                // entries so nothing disappears.
+                guard !isCovered(original, inBatch: first) else { continue }
                 let name = WikiPathName.lastComponent(of: original)
                 entries.append(
                     WikiTrashEntry(
@@ -165,16 +252,87 @@ nonisolated enum WikiTrashParser {
                         isLegacy: true
                     )
                 )
+            } else {
+                // A file under a top-level directory that is neither a batch
+                // nor a legacy stamp (hand-made trash layout). Keep it visible
+                // and restorable to the vault root instead of dropping it.
+                entries.append(
+                    WikiTrashEntry(
+                        trashedPath: ".trash/" + file.relative,
+                        originalPath: nil,
+                        name: file.name,
+                        kind: .file,
+                        size: file.size,
+                        deletedAt: nil,
+                        batch: nil,
+                        isLegacy: true
+                    )
+                )
+            }
+        }
+
+        // One manifest root is one deleted item: a directory keeps its files
+        // (and restores with a single move), a file is one row.
+        for (batch, roots) in manifestRoots {
+            let deletedAt = batchDate(batch)
+            for root in roots {
+                let full = batch + "/" + root
+                // With `dirs` missing, children still prove the root was a
+                // directory; an empty directory can only be detected via dirs.
+                let isDirectory = dirs.contains(full)
+                    || files.contains { $0.relative.hasPrefix(full + "/") }
+                if isDirectory {
+                    let prefix = full + "/"
+                    let sizes = files
+                        .filter { $0.relative.hasPrefix(prefix) }
+                        .map { $0.size }
+                    entries.append(
+                        WikiTrashEntry(
+                            trashedPath: ".trash/" + full,
+                            originalPath: root,
+                            name: WikiPathName.lastComponent(of: root),
+                            kind: .directory,
+                            size: sizes.isEmpty ? nil : sizes.reduce(0, +),
+                            deletedAt: deletedAt,
+                            batch: batch,
+                            isLegacy: false
+                        )
+                    )
+                } else if let file = files.first(where: { $0.relative == full }) {
+                    entries.append(
+                        WikiTrashEntry(
+                            trashedPath: ".trash/" + full,
+                            originalPath: root,
+                            name: WikiPathName.lastComponent(of: root),
+                            kind: .file,
+                            size: file.size,
+                            deletedAt: deletedAt,
+                            batch: batch,
+                            isLegacy: false
+                        )
+                    )
+                }
+                // A root that no longer exists on disk is skipped.
             }
         }
 
         // Directories without any file below them become their own entry; a
         // parent of another empty directory is skipped so one trashed empty
-        // folder does not produce a chain of rows.
-        let fileRelatives = Set(files.map(\.relative))
+        // folder does not produce a chain of rows. Manifest-covered
+        // directories already have their row above.
+        let fileRelatives = Set(files.map { $0.relative })
         let emptyDirectories = dirs
             .filter { dir in
                 guard !batchDirectories.contains(dir) else { return false }
+                let parts = dir.split(separator: "/", omittingEmptySubsequences: true)
+                    .map(String.init)
+                guard !parts.contains(where: { $0.hasPrefix(WikiUploadLimits.sidecarPrefix) })
+                else { return false }
+                if parts.count > 1, let first = parts.first,
+                   batchDirectories.contains(first),
+                   isCovered(parts.dropFirst().joined(separator: "/"), inBatch: first) {
+                    return false
+                }
                 let withSlash = dir + "/"
                 return !fileRelatives.contains { $0.hasPrefix(withSlash) }
             }
@@ -372,6 +530,19 @@ nonisolated enum WikiPathName {
         folder.isEmpty ? name : folder + "/" + name
     }
 
+    /// Upload names come from the file picker, not the text field, so they
+    /// still need a path/Windows-safe check: a backslash would turn into a
+    /// subdirectory on a Windows connector.
+    static func isValidFileName(_ rawName: String) -> Bool {
+        let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, name != ".", name != ".." else { return false }
+        if name.hasSuffix(".") { return false }
+        if name.rangeOfCharacter(from: forbidden) != nil { return false }
+        return !name.unicodeScalars.contains {
+            CharacterSet.controlCharacters.contains($0)
+        }
+    }
+
     /// First path components directly under `folder` (files or subfolders),
     /// so a name backed only by a deeper path still counts as occupied.
     static func occupiedNames(in folder: String, existing: Set<String>) -> Set<String> {
@@ -450,6 +621,9 @@ nonisolated enum WikiUploadLimits {
     /// 256 KiB so a slow link can still make progress between calls.
     static let chunkSize = 256 * 1024
     static let maxFileSize = 100 * 1024 * 1024
+    /// Hidden in-progress upload name. The trash parser also hides leftovers
+    /// that a failed cleanup may have moved into `.trash`.
+    static let sidecarPrefix = ".aa-upload-"
 }
 
 nonisolated enum WikiUploadPlan {
@@ -549,6 +723,11 @@ nonisolated enum WikiFileError: LocalizedError, Equatable {
 /// so "already exists" is matched on the message, not on an HTTP status.
 nonisolated enum WikiFileErrorMapping {
     static func isAlreadyExists(_ error: Error) -> Bool {
+        // The app's own upload path throws this after the final move fails;
+        // its zh-Hans text does not contain "already exists".
+        if let error = error as? WikiFileError, case .nameConflict = error {
+            return true
+        }
         if let error = error as? V2RuntimeError, error.code == "FileExistsError" {
             return true
         }

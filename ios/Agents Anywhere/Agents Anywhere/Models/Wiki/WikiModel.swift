@@ -103,6 +103,10 @@ final class WikiModel {
             // or its result repaints the wiki after the account is gone.
             scanGeneration += 1
             isLoading = false
+            directoryPaths = []
+            notes = []
+            attachments = []
+            trashSnapshot = nil
             cancelAllUploads()
         }
     }
@@ -299,6 +303,8 @@ final class WikiModel {
             isLoading = false
             directoryPaths = []
             notes = []
+            attachments = []
+            trashSnapshot = nil
             scanErrorMessage = String(localized: "Sign in and connect a device first.")
             return
         }
@@ -307,6 +313,8 @@ final class WikiModel {
             isLoading = false
             directoryPaths = []
             notes = []
+            attachments = []
+            trashSnapshot = nil
             return
         }
 
@@ -799,11 +807,17 @@ final class WikiModel {
         return await purge(targets)
     }
 
-    /// True when restoring would land on an existing item and the view must
-    /// ask about keeping both.
+    /// True when restoring would land on an existing item, or when two
+    /// selected entries want the same original path (delete → recreate →
+    /// delete again), and the view must ask about keeping both.
     func restoreConflicts(_ entries: [WikiTrashEntry]) -> Bool {
         let existing = knownPaths
-        return entries.contains { WikiPathName.isOccupied($0.restorePath, existing: existing) }
+        var seen = Set<String>()
+        for entry in entries {
+            if WikiPathName.isOccupied(entry.restorePath, existing: existing) { return true }
+            if !seen.insert(entry.restorePath).inserted { return true }
+        }
+        return false
     }
 
     // MARK: - Uploads

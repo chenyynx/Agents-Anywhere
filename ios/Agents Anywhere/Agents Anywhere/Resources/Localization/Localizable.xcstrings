@@ -26532,6 +26532,40 @@
         }
       }
     },
+    "全部标签" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "All labels"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "全部标签"
+          }
+        }
+      }
+    },
+    "不论缩放都显示所有节点标签，可能相互重叠" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Show every node label at any zoom; labels may overlap"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "不论缩放都显示所有节点标签，可能相互重叠"
+          }
+        }
+      }
+    },
     "离线，这篇笔记还没缓存" : {
       "extractionState" : "manual",
       "localizations" : {

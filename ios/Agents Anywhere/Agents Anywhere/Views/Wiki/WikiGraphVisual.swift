@@ -185,6 +185,25 @@ private enum Bake {
 
 // MARK: - Simulation
 
+/// UserDefaults keys for the graph switches. Only a manual change writes; the
+/// intro nebula auto-fade stays in-memory so the nebula still greets the next
+/// visit. Defaults are unchanged when nothing is stored.
+enum WikiGraphSettings {
+    static let labels = "aa.wiki.graph.labels"
+    static let allLabels = "aa.wiki.graph.allLabels"
+    static let nebula = "aa.wiki.graph.nebula"
+    static let stars = "aa.wiki.graph.stars"
+    static let cells = "aa.wiki.graph.cells"
+
+    static func stored(_ key: String, default fallback: Bool) -> Bool {
+        UserDefaults.standard.object(forKey: key) as? Bool ?? fallback
+    }
+
+    static func store(_ key: String, _ value: Bool) {
+        UserDefaults.standard.set(value, forKey: key)
+    }
+}
+
 final class WikiGraphSim: ObservableObject {
     /// The topics shown in the legend; the palette global keeps the ambient texture colours.
     var topics: [WikiGraphTopic] = []
@@ -213,19 +232,33 @@ final class WikiGraphSim: ObservableObject {
     private(set) var hub = 0
     /// Nothing is selected on entry: the label only appears after a tap.
     @Published private(set) var selected: Int?
+    /// 星云开关只在手动切换时落盘（setNebula）；开场自动淡出不写，下次仍会
+    /// 亮几秒再淡出。
     @Published var nebulaOn = true
-    @Published var cellsOn = true
+    @Published var cellsOn = true {
+        didSet { WikiGraphSettings.store(WikiGraphSettings.cells, cellsOn) }
+    }
     /// Dark-mode star field: background stars, the galactic band and meteors.
-    @Published var starsOn = true
+    @Published var starsOn = true {
+        didSet { WikiGraphSettings.store(WikiGraphSettings.stars, starsOn) }
+    }
     var starA = 1.0
     /// 渐进式节点标签开关。
-    @Published var labelsOn = true
+    @Published var labelsOn = true {
+        didSet { WikiGraphSettings.store(WikiGraphSettings.labels, labelsOn) }
+    }
+    /// 「全部标签」：不论缩放都画每个节点的标签，取消上限、优先级和重叠
+    /// 过滤（仍跳过未出现和屏幕外的节点）。默认关。
+    @Published var allLabels = false {
+        didSet { WikiGraphSettings.store(WikiGraphSettings.allLabels, allLabels) }
+    }
     /// 首次打开时星云先出现，几秒后自动淡出；用户手动改过开关后不再自动。
     var autoFadeNebula = true
 
     func setNebula(_ on: Bool) {
         autoFadeNebula = false
         nebulaOn = on
+        WikiGraphSettings.store(WikiGraphSettings.nebula, on)
     }
 
     /// Label priority: hub, core, then degree. Built once in init.
@@ -272,6 +305,13 @@ final class WikiGraphSim: ObservableObject {
     /// Production starts empty and waits for a real vault graph; the prototype
     /// generator is only built when a preview/test asks for it explicitly.
     init(buildDemo: Bool = false) {
+        // Restore the switches the user actually changed. Observers are not
+        // called during initialization, so this does not write them back.
+        labelsOn = WikiGraphSettings.stored(WikiGraphSettings.labels, default: true)
+        allLabels = WikiGraphSettings.stored(WikiGraphSettings.allLabels, default: false)
+        nebulaOn = WikiGraphSettings.stored(WikiGraphSettings.nebula, default: true)
+        starsOn = WikiGraphSettings.stored(WikiGraphSettings.stars, default: true)
+        cellsOn = WikiGraphSettings.stored(WikiGraphSettings.cells, default: true)
         if buildDemo {
             buildDemoGraph()
         } else {
@@ -1192,14 +1232,25 @@ private struct Painter {
         drawLabels(base, size: size)
     }
 
-    /// 渐进式节点标签（屏幕空间）：hub / 核心 / 高度数优先，静止时最多 30 个；
-    /// 放大到 1.2× 后按视口补到 60 个；重叠就跳过低优先级的。字号固定 8pt。
+    /// 渐进式节点标签（屏幕空间）：hub / 核心 / 高度数优先；<1.2× 只画核心且
+    /// 最多 30 个，1.2× 起补到 60 个，**2× 起取消上限**（只受重叠和视口约束）。
+    /// 「全部标签」开关（默认关）再取消缩放/优先级/重叠过滤：不论缩放都画每个
+    /// 节点的标签，仍跳过未出现和屏幕外的节点。字号默认 8pt；全部标签模式在
+    /// 正常缩放下更密，<1.2× 用 6pt、<2× 用 7pt，放大后回到 8pt。
     mutating func drawLabels(_ base: GraphicsContext, size: CGSize) {
         let s = sim
         guard s.labelsOn else { return }
-        let cap = s.Z >= 1.2 ? 60 : 30
-        let baseFont = UIFont(name: "AnthropicSansMobileVariable-TextRegular", size: 8)
-            ?? UIFont.systemFont(ofSize: 8)
+        let showAll = s.allLabels
+        // Past 2× the user is zooming in to read names: drop the cap and let
+        // the viewport decide (overlaps still yield to higher priority).
+        let cap = showAll || s.Z >= 2.0 ? Int.max : (s.Z >= 1.2 ? 60 : 30)
+        // All-labels at normal zoom is dense: smaller type keeps the overview
+        // harmonious, then it grows back to the normal 8pt as you zoom in.
+        let pointSize: CGFloat = showAll
+            ? (s.Z < 1.2 ? 6 : (s.Z < 2.0 ? 7 : 8))
+            : 8
+        let baseFont = UIFont(name: "AnthropicSansMobileVariable-TextRegular", size: pointSize)
+            ?? UIFont.systemFont(ofSize: pointSize)
         let font = UIFontMetrics(forTextStyle: .body).scaledFont(for: baseFont)
         let alpha = s.labelAlpha
         guard alpha > 0.02 else { return }
@@ -1212,25 +1263,27 @@ private struct Painter {
             if drawn >= cap { break }
             if i == s.selected { continue }
             let isCore = s.core[i] || i == s.hub
-            if s.Z < 1.2 && !isCore { break }
-            if s.app[i] < 0.4 || s.wN(i) < 0.06 { continue }
+            if !showAll, s.Z < 1.2, !isCore { break }
+            if s.app[i] < 0.4 { continue }
+            if !showAll, s.wN(i) < 0.06 { continue }
             let sx = CGFloat(s.originX + s.x[i] * s.Z), sy = CGFloat(s.originY + s.y[i] * s.Z)
             let margin: CGFloat = 40
-            if s.Z >= 1.2 && (sx < -margin || sx > size.width + margin || sy < -margin || sy > size.height + margin) { continue }
+            if showAll || s.Z >= 1.2,
+               sx < -margin || sx > size.width + margin || sy < -margin || sy > size.height + margin { continue }
             var name = s.displayName(i)
             if name.count > 14 { name = String(name.prefix(13)) + "…" }
             let width = (name as NSString).size(withAttributes: [.font: font]).width
             let origin = CGPoint(x: sx + 5, y: sy + 4)
             let rect = CGRect(x: origin.x - 2, y: origin.y - 2, width: width + 8, height: font.lineHeight + 4)
             if rect.maxX < 0 || rect.minX > size.width || rect.maxY < 0 || rect.minY > size.height { continue }
-            if occupied.contains(where: { $0.intersects(rect) }) { continue }
-            occupied.append(rect)
+            if !showAll, occupied.contains(where: { $0.intersects(rect) }) { continue }
+            if !showAll { occupied.append(rect) }
             var canvas = base
             // Only the dark starfield needs a halo; the light paper reads fine.
             if s.dark {
                 canvas.addFilter(.shadow(color: .black.opacity(0.8), radius: 1.4, x: 0, y: 0.5))
             }
-            let text = canvas.resolve(Text(name).font(WikiStyle.font(8)).foregroundColor(color))
+            let text = canvas.resolve(Text(name).font(WikiStyle.font(pointSize)).foregroundColor(color))
             canvas.draw(text, at: origin, anchor: .topLeading)
             drawn += 1
         }

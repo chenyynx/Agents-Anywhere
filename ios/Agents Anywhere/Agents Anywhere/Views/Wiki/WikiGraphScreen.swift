@@ -74,6 +74,16 @@ struct WikiGraphInfoPanel: View {
         Rectangle()
             .fill(WikiStyle.cardBorder(scheme))
             .frame(height: 1 / UIScreen.main.scale)
+        Toggle(isOn: $sim.allLabels) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text("全部标签")
+                    .font(WikiStyle.font(14))
+                    .foregroundStyle(WikiStyle.ink(scheme))
+                Text("不论缩放都显示所有节点标签，可能相互重叠")
+                    .font(WikiStyle.font(12))
+                    .foregroundStyle(WikiStyle.secondary(scheme))
+            }
+        }
         if dark {
             Toggle(isOn: Binding(get: { sim.nebulaOn }, set: { sim.setNebula($0) })) {
                 VStack(alignment: .leading, spacing: 1) {

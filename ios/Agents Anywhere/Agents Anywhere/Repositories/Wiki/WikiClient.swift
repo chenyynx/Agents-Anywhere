@@ -191,20 +191,29 @@ nonisolated struct WikiClient {
         content: String,
         baseHash: String?
     ) async throws -> WikiNote {
-        let result = try await files.writeText(
-            connectorId: vault.connectorId,
-            root: vault.root,
-            path: path,
-            content: content,
-            ifMatch: baseHash
-        )
-        return WikiNote(
-            path: path,
-            title: Self.title(for: path),
-            content: content,
-            sha256: result.sha256,
-            modified: Date()
-        )
+        do {
+            let result = try await files.writeText(
+                connectorId: vault.connectorId,
+                root: vault.root,
+                path: path,
+                content: content,
+                ifMatch: baseHash
+            )
+            return WikiNote(
+                path: path,
+                title: Self.title(for: path),
+                content: content,
+                sha256: result.sha256,
+                modified: Date()
+            )
+        } catch {
+            // The editor branches on a typed conflict instead of parsing
+            // messages; transport and other failures pass through untouched.
+            if WikiFileErrorMapping.isStale(error) {
+                throw WikiEditError.stale
+            }
+            throw error
+        }
     }
 
     func create(

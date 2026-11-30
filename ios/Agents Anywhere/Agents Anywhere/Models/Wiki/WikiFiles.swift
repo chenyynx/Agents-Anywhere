@@ -582,6 +582,16 @@ nonisolated enum WikiPathName {
         folder.isEmpty ? name : folder + "/" + name
     }
 
+    /// File names the editor inserts are written into `[[...]]` / `![[...]]`
+    /// syntax, where `#`, `|`, `[` and `]` are delimiters. Rename those at
+    /// upload time rather than emitting a link the parser will split.
+    static func editorSafeName(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return trimmed }
+        let forbidden = CharacterSet(charactersIn: "#|[]")
+        return trimmed.components(separatedBy: forbidden).joined(separator: "-")
+    }
+
     /// Upload names come from the file picker, not the text field, so they
     /// still need a path/Windows-safe check: a backslash would turn into a
     /// subdirectory on a Windows connector.
@@ -797,6 +807,35 @@ nonisolated enum WikiFileErrorMapping {
         }
         return error.localizedDescription.localizedCaseInsensitiveContains("already exists")
     }
+
+    /// True when a write lost the optimistic-concurrency race.
+    ///
+    /// The current Server answers a refused `ifMatch` with a 412 whose detail
+    /// carries `code: "stale"`; a connector body that returns the code inside
+    /// an otherwise-OK response surfaces as `V2RuntimeError`. An older Server
+    /// relays the connector exception as a bare 502 whose message names the
+    /// conflict, so those phrases are matched only on 502 — an ordinary 502
+    /// stays an ordinary failure.
+    static func isStale(_ error: Error) -> Bool {
+        if let error = error as? HTTPError, case let .server(status, message, _) = error {
+            if status == 412 { return true }
+            if error.serverCode == "stale" { return true }
+            guard status == 502 else { return false }
+            return legacyStalePhrases.contains {
+                message.localizedCaseInsensitiveContains($0)
+            }
+        }
+        if let error = error as? V2RuntimeError, error.code == "stale" { return true }
+        if let error = error as? V2ClientFailure, error.code == "stale" { return true }
+        return false
+    }
+
+    /// Connector text an older Server passed through inside its 502.
+    private static let legacyStalePhrases = [
+        "file changed on disk",
+        "file already exists (create-only write)",
+        "file disappeared (expected sha256=",
+    ]
 
     static func message(for error: Error) -> String {
         if isAlreadyExists(error) {

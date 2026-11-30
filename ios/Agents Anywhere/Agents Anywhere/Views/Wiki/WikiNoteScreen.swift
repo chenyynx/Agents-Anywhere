@@ -40,7 +40,23 @@ struct WikiNoteScreen: View {
     /// the draft silently, show the banner instead.
     @State private var remoteUpdateNotice = false
     @State private var showsRemoteReload = false
-    @FocusState private var editorFocused: Bool
+    @State private var editorFocused = false
+    /// UTF-16 selection of the native editor; the toolbar and `[[` completion
+    /// operate on this range.
+    @State private var editorSelection = NSRange(location: 0, length: 0)
+    /// The unfinished `[[query` under the caret, if any.
+    @State private var linkContext: WikiMarkdownEditing.LinkContext?
+    @State private var completionNotes: [WikiNoteSummary] = []
+    @State private var creatingLinkNote = false
+    @State private var completionError: String?
+    /// Stale save: the sheet owns the three-way choice. `nil` means no sheet.
+    @State private var conflict: WikiEditConflict?
+    @State private var conflictError: String?
+    @State private var resolvingConflict = false
+    /// Inline save failure; the editor stays open and keeps the draft.
+    @State private var saveErrorMessage: String?
+    @State private var showsAttachmentPicker = false
+    @State private var previewAttachment: WikiAttachmentSummary?
 
     var body: some View {
         ZStack {
@@ -100,6 +116,28 @@ struct WikiNoteScreen: View {
                 }
             }
         }
+        .onChange(of: editorSelection) { _, _ in refreshLinkCompletion() }
+        .onChange(of: draft) { _, _ in refreshLinkCompletion() }
+        .sheet(item: $conflict) { current in
+            WikiConflictSheet(
+                conflict: current,
+                isResolving: resolvingConflict,
+                errorText: conflictError,
+                onKeepMine: { keepMine() },
+                onUseDevice: { useDeviceVersion() },
+                onSaveCopy: { saveConflictCopy() },
+                onCancel: { cancelConflict() }
+            )
+            .interactiveDismissDisabled(resolvingConflict)
+        }
+        .sheet(item: $previewAttachment) { attachment in
+            WikiFilePreviewSheet(model: model, path: attachment.path, name: attachment.name)
+        }
+        .sheet(isPresented: $showsAttachmentPicker) {
+            WikiAttachmentPicker(model: model, folder: "附件") { markdown in
+                insertAtSelection(markdown)
+            }
+        }
         .alert(String(localized: "Rename Note"), isPresented: $showsRename) {
             TextField(String(localized: "Title"), text: $renameTitle)
             Button(String(localized: "Rename")) {
@@ -131,9 +169,7 @@ struct WikiNoteScreen: View {
         .alert("放弃这次修改？", isPresented: $showsDiscard) {
             Button("放弃", role: .destructive) {
                 draft = note?.content ?? ""
-                remoteUpdateNotice = false
-                editing = false
-                editorFocused = false
+                exitEditing()
             }
             Button("继续编辑", role: .cancel) {}
         }
@@ -157,7 +193,12 @@ struct WikiNoteScreen: View {
                             .padding(.top, 16)
                     }
 
-                    WikiMarkdownView(markdown: bodyMarkdown) { target in
+                    WikiMarkdownView(
+                        markdown: bodyMarkdown,
+                        model: model,
+                        notePath: path,
+                        noteFolder: note.folder
+                    ) { target in
                         open(target)
                     }
                     .font(WikiStyle.font(15))
@@ -313,9 +354,7 @@ struct WikiNoteScreen: View {
     /// Leaves the editor without saving and paints the file's current body.
     private func reloadFromDevice() {
         draft = note?.content ?? ""
-        editing = false
-        editorFocused = false
-        remoteUpdateNotice = false
+        exitEditing()
         Task {
             await load()
             await refreshBacklinks()
@@ -325,15 +364,70 @@ struct WikiNoteScreen: View {
     // MARK: - Editor
 
     private var editor: some View {
-        TextEditor(text: $draft)
-            .font(WikiStyle.font(15))
-            .foregroundStyle(WikiStyle.ink(scheme))
-            .scrollContentBackground(.hidden)
-            .padding(.horizontal, 18)
-            .padding(.top, 10)
-            .padding(.bottom, 12)
-            .focused($editorFocused)
-            .scrollDismissesKeyboard(.interactively)
+        WikiMarkdownEditor(
+            text: $draft,
+            selection: $editorSelection,
+            isEditable: !saving && conflict == nil,
+            isFocused: editorFocused,
+            onFocusChange: { editorFocused = $0 },
+            onNewline: { text, selection in
+                WikiMarkdownEditing.newlineReplacement(text, selection: selection)
+            }
+        )
+        .safeAreaInset(edge: .bottom, spacing: 0) { editorChrome }
+    }
+
+    /// Keyboard chrome: `[[` completion (when active), save state, then the
+    /// floating formatting capsule. The paper stays visible around it.
+    private var editorChrome: some View {
+        VStack(spacing: 0) {
+            if let context = linkContext {
+                WikiLinkCompletionPanel(
+                    query: context.query,
+                    notes: completionNotes,
+                    isCreating: creatingLinkNote,
+                    errorText: completionError,
+                    onPick: { pickCompletion($0) },
+                    onCreate: { Task { await createLinkNote() } },
+                    onClose: { linkContext = nil }
+                )
+            }
+            if saving {
+                editorStatus(String(localized: "正在保存…"), retry: nil)
+            } else if let saveErrorMessage {
+                editorStatus(
+                    String(format: String(localized: "保存失败：%@"), saveErrorMessage),
+                    retry: { save() }
+                )
+            }
+            WikiEditorToolbar { command in
+                handle(command)
+            }
+            .disabled(saving || conflict != nil)
+        }
+        .background(WikiStyle.card(scheme))
+    }
+
+    private func editorStatus(_ text: String, retry: (() -> Void)?) -> some View {
+        HStack(spacing: 8) {
+            if saving {
+                ProgressView().controlSize(.small)
+            }
+            Text(text)
+                .font(WikiStyle.font(11))
+                .foregroundStyle(saving ? WikiStyle.secondary(scheme) : WikiStyle.rose(scheme))
+                .lineLimit(2)
+            Spacer(minLength: 8)
+            if let retry {
+                Button(String(localized: "重试"), action: retry)
+                    .buttonStyle(.plain)
+                    .font(WikiStyle.font(12, weight: .medium))
+                    .foregroundStyle(WikiStyle.blue(scheme))
+            }
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 6)
+        .frame(maxWidth: .infinity)
     }
 
     // MARK: - Toolbar
@@ -344,7 +438,7 @@ struct WikiNoteScreen: View {
                 Button("取消") {
                     requestCancel()
                 }
-                .disabled(saving)
+                .disabled(saving || conflict != nil)
             }
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
@@ -358,7 +452,7 @@ struct WikiNoteScreen: View {
                         }
                     }
                 }
-                .disabled(saving)
+                .disabled(saving || conflict != nil)
             }
         } else {
             ToolbarItem(placement: .topBarTrailing) {
@@ -529,6 +623,13 @@ struct WikiNoteScreen: View {
         if let linkTapAt, Date().timeIntervalSince(linkTapAt) < 0.6 { return }
         draft = note.content
         remoteUpdateNotice = false
+        saveErrorMessage = nil
+        conflict = nil
+        conflictError = nil
+        linkContext = nil
+        completionNotes = []
+        completionError = nil
+        editorSelection = NSRange(location: (note.content as NSString).length, length: 0)
         editing = true
         Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(220))
@@ -538,35 +639,312 @@ struct WikiNoteScreen: View {
     }
 
     private func requestCancel() {
+        guard conflict == nil, !saving else { return }
         remoteUpdateNotice = false
         guard let note else {
-            editing = false
+            exitEditing()
             return
         }
         if draft == note.content {
-            editing = false
-            editorFocused = false
+            exitEditing()
         } else {
             showsDiscard = true
         }
     }
 
     private func save() {
-        guard let note, !saving else { return }
+        guard let note, !saving, conflict == nil else { return }
+        // Nothing to write: completing a clean draft should not touch the
+        // file or bump its sha.
+        if draft == note.content {
+            exitEditing()
+            return
+        }
         let content = draft
         saving = true
+        saveErrorMessage = nil
         Task {
-            if let saved = await model.save(path: path, content: content, baseHash: note.sha256) {
+            let outcome = await model.saveOutcome(
+                path: path,
+                content: content,
+                baseHash: note.sha256
+            )
+            self.saving = false
+            switch outcome {
+            case let .saved(saved):
                 self.apply(saved)
                 self.draft = saved.content
-                self.remoteUpdateNotice = false
-                self.editing = false
+                self.exitEditing()
+            case let .stale(device):
+                // Keep the editor mounted behind the sheet; the draft is the
+                // one the user just tried to save.
+                self.conflict = WikiEditConflict(path: path, mine: content, device: device)
+                self.conflictError = nil
                 self.editorFocused = false
-                self.errorText = nil
-            } else {
-                self.errorText = model.errorMessage ?? "检查设备连接后重试。"
+            case let .failed(message):
+                self.saveErrorMessage = message
+                self.editorFocused = true
             }
-            self.saving = false
+        }
+    }
+
+    // MARK: - Editor commands
+
+    private func handle(_ command: WikiEditorCommand) {
+        switch command {
+        case let .heading(level):
+            applyEdit(
+                WikiMarkdownEditing.toggleHeading(
+                    draft,
+                    selection: editorSelection,
+                    level: level
+                )
+            )
+        case .bold:
+            applyEdit(WikiMarkdownEditing.wrap(draft, selection: editorSelection, marker: "**"))
+        case .italic:
+            applyEdit(WikiMarkdownEditing.wrap(draft, selection: editorSelection, marker: "*"))
+        case .bulletList:
+            applyEdit(WikiMarkdownEditing.toggleBulletList(draft, selection: editorSelection))
+        case .numberedList:
+            applyEdit(WikiMarkdownEditing.toggleNumberedList(draft, selection: editorSelection))
+        case .quote:
+            applyEdit(WikiMarkdownEditing.toggleQuote(draft, selection: editorSelection))
+        case .inlineCode:
+            applyEdit(WikiMarkdownEditing.wrap(draft, selection: editorSelection, marker: "`"))
+        case .codeBlock:
+            applyEdit(WikiMarkdownEditing.insertCodeBlock(draft, selection: editorSelection))
+        case .link:
+            startLinkCompletion()
+        case .attachment:
+            showsAttachmentPicker = true
+        case .dismissKeyboard:
+            editorFocused = false
+        }
+    }
+
+    private func applyEdit(_ replacement: WikiMarkdownEditing.Replacement) {
+        draft = replacement.text
+        editorSelection = replacement.selection
+        refreshLinkCompletion()
+    }
+
+    /// The toolbar's link button has no target yet: insert `[[` (keeping any
+    /// selection after it) and let the completion panel do the rest.
+    private func startLinkCompletion() {
+        let ns = draft as NSString
+        let selection = clampedSelection(editorSelection, in: ns)
+        let selected = ns.substring(with: selection)
+        let insertion = "[[" + selected
+        draft = ns.replacingCharacters(in: selection, with: insertion)
+        editorSelection = NSRange(
+            location: selection.location + (insertion as NSString).length,
+            length: 0
+        )
+        refreshLinkCompletion()
+    }
+
+    private func refreshLinkCompletion() {
+        guard editing, !saving, conflict == nil else {
+            linkContext = nil
+            completionNotes = []
+            return
+        }
+        guard let context = WikiMarkdownEditing.linkContext(
+            in: draft,
+            cursor: editorSelection.location
+        ) else {
+            linkContext = nil
+            completionNotes = []
+            completionError = nil
+            return
+        }
+        linkContext = context
+        let needle = context.query
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        completionNotes = Array(
+            model.notes
+                .filter { $0.path != path }
+                .filter {
+                    needle.isEmpty
+                        || $0.title.lowercased().contains(needle)
+                        || $0.path.lowercased().contains(needle)
+                }
+                .prefix(8)
+        )
+    }
+
+    private func pickCompletion(_ target: WikiNoteSummary) {
+        guard let context = linkContext else { return }
+        let linkTarget = (target.path as NSString).deletingPathExtension
+        let display = (linkTarget as NSString).lastPathComponent
+        applyEdit(
+            WikiMarkdownEditing.applyLink(
+                draft,
+                context: context,
+                target: linkTarget,
+                alias: target.title == display ? nil : target.title
+            )
+        )
+        linkContext = nil
+        completionNotes = []
+        completionError = nil
+        editorFocused = true
+    }
+
+    /// Create the note the completion panel offered, then insert its link.
+    /// The context range is captured before the await: if the user moves the
+    /// caret while the connector creates the file, the stale range must not
+    /// rewrite the new text.
+    private func createLinkNote() async {
+        guard let context = linkContext, !creatingLinkNote else { return }
+        let title = context.query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty else { return }
+        creatingLinkNote = true
+        completionError = nil
+        let captured = context.range
+        let folder = note?.folder ?? ""
+        if let summary = await model.create(title: title, folder: folder) {
+            guard editing, let current = linkContext, current.range == captured else {
+                creatingLinkNote = false
+                return
+            }
+            let linkTarget = (summary.path as NSString).deletingPathExtension
+            applyEdit(
+                WikiMarkdownEditing.applyLink(
+                    draft,
+                    context: current,
+                    target: linkTarget,
+                    alias: summary.title
+                )
+            )
+            linkContext = nil
+            completionNotes = []
+        } else {
+            completionError = model.errorMessage ?? String(localized: "检查设备连接后重试。")
+        }
+        creatingLinkNote = false
+    }
+
+    private func insertAtSelection(_ markdown: String) {
+        let ns = draft as NSString
+        let selection = clampedSelection(editorSelection, in: ns)
+        draft = ns.replacingCharacters(in: selection, with: markdown)
+        editorSelection = NSRange(
+            location: selection.location + (markdown as NSString).length,
+            length: 0
+        )
+        editorFocused = true
+    }
+
+    private func clampedSelection(_ selection: NSRange, in text: NSString) -> NSRange {
+        let location = min(max(selection.location, 0), text.length)
+        let length = min(max(selection.length, 0), text.length - location)
+        return NSRange(location: location, length: length)
+    }
+
+    private func exitEditing() {
+        editing = false
+        editorFocused = false
+        linkContext = nil
+        completionNotes = []
+        completionError = nil
+        saveErrorMessage = nil
+        conflict = nil
+        conflictError = nil
+        resolvingConflict = false
+        remoteUpdateNotice = false
+    }
+
+    // MARK: - Stale conflict
+
+    private func keepMine() {
+        guard let conflict, let device = conflict.device, !resolvingConflict else {
+            conflictError = String(localized: "设备上的文件不在了。")
+            return
+        }
+        let content = conflict.mine
+        resolvingConflict = true
+        conflictError = nil
+        Task {
+            let outcome = await model.saveOverDevice(
+                path: path,
+                content: content,
+                baseHash: device.sha256
+            )
+            self.resolvingConflict = false
+            switch outcome {
+            case let .saved(saved):
+                self.apply(saved)
+                self.draft = saved.content
+                self.exitEditing()
+            case let .stale(device):
+                // The device changed again while the sheet was open: keep the
+                // sheet up with the newer copy instead of looping silently.
+                self.conflict = WikiEditConflict(path: path, mine: content, device: device)
+                self.conflictError = String(localized: "文件又变了，请重新选择。")
+            case let .failed(message):
+                self.conflictError = message
+            }
+        }
+    }
+
+    private func useDeviceVersion() {
+        guard conflict != nil, !resolvingConflict else { return }
+        resolvingConflict = true
+        conflictError = nil
+        Task {
+            let device = await model.deviceNote(path: path)
+            self.resolvingConflict = false
+            guard let device else {
+                self.conflictError = model.errorMessage ?? String(localized: "设备上的文件不在了。")
+                return
+            }
+            self.apply(device)
+            self.draft = device.content
+            self.exitEditing()
+        }
+    }
+
+    private func saveConflictCopy() {
+        guard let conflict, let note, !resolvingConflict else { return }
+        resolvingConflict = true
+        conflictError = nil
+        let copyTitle = String(format: String(localized: "%@（冲突副本）"), note.title)
+        Task {
+            guard let summary = await model.create(
+                title: copyTitle,
+                folder: note.folder,
+                content: conflict.mine
+            ) else {
+                self.resolvingConflict = false
+                self.conflictError = model.errorMessage ?? String(localized: "另存副本失败，请重试。")
+                return
+            }
+            // The original returns to the device's version; the user's draft
+            // lives on in the copy.
+            if let device = await model.deviceNote(path: path) {
+                self.apply(device)
+                self.draft = device.content
+            }
+            self.exitEditing()
+            self.navigation.append(.note(summary.path))
+            Task { await self.load() }
+        }
+    }
+
+    private func cancelConflict() {
+        guard !resolvingConflict else { return }
+        if conflict?.device == nil {
+            // "放弃" on a missing device file: drop the draft and show the
+            // page's current truth (missing/offline state).
+            exitEditing()
+            Task { await load() }
+        } else {
+            conflict = nil
+            conflictError = nil
+            editorFocused = true
         }
     }
 
@@ -605,6 +983,8 @@ struct WikiNoteScreen: View {
         }
         if let match = model.resolveTarget(target) {
             navigation.append(.note(match.path))
+        } else if let attachment = model.resolveAttachment(target) {
+            previewAttachment = attachment
         } else {
             missingTarget = target
         }
@@ -652,18 +1032,25 @@ struct WikiPropertyBlock: View {
 
 struct WikiMarkdownView: View {
     let markdown: String
+    let model: WikiModel
+    let notePath: String
+    let noteFolder: String
     var onOpen: (String) -> Void
 
     var body: some View {
-        StructuredText(markdown: WikiLinkParser.rewriteMarkdown(markdown))
-            .textual.textSelection(.enabled)
-            .environment(\.openURL, OpenURLAction { url in
-                if let target = WikiLinkParser.target(from: url) {
-                    onOpen(target)
-                    return .handled
-                }
-                return .systemAction
-            })
+        StructuredText(
+            markdown: WikiLinkParser.rewriteMarkdown(markdown, notePath: notePath)
+        )
+        .textual.imageAttachmentLoader(WikiInlineImageLoader(noteFolder: noteFolder))
+        .textual.textSelection(.enabled)
+        .environment(model)
+        .environment(\.openURL, OpenURLAction { url in
+            if let target = WikiLinkParser.target(from: url) {
+                onOpen(target)
+                return .handled
+            }
+            return .systemAction
+        })
     }
 }
 

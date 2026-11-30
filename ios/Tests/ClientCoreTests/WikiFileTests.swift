@@ -73,6 +73,13 @@ import Testing
         #expect(WikiPathName.joined("notes", "A.md") == "notes/A.md")
     }
 
+    @Test func editorSafeNamesReplaceWikilinkDelimiters() {
+        #expect(WikiPathName.editorSafeName("photo.png") == "photo.png")
+        #expect(WikiPathName.editorSafeName("a#b.jpg") == "a-b.jpg")
+        #expect(WikiPathName.editorSafeName("a|b[c].png") == "a-b-c-.png")
+        #expect(WikiPathName.editorSafeName(" 图 #1.png ") == "图 -1.png")
+    }
+
     @Test func uploadNamesRejectPathSeparatorsAndTraversal() {
         #expect(WikiPathName.isValidFileName("photo.png"))
         #expect(WikiPathName.isValidFileName(".hidden"))
@@ -517,5 +524,146 @@ import Testing
             WikiFileErrorMapping.message(for: error)
                 == "请更新设备上的 Connector 后重试。"
         )
+    }
+
+    @Test func detectsStaleFromAPreconditionFailure() {
+        let error = HTTPError.server(
+            statusCode: 412,
+            message: "precondition failed",
+            detail: nil
+        )
+        #expect(WikiFileErrorMapping.isStale(error))
+    }
+
+    @Test func detectsStaleFromTheServerDetailCode() {
+        let error = HTTPError.server(
+            statusCode: 502,
+            message: "写入被拒绝",
+            detail: .object([
+                "code": .string("stale"),
+                "message": .string("expected sha256=a, found sha256=b"),
+            ])
+        )
+        #expect(WikiFileErrorMapping.isStale(error))
+    }
+
+    @Test func detectsStaleFromRuntimeAndClientCodes() {
+        #expect(
+            WikiFileErrorMapping.isStale(
+                V2RuntimeError(code: "stale", message: "mismatch")
+            )
+        )
+        #expect(
+            WikiFileErrorMapping.isStale(
+                V2ClientFailure(kind: .rejected, message: "mismatch", code: "stale")
+            )
+        )
+        #expect(
+            !WikiFileErrorMapping.isStale(
+                V2RuntimeError(code: "OtherError", message: "boom")
+            )
+        )
+        #expect(!WikiFileErrorMapping.isStale(V2ClientFailure(kind: .rejected, message: "boom")))
+    }
+
+    @Test func detectsStaleFromTheOldServerMessages() {
+        for message in [
+            "file changed on disk (expected sha256=abc, found sha256=def)",
+            "file already exists (create-only write)",
+            "file disappeared (expected sha256=abc)",
+        ] {
+            let error = HTTPError.server(statusCode: 502, message: message, detail: nil)
+            #expect(WikiFileErrorMapping.isStale(error))
+        }
+    }
+
+    @Test func ordinaryFailuresAreNotStale() {
+        #expect(
+            !WikiFileErrorMapping.isStale(
+                HTTPError.server(statusCode: 502, message: "connector timeout", detail: nil)
+            )
+        )
+        #expect(
+            !WikiFileErrorMapping.isStale(
+                HTTPError.server(statusCode: 500, message: "disk full", detail: nil)
+            )
+        )
+        #expect(!WikiFileErrorMapping.isStale(V2ClientFailure(kind: .offline, message: "offline")))
+        #expect(!WikiFileErrorMapping.isStale(CancellationError()))
+        #expect(!WikiFileErrorMapping.isStale(WikiFileError.nameConflict(path: "a.png")))
+    }
+}
+
+// MARK: - Write conflict mapping
+
+@Suite @MainActor struct WikiClientSaveTests {
+    private func client(_ http: TestHTTPTransport) -> WikiClient {
+        WikiClient(
+            files: V2WorkspaceFilesService(
+                connectorAPI: V2ConnectorAPI(transport: http),
+                serverURL: URL(string: "https://example.test")!
+            ),
+            realtime: nil
+        )
+    }
+
+    private func vault() -> WikiVault {
+        WikiVault(
+            id: "v1",
+            name: "One",
+            connectorId: "c1",
+            root: "~/Wiki/One",
+            template: WikiTemplate.notes.rawValue,
+            createdAt: Date(timeIntervalSince1970: 0)
+        )
+    }
+
+    @Test func aStaleWriteSurfacesAsWikiEditError() async {
+        let http = TestHTTPTransport()
+        http.respond = { _ in
+            throw HTTPError.server(
+                statusCode: 412,
+                message: "file changed on disk (expected sha256=old, found sha256=new)",
+                detail: .object([
+                    "code": .string("stale"),
+                    "message": .string("file changed on disk (expected sha256=old, found sha256=new)"),
+                ])
+            )
+        }
+
+        do {
+            _ = try await client(http).save(
+                vault(),
+                path: "A.md",
+                content: "mine",
+                baseHash: "old"
+            )
+            Issue.record("expected WikiEditError.stale")
+        } catch let error as WikiEditError {
+            #expect(error == .stale)
+        } catch {
+            Issue.record("expected WikiEditError.stale, got another error")
+        }
+    }
+
+    @Test func otherServerFailuresPassThroughUntouched() async {
+        let http = TestHTTPTransport()
+        http.respond = { _ in
+            throw HTTPError.server(statusCode: 502, message: "connector timeout", detail: nil)
+        }
+
+        do {
+            _ = try await client(http).save(
+                vault(),
+                path: "A.md",
+                content: "mine",
+                baseHash: "old"
+            )
+            Issue.record("expected the server error to pass through")
+        } catch let error as HTTPError {
+            #expect(error.statusCode == 502)
+        } catch {
+            Issue.record("expected the HTTPError to pass through")
+        }
     }
 }

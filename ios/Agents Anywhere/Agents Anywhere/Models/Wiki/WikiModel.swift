@@ -1065,18 +1065,102 @@ final class WikiModel {
         }
     }
 
-    func save(path: String, content: String, baseHash: String?) async -> WikiNote? {
-        guard let client, let vault = current else { return nil }
+    /// Editor save. `WikiClient.save` maps a lost `ifMatch` race to
+    /// `WikiEditError.stale`; a stale outcome deliberately records no error
+    /// (the conflict sheet explains it), while every other failure puts its
+    /// readable message in `errorMessage` for the page banner.
+    func saveOutcome(path: String, content: String, baseHash: String?) async -> WikiSaveOutcome {
+        guard let client, let vault = current else {
+            let message = String(localized: "Sign in and connect a device first.")
+            errorMessage = message
+            return .failed(message)
+        }
         do {
-            let note = try await client.save(vault, path: path, content: content, baseHash: baseHash)
+            let note = try await client.save(
+                vault,
+                path: path,
+                content: content,
+                baseHash: baseHash
+            )
             errorMessage = nil
             await refresh()
             writeThroughCachedContent(note)
-            return note
+            return .saved(note)
         } catch {
-            report(error)
+            if Self.isStaleSave(error) {
+                // Try to hand the sheet the freshest device copy; a failed
+                // read only means the sheet shows "device unavailable".
+                errorMessage = nil
+                return .stale(device: await fetchDeviceNote(path: path))
+            }
+            if Self.isCancellation(error) {
+                return .failed(String(localized: "操作已取消。"))
+            }
+            let message = WikiFileErrorMapping.message(for: error)
+            errorMessage = message
+            return .failed(message)
+        }
+    }
+
+    /// Freshest device copy for conflict resolution. Network-first on
+    /// purpose: the mirror can be older than the write that just lost the
+    /// race, and a conflict must compare against what the device has now.
+    /// A failure returns nil and records the readable message; cancellation
+    /// stays silent like every other model call.
+    func deviceNote(path: String) async -> WikiNote? {
+        guard let client, let vault = current else {
+            errorMessage = String(localized: "Sign in and connect a device first.")
             return nil
         }
+        do {
+            let note = try await client.note(vault, path: path)
+            errorMessage = nil
+            return noteWithScannedModified(note, path: path)
+        } catch {
+            if Self.isCancellation(error) { return nil }
+            errorMessage = WikiFileErrorMapping.message(for: error)
+            return nil
+        }
+    }
+
+    /// "Keep mine": write against the exact device copy the conflict sheet
+    /// showed the user. Re-reading a newer hash first would silently overwrite
+    /// a change that arrived while the sheet was open; using the sheet's hash
+    /// makes that race a second `.stale` instead.
+    func saveOverDevice(
+        path: String,
+        content: String,
+        baseHash: String
+    ) async -> WikiSaveOutcome {
+        await saveOutcome(path: path, content: content, baseHash: baseHash)
+    }
+
+    /// Conflict-sheet read that never touches `errorMessage`: the conflict
+    /// itself is not an error banner, and a missing device copy is expressed
+    /// as `.stale(device: nil)` inside the sheet.
+    private func fetchDeviceNote(path: String) async -> WikiNote? {
+        guard let client, let vault = current else { return nil }
+        guard let note = try? await client.note(vault, path: path) else { return nil }
+        return noteWithScannedModified(note, path: path)
+    }
+
+    /// `WikiClient.note` only has the read time; the conflict sheet should
+    /// show the file's real mtime from the last scan when it is available.
+    private func noteWithScannedModified(_ note: WikiNote, path: String) -> WikiNote {
+        guard let summary = notes.first(where: { $0.path == path }) else { return note }
+        return WikiNote(
+            path: note.path,
+            title: note.title,
+            content: note.content,
+            sha256: note.sha256,
+            modified: summary.modified,
+            isCached: note.isCached
+        )
+    }
+
+    private static func isStaleSave(_ error: Error) -> Bool {
+        if let edit = error as? WikiEditError, edit == .stale { return true }
+        return WikiFileErrorMapping.isStale(error)
     }
 
     func create(
@@ -1357,6 +1441,65 @@ final class WikiModel {
 
     // MARK: - Uploads
 
+    /// Uploads one attachment for the editor and returns its final vault
+    /// path. The folder is created first (idempotent) so an empty attachment
+    /// folder never fails the upload, and a name the cached tree already knows
+    /// becomes `名字 2.ext` before any bytes are sent. A collision that only
+    /// the device sees still surfaces through `client.upload`.
+    func uploadForEditor(_ file: WikiUploadFile, folder: String) async -> String? {
+        guard let client, let vault = current else {
+            errorMessage = String(localized: "Sign in and connect a device first.")
+            return nil
+        }
+        do {
+            if !folder.isEmpty {
+                _ = try await client.files.makeDirectory(
+                    connectorId: vault.connectorId,
+                    root: vault.root,
+                    path: folder
+                )
+            }
+            // `client.upload` trims the name before writing; trim first so the
+            // collision check looks at the name the device will actually get.
+            //
+            // A name the cached tree does not know yet collides only at the
+            // final move. Rescan once and retry with the next available name
+            // instead of making the user retry the whole picker.
+            var retried = false
+            while true {
+                let name = WikiPathName.availableName(
+                    file.name.trimmingCharacters(in: .whitespacesAndNewlines),
+                    occupied: WikiPathName.occupiedNames(in: folder, existing: knownPaths)
+                )
+                do {
+                    let path = try await client.upload(
+                        vault,
+                        folder: folder,
+                        name: name,
+                        data: file.data
+                    )
+                    errorMessage = nil
+                    // Keep the tree and `knownPaths` in step with the new file
+                    // so a second attachment and the note's image resolve
+                    // immediately.
+                    await refresh()
+                    return path
+                } catch {
+                    guard !retried, WikiFileErrorMapping.isAlreadyExists(error) else {
+                        throw error
+                    }
+                    retried = true
+                    await refresh()
+                    continue
+                }
+            }
+        } catch {
+            if Self.isCancellation(error) { return nil }
+            errorMessage = WikiFileErrorMapping.message(for: error)
+            return nil
+        }
+    }
+
     func enqueueUploads(_ files: [WikiUploadFile], folder: String) {
         for file in files {
             let item = WikiUploadItem(
@@ -1588,5 +1731,39 @@ final class WikiModel {
         guard !normalized.isEmpty else { return nil }
         return notes.first { WikiLinkParser.normalizeTarget($0.path) == normalized }
             ?? notes.first { $0.title.lowercased() == normalized }
+    }
+
+    /// Resolves an attachment target from `![[...]]` or a file link. A
+    /// vault-relative path wins; a bare file name matches only when exactly
+    /// one attachment carries it, and a directory never resolves.
+    func resolveAttachment(_ target: String) -> WikiAttachmentSummary? {
+        Self.matchAttachment(
+            target,
+            attachments: attachments,
+            directories: directoryPaths
+        )
+    }
+
+    /// Pure matcher behind `resolveAttachment`: no vault or connector state,
+    /// so the path-first / unique-name rules are unit-testable.
+    nonisolated static func matchAttachment(
+        _ target: String,
+        attachments: [WikiAttachmentSummary],
+        directories: [String]
+    ) -> WikiAttachmentSummary? {
+        let normalized = WikiLinkParser.normalizeTarget(target)
+        guard !normalized.isEmpty else { return nil }
+        if let byPath = attachments.first(where: {
+            !directories.contains($0.path)
+                && WikiLinkParser.normalizeTarget($0.path) == normalized
+        }) {
+            return byPath
+        }
+        let byName = attachments.filter {
+            !directories.contains($0.path)
+                && WikiLinkParser.normalizeTarget($0.name) == normalized
+        }
+        guard byName.count == 1 else { return nil }
+        return byName[0]
     }
 }

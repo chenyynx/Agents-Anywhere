@@ -75,6 +75,11 @@ nonisolated struct WikiLinkRef: Equatable, Sendable, Hashable {
 nonisolated enum WikiLinkParser {
     static let scheme = "aa-wiki"
 
+    /// Scheme for inline image embeds. `![[附件/x.jpg]]` is rewritten to
+    /// `![x.jpg](aa-wiki-image://open?path=…&name=…)`; `WikiInlineImageLoader`
+    /// (app target) turns that URL back into a vault path.
+    static let imageScheme = "aa-wiki-image"
+
     // MARK: Targets
 
     static func targets(in text: String) -> [WikiLinkRef] {
@@ -98,7 +103,12 @@ nonisolated enum WikiLinkParser {
 
     // MARK: Rewrite
 
-    static func rewriteMarkdown(_ text: String) -> String {
+    /// Rewrites wikilinks and Obsidian image embeds for display.
+    ///
+    /// `notePath` is the vault-relative path of the note being rendered. It
+    /// resolves bare embed names (`![[x.jpg]]`) against the note's folder;
+    /// callers that only need link rewriting can omit it (old call sites).
+    static func rewriteMarkdown(_ text: String, notePath: String? = nil) -> String {
         var output: [String] = []
         var fence: String?
         for line in text.components(separatedBy: "\n") {
@@ -113,12 +123,12 @@ nonisolated enum WikiLinkParser {
                 output.append(line)
                 continue
             }
-            output.append(rewriteInline(line))
+            output.append(rewriteInline(line, notePath: notePath))
         }
         return output.joined(separator: "\n")
     }
 
-    private static func rewriteInline(_ line: String) -> String {
+    private static func rewriteInline(_ line: String, notePath: String?) -> String {
         let characters = Array(line)
         var output = ""
         var index = 0
@@ -154,6 +164,18 @@ nonisolated enum WikiLinkParser {
                     index += run
                 }
                 continue
+            }
+
+            if character == "!", index + 2 < characters.count,
+               characters[index + 1] == "[", characters[index + 2] == "[" {
+                if let close = closingBrackets(characters, from: index + 3) {
+                    let inner = String(characters[(index + 3)..<close])
+                    if let embed = parse(inner), !embed.target.isEmpty {
+                        output += embedMarkdown(embed, notePath: notePath)
+                        index = close + 2
+                        continue
+                    }
+                }
             }
 
             if character == "[", index + 1 < characters.count, characters[index + 1] == "[" {
@@ -212,6 +234,65 @@ nonisolated enum WikiLinkParser {
         guard let url = linkURL(target: link.target, heading: link.heading) else { return "[[" + link.target + "]]" }
         let label = escapeLabel(link.alias ?? link.target)
         return "[\(label)](\(url.absoluteString))"
+    }
+
+    /// `![[...]]` is an Obsidian embed. Image extensions become an inline
+    /// image pointing at `aa-wiki-image://`; everything else (a note or a
+    /// non-image attachment such as PDF) degrades to the ordinary wikilink and
+    /// drops the `!`. M1.5 has no note-embed renderer, and rendering a PDF as
+    /// an image would fail; the file stays reachable from the attachment list
+    /// and from `[[附件/x.pdf|名]]`.
+    private static func embedMarkdown(_ embed: ParsedLink, notePath: String?) -> String {
+        guard WikiFileKind(name: embed.target).isImage else { return markdownLink(embed) }
+        guard let path = resolveEmbedPath(embed.target, notePath: notePath) else {
+            return markdownLink(embed)
+        }
+        let name = (path as NSString).lastPathComponent
+        guard let url = imageURL(path: path, name: name) else { return markdownLink(embed) }
+        let label = escapeLabel(embed.alias ?? name)
+        return "![\(label)](\(url.absoluteString))"
+    }
+
+    /// Bare embed names resolve against the note's folder, so `![[x.jpg]]` in
+    /// `日记/今天.md` points at `日记/x.jpg`. Names containing a slash are
+    /// vault-relative and stay as written (the picker uploads to `附件/…`).
+    private static func resolveEmbedPath(_ target: String, notePath: String?) -> String? {
+        var path = target.replacingOccurrences(of: "\\", with: "/")
+        while path.hasPrefix("./") { path.removeFirst(2) }
+        while path.hasPrefix("/") { path.removeFirst() }
+        guard !path.isEmpty,
+              !path.split(separator: "/").contains(where: { $0 == ".." })
+        else { return nil }
+        guard !path.contains("/"), let notePath else { return path }
+        let parts = notePath.split(separator: "/", omittingEmptySubsequences: true)
+        guard parts.count > 1 else { return path }
+        return parts.dropLast().joined(separator: "/") + "/" + path
+    }
+
+    // MARK: Inline images
+
+    /// Builds the URL behind a rewritten `![[...]]` image. `name` is the
+    /// file's display name; the loader shows it when the download fails, and
+    /// uses it as a unique-filename fallback when `path` is stale.
+    static func imageURL(path: String, name: String?) -> URL? {
+        var components = URLComponents()
+        components.scheme = imageScheme
+        components.host = "open"
+        var items = [URLQueryItem(name: "path", value: path)]
+        if let name, !name.isEmpty {
+            items.append(URLQueryItem(name: "name", value: name))
+        }
+        components.queryItems = items
+        return components.url
+    }
+
+    static func imagePath(from url: URL) -> String? {
+        guard url.scheme == imageScheme,
+              let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              let path = components.queryItems?.first(where: { $0.name == "path" })?.value,
+              !path.isEmpty
+        else { return nil }
+        return path
     }
 
     private static func escapeLabel(_ value: String) -> String {

@@ -27,7 +27,17 @@ import Testing
         let registry = WikiVaultRegistry(defaults: defaults)
         registry.save(vaults)
         registry.saveLastVaultID(current)
-        return WikiModel(client: nil, registry: registry, defaults: defaults)
+        // Keep the mirror out of the real Application Support: removing a
+        // vault deletes its mirror files, and a test must not touch the
+        // developer's (or runner's) actual cache.
+        let mirror = FileManager.default.temporaryDirectory
+            .appendingPathComponent("aa-wiki-model-mirror-" + UUID().uuidString, isDirectory: true)
+        return WikiModel(
+            client: nil,
+            registry: registry,
+            defaults: defaults,
+            mirrorDirectory: mirror
+        )
     }
 
     @Test func sortOrderSurvivesRelaunch() {

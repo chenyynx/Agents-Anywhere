@@ -62,6 +62,18 @@ final class WikiModel {
     private let registry: WikiVaultRegistry
     private let defaults: UserDefaults
     private var client: WikiClient?
+    /// Local read-only mirror for the current vault. Opened lazily; a mirror
+    /// failure only loses offline reading, it never blocks the wiki.
+    private var mirror: WikiMirrorStore?
+    private var mirrorVaultID: String?
+    private var backfillTask: Task<Void, Never>?
+    /// Account-scoped so cached note bodies never cross accounts. The view
+    /// layer passes a new directory when the signed-in account changes.
+    private var mirrorDirectory: URL
+    private let mirrorEnabled: Bool
+    /// True when the list is showing the mirror because the last scan failed.
+    private(set) var isShowingCachedData = false
+    static let mirrorKey = "aa.wiki.mirror.enabled"
     /// Last real graph per vault: paints instantly while a fresh walk runs.
     /// `builtAt` lets backlinks tell a cache from before the latest scan, so
     /// they refetch only when links may actually have changed.
@@ -93,11 +105,14 @@ final class WikiModel {
     init(
         client: WikiClient?,
         registry: WikiVaultRegistry = WikiVaultRegistry(),
-        defaults: UserDefaults = .standard
+        defaults: UserDefaults = .standard,
+        mirrorDirectory: URL = WikiMirrorStore.defaultDirectory
     ) {
         self.client = client
         self.registry = registry
         self.defaults = defaults
+        self.mirrorDirectory = mirrorDirectory
+        mirrorEnabled = defaults.object(forKey: Self.mirrorKey) as? Bool ?? true
         sortOrder = WikiSortOrder(rawValue: defaults.string(forKey: Self.sortKey) ?? "")
             ?? .nameAscending
         let stored = registry.load()
@@ -109,8 +124,29 @@ final class WikiModel {
     }
 
     /// Reattaches the client after sign-in; the view model outlives the
-    /// account-scoped services, which are rebuilt on auth changes.
-    func updateClient(_ client: WikiClient?) {
+    /// account-scoped services, which are rebuilt on auth changes. A changed
+    /// mirror directory means a different account: the old store is closed so
+    /// cached bodies can never bleed across accounts.
+    func updateClient(_ client: WikiClient?, mirrorDirectory: URL? = nil) {
+        if let mirrorDirectory, mirrorDirectory != self.mirrorDirectory {
+            // Account switch: drop the previous account's list and scan state
+            // before anything can read the new (empty) mirror bucket.
+            self.mirrorDirectory = mirrorDirectory
+            scanGeneration += 1
+            isLoading = false
+            directoryPaths = []
+            notes = []
+            attachments = []
+            attachmentsTruncated = false
+            trashSnapshot = nil
+            cancelAllUploads()
+            hasLoadedOnce = false
+            scanErrorMessage = nil
+            isShowingCachedData = false
+            lastScanAt = nil
+            lastScanStartedAt = nil
+            Task { [weak self] in await self?.closeMirror() }
+        }
         self.client = client
         if client == nil {
             // Signing out must also invalidate a scan that is still in flight,
@@ -123,6 +159,8 @@ final class WikiModel {
             attachmentsTruncated = false
             trashSnapshot = nil
             cancelAllUploads()
+            isShowingCachedData = false
+            Task { [weak self] in await self?.closeMirror() }
         }
     }
 
@@ -325,7 +363,11 @@ final class WikiModel {
     // MARK: - Loading
 
     func loadIfNeeded() async {
-        guard !hasLoadedOnce, current != nil else { return }
+        guard !hasLoadedOnce, let vault = current else { return }
+        // Paint the mirror first so a cold start (or an offline launch) shows
+        // the vault before the network answers.
+        await loadMirror(for: vault)
+        guard current?.id == vault.id else { return }
         await refresh()
     }
 
@@ -395,16 +437,21 @@ final class WikiModel {
             notes = scanned.notes
             hasLoadedOnce = true
             scanErrorMessage = nil
+            isShowingCachedData = false
             // Only a completed scan counts as fresh; a cancellation or failure
             // must not make the next tab visit skip its retry.
             lastScanAt = Date()
             updateVaultCounts(noteCount: scanned.notes.count, vaultID: vaultID)
+            await persistScan(scanned, vaultID: vaultID, generation: generation)
         } catch {
             guard !Self.isCancellation(error),
                   generation == scanGeneration,
                   current?.id == vaultID
             else { return }
             scanErrorMessage = "检查设备连接后重试。"
+            // Keep the mirror on screen instead of blanking the wiki; the
+            // footer says the list is cached.
+            if !notes.isEmpty { isShowingCachedData = true }
         }
     }
 
@@ -445,6 +492,7 @@ final class WikiModel {
 
     func open(_ vault: WikiVault) async {
         guard vault.id != current?.id else { return }
+        await closeMirror()
         current = vault
         registry.saveLastVaultID(vault.id)
         loadExpandedForCurrent()
@@ -460,6 +508,10 @@ final class WikiModel {
         hasLoadedOnce = false
         errorMessage = nil
         scanErrorMessage = nil
+        isShowingCachedData = false
+        lastScanAt = nil
+        lastScanStartedAt = nil
+        await loadMirror(for: vault)
         await refresh()
     }
 
@@ -480,6 +532,7 @@ final class WikiModel {
         if let existing = vaults.first(where: {
             $0.connectorId == connectorId && $0.root == resolvedRoot
         }) {
+            await closeMirror()
             current = existing
             registry.saveLastVaultID(existing.id)
             loadExpandedForCurrent()
@@ -494,6 +547,10 @@ final class WikiModel {
             cancelAllUploads()
             hasLoadedOnce = false
             scanErrorMessage = nil
+            isShowingCachedData = false
+            lastScanAt = nil
+            lastScanStartedAt = nil
+            await loadMirror(for: existing)
             await refresh()
             return existing
         }
@@ -518,6 +575,7 @@ final class WikiModel {
         vaults.append(vault)
         registry.save(vaults)
         registry.saveLastVaultID(vault.id)
+        await closeMirror()
         current = vault
         loadExpandedForCurrent()
         loadOrderForCurrent()
@@ -531,6 +589,9 @@ final class WikiModel {
         cancelAllUploads()
         hasLoadedOnce = false
         scanErrorMessage = nil
+        isShowingCachedData = false
+        lastScanAt = nil
+        lastScanStartedAt = nil
         await refresh()
         return vault
     }
@@ -542,8 +603,18 @@ final class WikiModel {
         let wasCurrent = current?.id == vault.id
         vaults.removeAll { $0.id == vault.id }
         registry.save(vaults)
+        if wasCurrent {
+            // Invalidate any scan still in flight before the first await, or
+            // it can repopulate the mirror after the files are deleted.
+            scanGeneration += 1
+            await closeMirror()
+        }
+        // Removing any vault drops its cached bodies, not only the current
+        // one: otherwise the SQLite file stays readable forever.
+        WikiMirrorStore.removeFiles(directory: mirrorDirectory, vaultID: vault.id)
         guard wasCurrent else { return }
 
+        isShowingCachedData = false
         directoryPaths = []
         notes = []
         attachments = []
@@ -553,6 +624,8 @@ final class WikiModel {
         hasLoadedOnce = false
         errorMessage = nil
         scanErrorMessage = nil
+        lastScanAt = nil
+        lastScanStartedAt = nil
         current = vaults.first
 
         if let current {
@@ -561,11 +634,183 @@ final class WikiModel {
             loadOrderForCurrent()
             notePreviews = [:]
             previewStamps = [:]
+            await loadMirror(for: current)
             await refresh()
         } else {
             registry.clearLastVaultID()
             expandedFolders = []
             isLoading = false
+        }
+    }
+
+    // MARK: - Mirror
+
+    /// Opens (or reuses) the mirror for a vault. Best effort: a mirror failure
+    /// only loses offline reading.
+    private func openMirror(for vault: WikiVault) async -> WikiMirrorStore? {
+        // Signed out: the account-scoped mirror must not be readable.
+        guard mirrorEnabled, client != nil else { return nil }
+        if let mirror, mirrorVaultID == vault.id { return mirror }
+        await closeMirror()
+        let directory = mirrorDirectory
+        let vaultID = vault.id
+        let store = await Task.detached(priority: .utility) {
+            try? WikiMirrorStore(directory: directory, vaultID: vaultID)
+        }.value
+        guard let store else { return nil }
+        // The vault may have changed while the database was opening: never
+        // attach a store to the wrong vault, and close the losing pool.
+        guard current?.id == vaultID else {
+            try? await store.close()
+            return nil
+        }
+        if mirrorVaultID == vaultID, let existing = mirror {
+            try? await store.close()
+            return existing
+        }
+        mirror = store
+        mirrorVaultID = vaultID
+        return store
+    }
+
+    private func closeMirror() async {
+        cancelBackfill()
+        let store = mirror
+        mirror = nil
+        mirrorVaultID = nil
+        if let store { try? await store.close() }
+    }
+
+    /// Paints the last mirror snapshot so a cold start (or an offline launch)
+    /// shows the vault before the network answers. This is not a scan:
+    /// `lastScanAt` stays untouched so the refresh still runs.
+    private func loadMirror(for vault: WikiVault) async {
+        let generation = scanGeneration
+        guard let mirror = await openMirror(for: vault),
+              let snapshot = try? await mirror.snapshot(),
+              generation == scanGeneration,
+              current?.id == vault.id else { return }
+        guard !snapshot.notes.isEmpty
+            || !snapshot.attachments.isEmpty
+            || !snapshot.directories.isEmpty
+        else { return }
+        directoryPaths = snapshot.directories
+        attachments = snapshot.attachments
+        attachmentsTruncated = snapshot.attachmentsTruncated
+        notes = snapshot.notes
+    }
+
+    /// Writes one completed scan into the mirror, then tops up note bodies in
+    /// the background. The UI already painted; this never gates the scan.
+    private func persistScan(_ scan: WikiScanResult, vaultID: String, generation: Int) async {
+        guard generation == scanGeneration,
+              current?.id == vaultID,
+              let vault = current,
+              let mirror = await openMirror(for: vault) else { return }
+        // A newer scan may have started while the mirror was opening; its
+        // transaction must land last, not this stale one.
+        guard generation == scanGeneration, current?.id == vaultID else { return }
+        do {
+            try await mirror.applyScan(scan, scannedAt: Date())
+        } catch {
+            return
+        }
+        // The apply hopped to the mirror actor; a vault switch or a newer
+        // scan in the meantime must not restart the wrong backfill.
+        guard generation == scanGeneration, current?.id == vaultID else { return }
+        startBackfill(generation: generation)
+    }
+
+    private func cancelBackfill() {
+        backfillTask?.cancel()
+        backfillTask = nil
+    }
+
+    /// Fetches mirror text in small batches, newest and root-first. A note
+    /// that cannot be read is skipped for the rest of this run (a permanent
+    /// error must not block the queue; a transient one is retried by the next
+    /// scan). Four consecutive read failures look like an outage, and a local
+    /// write failure stops the run instead of hammering the connector with the
+    /// same batch.
+    private func startBackfill(generation: Int) {
+        cancelBackfill()
+        guard mirrorEnabled,
+              generation == scanGeneration,
+              let mirror,
+              let client,
+              let vault = current else { return }
+        backfillTask = Task { [weak self] in
+            var failed: Set<String> = []
+            var consecutiveFailures = 0
+            while !Task.isCancelled {
+                let fetchLimit = min(failed.count + 8, 64)
+                guard let batch = try? await mirror.pendingNotes(limit: fetchLimit), !batch.isEmpty else { return }
+                let rows = batch.filter { !failed.contains($0.path) }
+                guard !rows.isEmpty else { return }
+                for row in rows.prefix(4) {
+                    if Task.isCancelled { return }
+                    guard let self,
+                          generation == self.scanGeneration,
+                          self.current?.id == vault.id else { return }
+                    do {
+                        let note = try await client.note(vault, path: row.path)
+                        do {
+                            try await mirror.storeContent(
+                                path: row.path,
+                                content: note.content,
+                                sha256: note.sha256,
+                                expectedModified: row.modified,
+                                expectedSize: row.size
+                            )
+                        } catch {
+                            // Disk full / DB closed: retrying the same batch
+                            // would loop forever. Resume after the next scan.
+                            return
+                        }
+                        consecutiveFailures = 0
+                    } catch V2BusinessError.workspaceNoteTooLargeToEdit {
+                        do {
+                            try await mirror.markSkipped(
+                                path: row.path,
+                                expectedModified: row.modified,
+                                expectedSize: row.size
+                            )
+                        } catch {
+                            return
+                        }
+                        consecutiveFailures = 0
+                    } catch {
+                        // Could be offline or a permanently unreadable note:
+                        // skip it for this run and keep the rest moving.
+                        failed.insert(row.path)
+                        consecutiveFailures += 1
+                        if consecutiveFailures >= 4 { return }
+                    }
+                }
+            }
+        }
+    }
+
+    /// The mirror copy of one note. The reader paints it first so a cold page
+    /// never waits on the connector for a body that is already local.
+    func cachedNote(path: String) async -> WikiNote? {
+        guard let vault = current, let mirror = await openMirror(for: vault) else { return nil }
+        return try? await mirror.note(path: path)
+    }
+
+    /// Stores an opened note's body without claiming a newer stamp than the
+    /// scan it was opened from.
+    private func writeThroughCachedContent(_ note: WikiNote) {
+        guard mirrorEnabled, let stamp = notes.first(where: { $0.path == note.path }) else { return }
+        let mirror = self.mirror
+        Task {
+            try? await mirror?.storeContent(
+                path: note.path,
+                content: note.content,
+                sha256: note.sha256,
+                expectedModified: stamp.modified,
+                expectedSize: stamp.size
+            )
         }
     }
 
@@ -587,6 +832,10 @@ final class WikiModel {
                 guard current?.id == vault.id else { return }
                 notePreviews[note.path] = Self.previewMarkdown(for: loaded)
                 previewStamps[note.path] = note.modified
+            } else if let cached = await cachedNote(path: note.path) {
+                guard current?.id == vault.id else { return }
+                notePreviews[note.path] = Self.previewMarkdown(for: cached)
+                previewStamps[note.path] = note.modified
             }
         }
     }
@@ -603,10 +852,21 @@ final class WikiModel {
     // MARK: - Notes
 
     func note(path: String) async -> WikiNote? {
-        guard let client, let vault = current else { return nil }
+        guard let client, let vault = current else {
+            return await cachedNote(path: path)
+        }
         do {
-            return try await client.note(vault, path: path)
+            let note = try await client.note(vault, path: path)
+            errorMessage = nil
+            writeThroughCachedContent(note)
+            return note
         } catch {
+            // Offline (or a connector hiccup): show the mirror copy read-only
+            // rather than a blank page. This is a per-note state: it must not
+            // relabel the whole list as offline while the scan is fresh.
+            if let cached = await cachedNote(path: path) {
+                return cached
+            }
             report(error)
             return nil
         }
@@ -618,6 +878,7 @@ final class WikiModel {
             let note = try await client.save(vault, path: path, content: content, baseHash: baseHash)
             errorMessage = nil
             await refresh()
+            writeThroughCachedContent(note)
             return note
         } catch {
             report(error)
@@ -641,6 +902,9 @@ final class WikiModel {
             )
             notes.append(summary)
             errorMessage = nil
+            // Reconcile the mirror immediately: a create followed by a kill
+            // must not lose the note from the offline list.
+            await refresh()
             return summary
         } catch {
             report(error)

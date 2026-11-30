@@ -101,7 +101,10 @@ struct WikiRootView: View {
         // Re-walking a few hundred files on every switch is a tab-switch cost.
         .onChange(of: shellTabVisible) { _, visible in
             guard visible, let model else { return }
-            model.updateClient(appState.makeWikiClient())
+            model.updateClient(
+                appState.makeWikiClient(),
+                mirrorDirectory: appState.wikiMirrorDirectory
+            )
             Task { await model.refreshIfStale() }
         }
         .sheet(isPresented: $showsReorder) {
@@ -352,10 +355,11 @@ struct WikiRootView: View {
 
     private func prepare() async {
         let client = appState.makeWikiClient()
+        let mirrorDirectory = appState.wikiMirrorDirectory
         if model == nil {
-            model = WikiModel(client: client)
+            model = WikiModel(client: client, mirrorDirectory: mirrorDirectory)
         } else {
-            model?.updateClient(client)
+            model?.updateClient(client, mirrorDirectory: mirrorDirectory)
         }
         if !guideSeen {
             showsFirstRun = true

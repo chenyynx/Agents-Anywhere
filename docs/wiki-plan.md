@@ -178,12 +178,13 @@ Views/Wiki/         WikiRootView、WikiHomeScreen、WikiDomainScreen、
   步骤标题改 secondary；演示文案从「项目 A 周会」改成读书笔记（海边的
   卡夫卡），并收掉底部被拉长的批注竖线；全局文案去工作腔。
 
+2026-11-30 分支现状（feat/wiki，均未编译；该分支 push 不触发 iOS CI，需 workflow_dispatch）：反向链接 v1（`WikiGraphData.inboundNodes` + 笔记页底部「链接到这里」）；B1 本地镜像（GRDB）——每库一个 `wiki-<vaultID>.sqlite`，位于按账号 `scopeKey` 分目录的 `AgentsAnywhere/WikiMirror/v1/`（note/attachment/directory/meta；附件或笔记 walk 截断时不删旧行），scan 单事务对账（`scan_token`），正文后台补齐（根层优先、4 条/批、单篇 ≤1 MB、二进制跳过；连续 4 次读取失败视为离线停本轮），打开笔记先读镜像再网络刷新，离线只读并显示「离线 · 显示本地缓存」/「缓存副本 · 只读」；回退开关 `aa.wiki.mirror.enabled` 在启动时读取（默认开，改后需重启，App 内暂无入口）；`Repositories/Wiki/WikiMirrorStore.swift` + `WikiMirrorStoreTests`。
+
 未完成（按后续里程碑）：
 
-- GRDB 离线镜像与离线只读；
-- 反向链接索引、全文搜索；
-- connector watcher + server 事件推送 + 手机增量同步（当前靠切回 tab 时重扫）；
-- 远端目录浏览器（当前创建页手填路径）；
+- connector watcher + server 事件推送 + 手机增量同步（A 切片；当前靠切回 tab 时重扫）；
+- 离线写队列 + 写冲突三选一（B2）；
+- 全文搜索（pp 2026-11-30 明确不做）；
 - 纯手机本地库；
 - MCP / REST。
 - iOS 尚未编译：本机没有 Swift/Xcode 工具链，需 CI 或真机验证。

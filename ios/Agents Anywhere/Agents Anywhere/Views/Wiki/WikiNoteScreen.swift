@@ -16,6 +16,9 @@ struct WikiNoteScreen: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.shellTabVisible) private var shellTabVisible
     @State private var note: WikiNote?
+    /// The note exists in the cached list but its body was never mirrored,
+    /// and the connector cannot be reached right now.
+    @State private var offlineUnavailable = false
     @State private var properties: [WikiProperty] = []
     @State private var bodyMarkdown = ""
     @State private var loadErrorMessage: String?
@@ -44,6 +47,8 @@ struct WikiNoteScreen: View {
                 } else {
                     reader(note)
                 }
+            } else if offlineUnavailable {
+                offlineState
             } else if let message = loadErrorMessage {
                 missingState(message)
             } else {
@@ -156,6 +161,10 @@ struct WikiNoteScreen: View {
                 }
             }
         }
+        .refreshable {
+            await load()
+            await refreshBacklinks()
+        }
         .scrollDismissesKeyboard(.interactively)
     }
 
@@ -216,6 +225,12 @@ struct WikiNoteScreen: View {
                 .foregroundStyle(WikiStyle.secondary(scheme))
                 .lineLimit(1)
             Spacer(minLength: 8)
+            if note.isCached {
+                Text(String(localized: "缓存副本 · 只读"))
+                    .font(WikiStyle.mono(10))
+                    .foregroundStyle(WikiStyle.amber(scheme))
+                    .lineLimit(1)
+            }
             Text(note.modified.formatted(.relative(presentation: .named)))
                 .font(WikiStyle.font(11))
                 .foregroundStyle(WikiStyle.secondary(scheme).opacity(0.8))
@@ -284,7 +299,45 @@ struct WikiNoteScreen: View {
         }
     }
 
-    // MARK: - Missing state
+    // MARK: - Offline / missing states
+
+    /// The note is still in the list but its body is unavailable: either the
+    /// list itself is mirrored (offline) or this read failed while the list is
+    /// fresh. Never claim the note is gone when it is only unreachable.
+    private var offlineState: some View {
+        let mirrored = model.isShowingCachedData
+        let title = mirrored
+            ? String(localized: "离线，这篇笔记还没缓存")
+            : String(localized: "没加载出来")
+        let detail = mirrored
+            ? String(localized: "联网后会从设备上拉取。")
+            : String(localized: "检查设备连接后重试。")
+        return VStack(spacing: 16) {
+            WikiBlankSheetMark(scheme: scheme)
+            VStack(spacing: 6) {
+                Text(title)
+                    .font(WikiStyle.font(17, weight: .medium))
+                    .foregroundStyle(WikiStyle.ink(scheme))
+                Text(detail)
+                    .font(WikiStyle.font(13))
+                    .foregroundStyle(WikiStyle.secondary(scheme))
+                    .multilineTextAlignment(.center)
+            }
+            Button("重试") {
+                Task {
+                    await model.refresh()
+                    await load()
+                }
+            }
+            .font(WikiStyle.font(13, weight: .medium))
+            .foregroundStyle(WikiStyle.blue(scheme))
+            .underline()
+            .buttonStyle(.plain)
+            .frame(minHeight: 32)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(.horizontal, 24)
+    }
 
     private func missingState(_ message: String) -> some View {
         VStack(spacing: 16) {
@@ -328,14 +381,30 @@ struct WikiNoteScreen: View {
         guard !editing else { return }
         loadErrorMessage = nil
 
+        // Paint the mirror copy first: a cold page should not wait on the
+        // connector for a body that is already local. The network read below
+        // replaces it with the newest text when it lands.
+        if note == nil, let cached = await model.cachedNote(path: path) {
+            apply(cached)
+        }
+
         if let loaded = await model.note(path: path) {
             apply(loaded)
             loadErrorMessage = nil
+            offlineUnavailable = false
         } else if note == nil {
-            // Only the first load owns the missing state. A transient failure
-            // while this page is already showing keeps the old content and
-            // does not pop an alert on every tab return.
-            loadErrorMessage = model.errorMessage ?? "检查设备连接后重试。"
+            // The note is still listed but its body is unavailable (offline
+            // copy or a failed read). Only an unlisted note counts as gone.
+            if model.notes.contains(where: { $0.path == path }) {
+                offlineUnavailable = true
+                loadErrorMessage = nil
+            } else {
+                // Only the first load owns the missing state. A transient
+                // failure while this page is already showing keeps the old
+                // content and does not pop an alert on every tab return.
+                offlineUnavailable = false
+                loadErrorMessage = model.errorMessage ?? "检查设备连接后重试。"
+            }
         }
     }
 
@@ -362,7 +431,9 @@ struct WikiNoteScreen: View {
     }
 
     private func beginEditing() {
-        guard let note, !editing else { return }
+        // Offline copies are read-only: saving still goes straight to the
+        // connector, so opening the editor would only fail later.
+        guard let note, !editing, !note.isCached else { return }
         // Textual handles link taps on a UIKit layer of its own. If a link
         // just opened, do not also turn the note underneath into an editor.
         if let linkTapAt, Date().timeIntervalSince(linkTapAt) < 0.6 { return }

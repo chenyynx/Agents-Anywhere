@@ -599,6 +599,18 @@ final class AppState {
         return V2ClientScope(serverURL: serverURL, accountID: me.userId)
     }
 
+    /// Account-scoped directory for the Wiki offline mirror: cached note
+    /// bodies must never cross accounts. Signed-out sessions get their own
+    /// empty bucket.
+    var wikiMirrorDirectory: URL {
+        let base = URL.applicationSupportDirectory
+            .appendingPathComponent("AgentsAnywhere/WikiMirror/v1", isDirectory: true)
+        guard let scope = clientScope else {
+            return base.appendingPathComponent("signed-out", isDirectory: true)
+        }
+        return base.appendingPathComponent(V2RestorationStore.scopeKey(scope), isDirectory: true)
+    }
+
     func shellPanes(in scope: V2ClientScope) -> ShellPanesModel {
         restoration.panes(in: scope)
     }

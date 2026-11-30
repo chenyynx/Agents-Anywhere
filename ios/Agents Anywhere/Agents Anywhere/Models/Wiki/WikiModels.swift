@@ -46,6 +46,9 @@ nonisolated struct WikiNote: Equatable, Sendable {
     /// sha256 from the read; the next write uses it as `ifMatch`.
     let sha256: String
     let modified: Date
+    /// True when the body came from the offline mirror. The reader shows it
+    /// read-only: writes still need the connector.
+    var isCached: Bool = false
 
     var folder: String {
         let parts = path.split(separator: "/", omittingEmptySubsequences: true)

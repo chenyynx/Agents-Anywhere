@@ -20,6 +20,9 @@ enum V2BusinessError: LocalizedError {
     case attachmentTooLarge(name: String)
     case invalidPageSize
     case workspaceFilesUnavailable(message: String)
+    /// The connector returned a clipped or binary body; the note can be shown
+    /// but not edited, and the mirror must not cache it as text.
+    case workspaceNoteTooLargeToEdit
     case workspaceEntryNotPreviewable
     case invalidWorkspacePreviewURL
 
@@ -63,6 +66,8 @@ enum V2BusinessError: LocalizedError {
             return String(localized: "The requested page size is outside the supported range.")
         case let .workspaceFilesUnavailable(message):
             return message
+        case .workspaceNoteTooLargeToEdit:
+            return String(localized: "This note is too large to edit.")
         case .workspaceEntryNotPreviewable:
             return String(localized: "This workspace item cannot be previewed.")
         case .invalidWorkspacePreviewURL:

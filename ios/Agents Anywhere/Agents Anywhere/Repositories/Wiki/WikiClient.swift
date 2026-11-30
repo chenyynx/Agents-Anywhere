@@ -16,6 +16,9 @@ nonisolated struct WikiScanResult: Sendable {
     let attachments: [WikiAttachmentSummary]
     let directories: [String]
     let attachmentsTruncated: Bool
+    /// The note walk hit its file ceiling, so `notes` is only part of the
+    /// vault. The mirror must not treat the missing rows as deleted.
+    let notesTruncated: Bool
 }
 
 nonisolated struct WikiClient {
@@ -96,7 +99,8 @@ nonisolated struct WikiClient {
             attachments: attachments,
             directories: directories,
             // A failed attachment walk is just as partial as a capped one.
-            attachmentsTruncated: fileResult == nil || fileResult?.truncated == true
+            attachmentsTruncated: fileResult == nil || fileResult?.truncated == true,
+            notesTruncated: noteResult.truncated
         )
     }
 
@@ -144,9 +148,7 @@ nonisolated struct WikiClient {
         )
         // Editing a clipped or binary body would write the clipped text back.
         guard !response.truncated, !response.binary else {
-            throw V2BusinessError.workspaceFilesUnavailable(
-                message: String(localized: "This note is too large to edit.")
-            )
+            throw V2BusinessError.workspaceNoteTooLargeToEdit
         }
         return WikiNote(
             path: path,

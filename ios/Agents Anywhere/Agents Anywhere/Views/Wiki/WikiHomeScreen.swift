@@ -798,7 +798,13 @@ struct WikiCountsFooter: View {
                 Text("\(model.notes.count) 篇 · \(model.attachments.count) 个文件 · \(model.folderTotal) 个文件夹")
                     .foregroundStyle(WikiStyle.secondary(scheme))
 
-                if model.scanErrorMessage != nil {
+                if model.isShowingCachedData {
+                    Button(String(localized: "离线 · 显示本地缓存")) {
+                        Task { await model.refresh() }
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(WikiStyle.amber(scheme))
+                } else if model.scanErrorMessage != nil {
                     Button("同步没完成") {
                         Task { await model.refresh() }
                     }

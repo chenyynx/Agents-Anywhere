@@ -37,6 +37,8 @@ nonisolated struct WikiEditConflict: Identifiable, Sendable {
 /// One toolbar action. The screen maps it to a pure `WikiMarkdownEditing`
 /// operation; the toolbar only emits the command.
 nonisolated enum WikiEditorCommand: Equatable, Sendable {
+    case undo
+    case redo
     case heading(Int)
     case bold
     case italic

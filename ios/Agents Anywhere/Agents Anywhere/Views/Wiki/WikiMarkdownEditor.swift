@@ -1,5 +1,16 @@
+import Observation
 import SwiftUI
 import UIKit
+
+/// Lets the toolbar drive the native text view's undo manager without putting
+/// UIKit into the note screen.
+@MainActor @Observable
+final class WikiMarkdownEditorController {
+    weak var textView: UITextView?
+
+    func undo() { textView?.undoManager?.undo() }
+    func redo() { textView?.undoManager?.redo() }
+}
 
 /// The UIKit editing surface behind the Wiki note editor.
 ///
@@ -14,6 +25,7 @@ struct WikiMarkdownEditor: UIViewRepresentable {
     @Binding var selection: NSRange
     var isEditable: Bool
     var isFocused: Bool
+    var controller: WikiMarkdownEditorController
     var onFocusChange: (Bool) -> Void
     var onNewline: ((String, NSRange) -> WikiMarkdownEditing.Replacement?)?
 
@@ -28,6 +40,8 @@ struct WikiMarkdownEditor: UIViewRepresentable {
     func makeUIView(context: Context) -> UITextView {
         let view = UITextView(usingTextLayoutManager: true)
         view.delegate = context.coordinator
+        controller.textView = view
+        context.coordinator.textView = view
         view.backgroundColor = .clear
         view.isOpaque = false
         // The page itself is the paper; the editor only insets its text, with
@@ -65,7 +79,19 @@ struct WikiMarkdownEditor: UIViewRepresentable {
             let caret = clamp(selection, to: text)
             if view.text != text {
                 // An external edit (toolbar, link completion, attachment)
-                // replaces the document; keep the bounded caret.
+                // replaces the document; keep the bounded caret. Register it
+                // with the text view's undo manager so the toolbar's ↶ can
+                // undo Markdown insertion, not just typing.
+                let previousText = view.text ?? ""
+                let previousSelection = view.selectedRange
+                if let undoManager = view.undoManager {
+                    undoManager.registerUndo(withTarget: context.coordinator) { coordinator in
+                        coordinator.applyExternalText(
+                            previousText,
+                            selection: previousSelection
+                        )
+                    }
+                }
                 view.text = text
                 view.selectedRange = caret
             } else if !view.isFirstResponder, view.selectedRange != caret {
@@ -96,10 +122,32 @@ struct WikiMarkdownEditor: UIViewRepresentable {
 
     final class Coordinator: NSObject, UITextViewDelegate {
         var parent: WikiMarkdownEditor
+        weak var textView: UITextView?
         /// True from `textViewShouldEndEditing` until the finish lands.
         var isEndingEditing = false
 
         init(_ parent: WikiMarkdownEditor) { self.parent = parent }
+
+        /// Applies one external edit and registers its inverse. Used by the
+        /// undo manager for toolbar/completion/attachment insertions.
+        func applyExternalText(_ text: String, selection: NSRange) {
+            guard let textView else { return }
+            let previousText = textView.text ?? ""
+            let previousSelection = textView.selectedRange
+            textView.undoManager?.registerUndo(withTarget: self) { coordinator in
+                coordinator.applyExternalText(previousText, selection: previousSelection)
+            }
+            let length = (text as NSString).length
+            let location = min(max(selection.location, 0), length)
+            let safe = NSRange(
+                location: location,
+                length: min(max(selection.length, 0), length - location)
+            )
+            textView.text = text
+            textView.selectedRange = safe
+            parent.text = text
+            parent.selection = safe
+        }
 
         func textViewDidChange(_ textView: UITextView) {
             guard textView.markedTextRange == nil else { return }

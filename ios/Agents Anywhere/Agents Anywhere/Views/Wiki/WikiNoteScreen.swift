@@ -41,6 +41,7 @@ struct WikiNoteScreen: View {
     @State private var remoteUpdateNotice = false
     @State private var showsRemoteReload = false
     @State private var editorFocused = false
+    @State private var editorController = WikiMarkdownEditorController()
     /// UTF-16 selection of the native editor; the toolbar and `[[` completion
     /// operate on this range.
     @State private var editorSelection = NSRange(location: 0, length: 0)
@@ -364,6 +365,7 @@ struct WikiNoteScreen: View {
             selection: $editorSelection,
             isEditable: !saving && conflict == nil,
             isFocused: editorFocused,
+            controller: editorController,
             onFocusChange: { editorFocused = $0 },
             onNewline: { text, selection in
                 WikiMarkdownEditing.newlineReplacement(text, selection: selection)
@@ -698,6 +700,10 @@ struct WikiNoteScreen: View {
 
     private func handle(_ command: WikiEditorCommand) {
         switch command {
+        case .undo:
+            editorController.undo()
+        case .redo:
+            editorController.redo()
         case let .heading(level):
             applyEdit(
                 WikiMarkdownEditing.toggleHeading(

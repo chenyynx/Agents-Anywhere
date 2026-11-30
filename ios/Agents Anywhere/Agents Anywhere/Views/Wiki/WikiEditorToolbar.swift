@@ -16,6 +16,9 @@ struct WikiEditorToolbar: View {
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 0) {
+                button("arrow.uturn.backward", String(localized: "撤销"), .undo)
+                button("arrow.uturn.forward", String(localized: "重做"), .redo)
+                separator
                 headingMenu
                 separator
                 button("bold", String(localized: "Bold"), .bold)

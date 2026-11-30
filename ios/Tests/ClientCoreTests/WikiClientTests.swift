@@ -99,6 +99,36 @@ import Testing
         #expect(!scan.attachmentsTruncated)
     }
 
+    @Test func markdownVariantsStayVisibleAsAttachments() {
+        let notes = V2WorkspaceWalkResult(
+            path: "/vault",
+            files: [file("A.md")],
+            truncated: false,
+            dirs: nil
+        )
+        let files = V2WorkspaceWalkResult(
+            path: "/vault",
+            files: [
+                file("A.md"),
+                file("B.markdown"),
+                file("C.mdown"),
+                file("D.mkd"),
+                file("photo.png"),
+            ],
+            truncated: false,
+            dirs: nil
+        )
+
+        let scan = WikiClient.scanResult(notes: notes, files: files)
+
+        #expect(scan.notes.map(\.path) == ["A.md"])
+        #expect(
+            scan.attachments.map(\.path)
+                == ["B.markdown", "C.mdown", "D.mkd", "photo.png"]
+        )
+        #expect(scan.attachments.first?.kind == .markdown)
+    }
+
     @Test func attachmentWalkTruncationIsExposed() {
         let notes = V2WorkspaceWalkResult(
             path: "/vault",

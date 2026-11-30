@@ -33,6 +33,8 @@ MAX_WALK_FILES = 20_000
 MAX_WIKI_LINK_BYTES = 8 * 1024 * 1024
 MAX_UPLOAD_CHUNK_BYTES = 512 * 1024
 MAX_UPLOAD_BYTES = 100 * 1024 * 1024
+# Must stay in sync with iOS WikiTrashParser.manifestName and
+# WikiUploadLimits.sidecarPrefix (docs/api/wiki.md has the same note).
 TRASH_MANIFEST_NAME = ".aa-trash.json"
 UPLOAD_SIDECAR_PREFIX = ".aa-upload-"
 
@@ -597,11 +599,18 @@ class FileOps:
             destination.parent.mkdir(parents=True, exist_ok=True)
             source.rename(destination)
         except OSError:
-            # Do not leave an empty claimed batch behind if the move failed.
-            try:
-                batch_dir.rmdir()
-            except OSError:
-                pass
+            # Remove the empty scaffolding the failed move created (deepest
+            # parent first, up to and including the claimed batch) so the
+            # trash never shows a phantom empty folder row.
+            current = destination.parent
+            while True:
+                try:
+                    current.rmdir()
+                except OSError:
+                    break
+                if current == batch_dir:
+                    break
+                current = current.parent
             raise
         _record_trash_root(batch_dir, relative)
         return {

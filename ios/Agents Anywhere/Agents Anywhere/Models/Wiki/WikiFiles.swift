@@ -129,6 +129,8 @@ nonisolated struct WikiTrashManifest: Decodable, Equatable, Sendable {
 
 /// Parses the flat `.trash` walk back into batches and legacy entries.
 nonisolated enum WikiTrashParser {
+    /// Must stay in sync with connector `TRASH_MANIFEST_NAME`; see
+    /// docs/api/wiki.md.
     static let manifestName = ".aa-trash.json"
 
     static func decodeManifest(_ content: String) -> [String]? {
@@ -675,8 +677,9 @@ nonisolated enum WikiUploadLimits {
     /// 256 KiB so a slow link can still make progress between calls.
     static let chunkSize = 256 * 1024
     static let maxFileSize = 100 * 1024 * 1024
-    /// Hidden in-progress upload name. The trash parser also hides leftovers
-    /// that a failed cleanup may have moved into `.trash`.
+    /// Hidden in-progress upload name; must match connector
+    /// `UPLOAD_SIDECAR_PREFIX`. The trash parser also hides leftovers that a
+    /// failed cleanup may have moved into `.trash`.
     static let sidecarPrefix = ".aa-upload-"
 }
 

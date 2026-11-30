@@ -459,6 +459,49 @@ def test_same_second_trash_keeps_one_manifest_per_batch(tmp_path, monkeypatch) -
     assert second_manifest["roots"] == ["B.md"]
 
 
+def test_trash_retries_when_the_atomic_batch_claim_collides_once(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr("connector.local.file_ops._timestamp", lambda: "20260101-000000")
+    (tmp_path / "A.md").write_text("a")
+    real_mkdir = Path.mkdir
+    state = {"raised": False}
+
+    def collide_once(self, *args, **kwargs):
+        if (
+            not state["raised"]
+            and self.name == "20260101-000000"
+            and self.parent.name == ".trash"
+        ):
+            state["raised"] = True
+            raise FileExistsError(self)
+        return real_mkdir(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "mkdir", collide_once)
+
+    result = trash(tmp_path, "A.md")
+
+    assert state["raised"] is True
+    assert result["batch"] == "20260101-000000-2"
+    assert Path(result["path"]).read_text() == "a"
+
+
+def test_failed_trash_removes_the_empty_batch_scaffolding(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr("connector.local.file_ops._timestamp", lambda: "20260101-000000")
+    source = tmp_path / "notes" / "deep" / "A.md"
+    source.parent.mkdir(parents=True)
+    source.write_text("a")
+
+    def boom(self, target):
+        raise OSError("simulated rename failure")
+
+    monkeypatch.setattr(Path, "rename", boom)
+
+    with pytest.raises(OSError, match="simulated"):
+        trash(tmp_path, "notes/deep/A.md")
+
+    assert source.read_text() == "a"
+    assert not (tmp_path / ".trash" / "20260101-000000").exists()
+
+
 def test_trash_skips_a_non_directory_claiming_the_batch_name(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr("connector.local.file_ops._timestamp", lambda: "20260101-000000")
     trash_dir = tmp_path / ".trash"
@@ -485,6 +528,8 @@ def test_move_rejects_root_trash_and_paths_outside_the_workspace(tmp_path) -> No
             move(tmp_path, str(outside / "B.md"), "B.md")
         with pytest.raises(ValueError, match="inside the workspace root"):
             move(tmp_path, "A.md", str(outside / "C.md"))
+        with pytest.raises(ValueError, match="inside \\.trash"):
+            move(tmp_path, "A.md", ".trash/A.md")
     finally:
         shutil.rmtree(outside)
 

@@ -68,10 +68,15 @@ nonisolated struct WikiClient {
             .map { summary($0, relativePath: normalizedRelativePath($0.relativePath)) }
             .sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
 
+        // Notes are authoritative: the md-only walk decides what is a note.
+        // Everything else (including `.markdown/.mdown/.mkd` variants the note
+        // filter does not match) stays visible as an attachment rather than
+        // disappearing from both lists.
+        let notePaths = Set(notes.map(\.path))
         var attachments: [WikiAttachmentSummary] = []
         for file in fileResult?.files ?? [] {
-            guard WikiFileKind(name: file.name) != .markdown else { continue }
             let relative = normalizedRelativePath(file.relativePath)
+            guard !notePaths.contains(relative) else { continue }
             attachments.append(
                 WikiAttachmentSummary(
                     path: relative,

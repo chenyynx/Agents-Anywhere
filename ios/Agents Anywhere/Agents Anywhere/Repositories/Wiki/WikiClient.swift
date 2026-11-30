@@ -258,12 +258,18 @@ nonisolated struct WikiClient {
         return WikiTrashParser.snapshot(from: result, manifests: manifests)
     }
 
+    private static let trashManifestReadLimit = 100
+    private static let trashManifestConcurrency = 6
+
+    /// Reads the newest batches' manifests with a small in-flight window.
+    /// Older batches skip the read and fall back to the leaf listing, so a
+    /// long-lived trash never turns one screen open into dozens of serial RPCs.
     private static func readTrashManifests(
         vault: WikiVault,
         result: V2WorkspaceWalkResult,
         files: V2WorkspaceFilesService
     ) async -> [String: [String]] {
-        var manifests: [String: [String]] = [:]
+        var pathsByBatch: [String: String] = [:]
         for file in result.files {
             let parts = file.relativePath
                 .replacingOccurrences(of: "\\", with: "/")
@@ -273,23 +279,73 @@ nonisolated struct WikiClient {
                   parts[1] == WikiTrashParser.manifestName,
                   WikiTrashParser.batchDate(parts[0]) != nil
             else { continue }
-            do {
-                let response = try await files.readText(
-                    connectorId: vault.connectorId,
-                    root: vault.root,
-                    path: ".trash/" + parts.joined(separator: "/"),
-                    maxBytes: 64 * 1024
-                )
-                if let roots = WikiTrashParser.decodeManifest(response.content) {
-                    manifests[parts[0]] = roots
+            pathsByBatch[parts[0]] = ".trash/" + parts.joined(separator: "/")
+        }
+        let ordered = pathsByBatch.sorted { lhs, rhs in
+            let left = WikiTrashParser.batchDate(lhs.key)
+            let right = WikiTrashParser.batchDate(rhs.key)
+            switch (left, right) {
+            case let (leftDate?, rightDate?) where leftDate != rightDate:
+                return leftDate > rightDate
+            default:
+                return lhs.key > rhs.key
+            }
+        }
+        let items = ordered.prefix(trashManifestReadLimit).map { ($0.key, $0.value) }
+        guard !items.isEmpty else { return [:] }
+
+        var manifests: [String: [String]] = [:]
+        await withTaskGroup(of: (String, [String]?).self) { group in
+            var next = 0
+            var inFlight = 0
+            while next < items.count || inFlight > 0 {
+                while inFlight < trashManifestConcurrency, next < items.count {
+                    let (batch, path) = items[next]
+                    next += 1
+                    inFlight += 1
+                    group.addTask {
+                        do {
+                            let response = try await files.readText(
+                                connectorId: vault.connectorId,
+                                root: vault.root,
+                                path: path,
+                                maxBytes: 64 * 1024
+                            )
+                            return (batch, WikiTrashParser.decodeManifest(response.content))
+                        } catch {
+                            // No manifest for this batch: the parser keeps the
+                            // legacy leaf listing instead of dropping it.
+                            return (batch, nil)
+                        }
+                    }
                 }
-            } catch {
-                // No manifest for this batch: the parser keeps the legacy
-                // leaf listing instead of dropping the batch.
-                continue
+                guard let (batch, roots) = await group.next() else { break }
+                inFlight -= 1
+                if let roots { manifests[batch] = roots }
             }
         }
         return manifests
+    }
+
+    /// Deletes batches that only hold their manifest (plus any abandoned upload
+    /// sidecar) after a restore/purge. Without this the trash keeps invisible
+    /// folders that no UI action can reach.
+    func pruneEmptyTrashBatches(_ vault: WikiVault) async {
+        guard let result = try? await files.walk(
+            connectorId: vault.connectorId,
+            root: vault.root,
+            path: ".trash",
+            extensions: nil,
+            includeDirs: true,
+            skipHidden: false
+        ) else { return }
+        for batch in WikiTrashParser.emptyBatchNames(from: result) {
+            _ = try? await files.delete(
+                connectorId: vault.connectorId,
+                root: vault.root,
+                path: ".trash/" + batch
+            )
+        }
     }
 
     func restore(
@@ -450,9 +506,14 @@ nonisolated struct WikiClient {
                 root: vault.root,
                 path: temporaryPath
             ) else { return }
-            // Each trash call gets its own batch, so deleting the batch also
-            // removes the manifest the connector wrote beside the sidecar.
-            let trashPath = trashed.batch.map { ".trash/" + $0 } ?? trashed.path
+            // Delete only the sidecar; the batch and its manifest stay for the
+            // regular empty-batch sweep (`pruneEmptyTrashBatches`).
+            let trashPath: String?
+            if let batch = trashed.batch, let relative = trashed.relativePath {
+                trashPath = ".trash/" + batch + "/" + relative
+            } else {
+                trashPath = trashed.path
+            }
             guard let trashPath else { return }
             _ = try? await files.delete(
                 connectorId: vault.connectorId,

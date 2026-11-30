@@ -205,19 +205,19 @@
         }
       }
     },
-    "名称不能为空，且不能包含路径分隔符。": {
+    "名称包含非法字符。": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Enter a name without path separators."
+            "value": "The name contains invalid characters."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "名称不能为空，且不能包含路径分隔符。"
+            "value": "名称包含非法字符。"
           }
         }
       }

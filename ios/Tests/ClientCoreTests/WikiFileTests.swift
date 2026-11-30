@@ -83,6 +83,14 @@ import Testing
         #expect(!WikiPathName.isValidFileName("a:b.png"))
         #expect(!WikiPathName.isValidFileName("name."))
         #expect(!WikiPathName.isValidFileName("   "))
+        #expect(!WikiPathName.isValidFileName(".aa-trash.json"))
+    }
+
+    @Test func validateRejectsTheTrashManifestName() {
+        #expect(
+            WikiPathName.validate(".aa-trash.json", folder: "", existing: [])
+                == .reserved
+        )
     }
 
     @Test func validationFlagsEmptyIllegalAndDuplicateNames() {
@@ -243,6 +251,57 @@ import Testing
         #expect(snapshot.entries.first?.originalPath == "notes/A.md")
         #expect(snapshot.entries.first?.kind == .file)
         #expect(!snapshot.entries.contains { $0.trashedPath.hasSuffix(".aa-trash.json") })
+    }
+
+    @Test func manifestAncestorsAreNotListedAfterARestore() {
+        let batch = "20261130-081500"
+        // Shape after restoring notes/A.md: the batch keeps only its manifest,
+        // but the connector-created parent `notes` scaffold is still on disk.
+        let result = V2WorkspaceWalkResult(
+            path: "/vault/.trash",
+            files: [file("\(batch)/.aa-trash.json")],
+            truncated: false,
+            dirs: [dir(batch), dir("\(batch)/notes")]
+        )
+
+        let snapshot = WikiTrashParser.snapshot(
+            from: result,
+            manifests: [batch: ["notes/A.md"]]
+        )
+
+        #expect(snapshot.entries.isEmpty)
+        #expect(snapshot.groups.isEmpty)
+    }
+
+    @Test func emptyBatchSweepOnlyTargetsManifestOnlyBatches() {
+        let manifestOnly = "20261130-081500"
+        let withFile = "20261130-081501"
+        let withSidecar = "20261130-081502"
+        let withDirectory = "20261130-081503"
+        let result = V2WorkspaceWalkResult(
+            path: "/vault/.trash",
+            files: [
+                file("\(manifestOnly)/.aa-trash.json"),
+                file("\(withFile)/.aa-trash.json"),
+                file("\(withFile)/A.md"),
+                file("\(withSidecar)/.aa-trash.json"),
+                file("\(withSidecar)/.aa-upload-1234"),
+                file("\(withDirectory)/.aa-trash.json"),
+            ],
+            truncated: false,
+            dirs: [
+                dir(manifestOnly),
+                dir(withFile),
+                dir(withSidecar),
+                dir(withDirectory),
+                dir("\(withDirectory)/keep"),
+            ]
+        )
+
+        #expect(
+            WikiTrashParser.emptyBatchNames(from: result)
+                == [manifestOnly, withSidecar]
+        )
     }
 
     @Test func manifestDirectorySurvivesAMissingDirsList() {

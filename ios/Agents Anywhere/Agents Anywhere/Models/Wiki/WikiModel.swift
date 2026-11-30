@@ -754,6 +754,7 @@ final class WikiModel {
                 )
             }
         }
+        await pruneEmptyTrashBatches()
         await loadTrash()
         await refresh()
         return failures
@@ -774,6 +775,7 @@ final class WikiModel {
                 )
             }
         }
+        await pruneEmptyTrashBatches()
         await loadTrash()
         await refresh()
         return failures
@@ -782,7 +784,14 @@ final class WikiModel {
     /// Empties the trash by deleting each batch folder whole and each legacy
     /// root entry, which is fewer calls than deleting every file.
     func emptyTrash() async -> [WikiTrashFailure] {
-        guard let snapshot = trashSnapshot, !snapshot.isEmpty else { return [] }
+        guard current != nil else { return [] }
+        guard let snapshot = trashSnapshot, !snapshot.isEmpty else {
+            // Still sweep manifest-only batches: they have no visible row and
+            // would otherwise be unreachable from the app.
+            await pruneEmptyTrashBatches()
+            await loadTrash()
+            return []
+        }
         var targets: [WikiTrashEntry] = []
         var seenBatches = Set<String>()
         for entry in snapshot.entries {
@@ -805,6 +814,11 @@ final class WikiModel {
             }
         }
         return await purge(targets)
+    }
+
+    private func pruneEmptyTrashBatches() async {
+        guard let client, let vault = current else { return }
+        await client.pruneEmptyTrashBatches(vault)
     }
 
     /// True when restoring would land on an existing item, or when two

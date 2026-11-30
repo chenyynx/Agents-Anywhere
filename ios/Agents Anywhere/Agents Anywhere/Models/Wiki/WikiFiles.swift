@@ -161,6 +161,45 @@ nonisolated enum WikiTrashParser {
         return result
     }
 
+    /// Batches that hold nothing but their manifest (and possibly failed
+    /// upload sidecars) after a restore/purge. Deleting these keeps `.trash`
+    /// from accumulating unreachable folders. A manifest must be present:
+    /// an empty directory without one may be a trash call still in progress.
+    static func emptyBatchNames(from result: V2WorkspaceWalkResult) -> [String] {
+        let dirs = (result.dirs ?? []).map { normalize($0.relativePath) }
+            .filter { !$0.isEmpty }
+        let batchNames = Set(dirs.filter { !$0.contains("/") && batchDate($0) != nil })
+        var filesByBatch: [String: [String]] = [:]
+        for file in result.files {
+            let relative = normalize(file.relativePath)
+            let parts = relative.split(separator: "/", omittingEmptySubsequences: true)
+                .map(String.init)
+            guard parts.count > 1, let first = parts.first,
+                  batchNames.contains(first) else { continue }
+            filesByBatch[first, default: []].append(parts.dropFirst().joined(separator: "/"))
+        }
+        var hasNestedDirectory = Set<String>()
+        for dir in dirs {
+            let parts = dir.split(separator: "/", omittingEmptySubsequences: true)
+                .map(String.init)
+            if parts.count > 1, let first = parts.first, batchNames.contains(first) {
+                hasNestedDirectory.insert(first)
+            }
+        }
+        return batchNames.filter { batch in
+            let files = filesByBatch[batch] ?? []
+            guard files.contains(manifestName), !hasNestedDirectory.contains(batch) else {
+                return false
+            }
+            return files.allSatisfy { relative in
+                relative == manifestName
+                    || WikiPathName.lastComponent(of: relative)
+                        .hasPrefix(WikiUploadLimits.sidecarPrefix)
+            }
+        }
+        .sorted()
+    }
+
     /// `manifests` maps a batch folder name to the roots recorded by the
     /// connector. Batches without a usable manifest keep the leaf-file
     /// behaviour used before manifests existed.
@@ -329,9 +368,17 @@ nonisolated enum WikiTrashParser {
                 guard !parts.contains(where: { $0.hasPrefix(WikiUploadLimits.sidecarPrefix) })
                 else { return false }
                 if parts.count > 1, let first = parts.first,
-                   batchDirectories.contains(first),
-                   isCovered(parts.dropFirst().joined(separator: "/"), inBatch: first) {
-                    return false
+                   batchDirectories.contains(first) {
+                    let relativeDir = parts.dropFirst().joined(separator: "/")
+                    if isCovered(relativeDir, inBatch: first) {
+                        return false
+                    }
+                    // A manifest root's ancestors are scaffolding the connector
+                    // created to hold the real item; after that item is
+                    // restored or purged they must not surface as empty rows.
+                    if manifestRoots[first]?.contains(where: { $0.hasPrefix(relativeDir + "/") }) == true {
+                        return false
+                    }
                 }
                 let withSlash = dir + "/"
                 return !fileRelatives.contains { $0.hasPrefix(withSlash) }
@@ -536,6 +583,9 @@ nonisolated enum WikiPathName {
     static func isValidFileName(_ rawName: String) -> Bool {
         let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty, name != ".", name != ".." else { return false }
+        // The connector refuses this name inside the vault root because the
+        // trash batch already reserves it for metadata.
+        if name == WikiTrashParser.manifestName { return false }
         if name.hasSuffix(".") { return false }
         if name.rangeOfCharacter(from: forbidden) != nil { return false }
         return !name.unicodeScalars.contains {
@@ -594,7 +644,8 @@ nonisolated enum WikiPathName {
     ) -> WikiNameIssue? {
         let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { return .empty }
-        if name == "." || name == ".." || name.hasPrefix(".") || name.hasSuffix(".") {
+        if name == "." || name == ".." || name.hasPrefix(".") || name.hasSuffix(".")
+            || name == WikiTrashParser.manifestName {
             return .reserved
         }
         if name.rangeOfCharacter(from: forbidden) != nil
@@ -705,7 +756,7 @@ nonisolated enum WikiFileError: LocalizedError, Equatable {
     var errorDescription: String? {
         switch self {
         case .invalidName:
-            return String(localized: "名称不能为空，且不能包含路径分隔符。")
+            return String(localized: "名称包含非法字符。")
         case let .uploadTooLarge(name):
             return String(format: String(localized: "「%@」超过 100 MB，无法上传。"), name)
         case let .nameConflict(path):

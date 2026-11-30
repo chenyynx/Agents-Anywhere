@@ -33,14 +33,17 @@ struct WikiHomeScreen: View {
     }
 
     private var placeholder: Placeholder? {
-        if model.isLoading && model.notes.isEmpty { return .loading }
-        if let message = model.scanErrorMessage, model.notes.isEmpty { return .error(message) }
+        let hasRootFiles = !model.files(in: "").isEmpty
+        if model.isLoading && model.notes.isEmpty && !hasRootFiles { return .loading }
+        if let message = model.scanErrorMessage, model.notes.isEmpty, !hasRootFiles {
+            return .error(message)
+        }
         // A vault holding only root attachments is not empty: the attachment
         // rows below the grid are its content.
         if model.hasLoadedOnce,
            model.notes.isEmpty,
            model.domainNodes.isEmpty,
-           model.files(in: "").isEmpty {
+           !hasRootFiles {
             return .empty
         }
         return nil

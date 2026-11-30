@@ -26549,19 +26549,19 @@
         }
       }
     },
-    "不论缩放都显示所有节点标签，可能相互重叠" : {
+    "不限数量，放大后显示更多，标签不重叠" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Show every node label at any zoom; labels may overlap"
+            "value" : "No cap — more labels as you zoom in; labels don't overlap"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "不论缩放都显示所有节点标签，可能相互重叠"
+            "value" : "不限数量，放大后显示更多，标签不重叠"
           }
         }
       }

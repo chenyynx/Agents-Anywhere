@@ -79,7 +79,7 @@ struct WikiGraphInfoPanel: View {
                 Text("全部标签")
                     .font(WikiStyle.font(14))
                     .foregroundStyle(WikiStyle.ink(scheme))
-                Text("不论缩放都显示所有节点标签，可能相互重叠")
+                Text("不限数量，放大后显示更多，标签不重叠")
                     .font(WikiStyle.font(12))
                     .foregroundStyle(WikiStyle.secondary(scheme))
             }

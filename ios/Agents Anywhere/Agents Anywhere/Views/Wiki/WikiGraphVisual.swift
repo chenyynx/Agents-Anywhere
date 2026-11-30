@@ -281,9 +281,9 @@ final class WikiGraphSim: ObservableObject {
     @Published var labelsOn = true {
         didSet { WikiGraphSettings.store(WikiGraphSettings.labels, labelsOn) }
     }
-    /// 「全部标签」：不论缩放都画每个节点的标签，取消上限、优先级和重叠
-    /// 过滤（仍跳过未出现和屏幕外的节点）。默认关。
-    @Published var allLabels = false {
+    /// 「全部标签」：不限数量、取消只画核心的限制；仍不允许标签重叠，字号
+    /// 太小（<5.6pt）时淡出，屏幕外的节点不画。默认开。
+    @Published var allLabels = true {
         didSet { WikiGraphSettings.store(WikiGraphSettings.allLabels, allLabels) }
     }
     /// 入场星云还在等自动淡出。只有「上次设置为关」时为 true：进场先亮几秒再
@@ -374,7 +374,7 @@ final class WikiGraphSim: ObservableObject {
         // Restore the switches the user actually changed. Observers are not
         // called during initialization, so this does not write them back.
         labelsOn = WikiGraphSettings.stored(WikiGraphSettings.labels, default: true)
-        allLabels = WikiGraphSettings.stored(WikiGraphSettings.allLabels, default: false)
+        allLabels = WikiGraphSettings.stored(WikiGraphSettings.allLabels, default: true)
         let nebulaPreference = WikiGraphSettings.stored(WikiGraphSettings.nebula, default: true)
         nebulaOn = nebulaPreference
         // Stored off: still greet the visit with the intro nebula, then fade.

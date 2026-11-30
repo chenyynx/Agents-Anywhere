@@ -63,7 +63,9 @@ final class WikiModel {
     private let defaults: UserDefaults
     private var client: WikiClient?
     /// Last real graph per vault: paints instantly while a fresh walk runs.
-    private var graphCache: (vaultID: String, data: WikiGraphData)?
+    /// `builtAt` lets backlinks tell a cache from before the latest scan, so
+    /// they refetch only when links may actually have changed.
+    private var graphCache: (vaultID: String, data: WikiGraphData, builtAt: Date)?
     /// Monotonic token for scans. A→B→A switches can otherwise let the first
     /// A scan land after the second one and overwrite fresh data with stale.
     private var scanGeneration = 0
@@ -242,8 +244,23 @@ final class WikiModel {
             )
         }
         let data = try await client.graph(vault)
-        graphCache = (vault.id, data)
+        graphCache = (vault.id, data, Date())
         return data
+    }
+
+    /// Backlink notes for one note. Answers from the cached link index, and
+    /// pays for one `fs.walk includeLinks` only when there is no cache or the
+    /// latest scan is newer than it. A failed walk keeps whatever cache exists
+    /// (the note page already reports its own load errors).
+    func loadBacklinkNodes(for path: String) async -> [WikiGraphNode] {
+        if let cached = graphCache, cached.vaultID == current?.id,
+           lastScanAt.map({ cached.builtAt >= $0 }) ?? true {
+            return cached.data.inboundNodes(for: path)
+        }
+        if let data = try? await graphData() {
+            return data.inboundNodes(for: path)
+        }
+        return cachedGraphData()?.inboundNodes(for: path) ?? []
     }
 
     func toggleFolder(_ path: String) {

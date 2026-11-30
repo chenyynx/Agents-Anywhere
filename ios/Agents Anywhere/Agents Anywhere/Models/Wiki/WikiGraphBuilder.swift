@@ -45,6 +45,16 @@ nonisolated struct WikiGraphData: Equatable, Sendable {
     let truncated: Bool
 }
 
+extension WikiGraphData {
+    /// Notes that link to `path`, in scan order. The note page's backlinks
+    /// section reads this; the graph itself never needs it.
+    func inboundNodes(for path: String) -> [WikiGraphNode] {
+        let key = path.replacingOccurrences(of: "\\", with: "/")
+        guard let index = nodes.firstIndex(where: { $0.path == key }) else { return [] }
+        return (backlinks[index] ?? []).map { nodes[$0] }
+    }
+}
+
 // MARK: - Builder
 
 /// Builds `WikiGraphData` from one directory-aware walk.

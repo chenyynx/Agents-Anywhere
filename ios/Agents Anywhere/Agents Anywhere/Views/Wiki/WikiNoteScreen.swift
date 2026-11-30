@@ -30,6 +30,8 @@ struct WikiNoteScreen: View {
     @State private var renameTitle = ""
     @State private var missingTarget: String?
     @State private var errorText: String?
+    /// Notes that link here, from the shared relationship-graph index.
+    @State private var backlinks: [WikiGraphNode] = []
     @FocusState private var editorFocused: Bool
 
     var body: some View {
@@ -57,10 +59,16 @@ struct WikiNoteScreen: View {
         .task(id: path) {
             await load()
             await autoEditIfNeeded()
+            // A freshly created note opens straight into the editor; the
+            // reader (and its backlinks) is not on screen yet.
+            if !editing { await refreshBacklinks() }
         }
         .onChange(of: shellTabVisible) { _, visible in
             guard visible, !editing else { return }
-            Task { await load() }
+            Task {
+                await load()
+                await refreshBacklinks()
+            }
         }
         .alert(String(localized: "Rename Note"), isPresented: $showsRename) {
             TextField(String(localized: "Title"), text: $renameTitle)
@@ -105,40 +113,98 @@ struct WikiNoteScreen: View {
     private func reader(_ note: WikiNote) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                metadataRow(note)
+                VStack(alignment: .leading, spacing: 0) {
+                    metadataRow(note)
 
-                Rectangle()
-                    .fill(WikiStyle.hairline(scheme))
-                    .frame(height: 0.5)
-                    .padding(.top, 12)
+                    Rectangle()
+                        .fill(WikiStyle.hairline(scheme))
+                        .frame(height: 0.5)
+                        .padding(.top, 12)
 
-                if !properties.isEmpty {
-                    WikiPropertyBlock(properties: properties, scheme: scheme)
-                        .padding(.top, 16)
+                    if !properties.isEmpty {
+                        WikiPropertyBlock(properties: properties, scheme: scheme)
+                            .padding(.top, 16)
+                    }
+
+                    WikiMarkdownView(markdown: bodyMarkdown) { target in
+                        open(target)
+                    }
+                    .font(WikiStyle.font(15))
+                    .tint(WikiStyle.blue(scheme))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.top, 16)
                 }
-
-                WikiMarkdownView(markdown: bodyMarkdown) { target in
-                    open(target)
-                }
-                .font(WikiStyle.font(15))
-                .tint(WikiStyle.blue(scheme))
+                .padding(.horizontal, 22)
+                .padding(.top, 14)
+                .padding(.bottom, backlinks.isEmpty ? 48 : 28)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.top, 16)
+                .contentShape(Rectangle())
+                // Link taps are handled by Textual on its own UIKit layer;
+                // simultaneous (not exclusive/high priority) leaves that
+                // recognizer a chance to deliver, and open() records the link
+                // tap so beginEditing backs off. Double-tap selection is still
+                // a device-verification item for this gesture.
+                .simultaneousGesture(TapGesture().onEnded { beginEditing() })
+                .accessibilityAction(named: Text("编辑")) { beginEditing() }
+
+                // Outside the tap-to-edit container on purpose: tapping a
+                // backlink must push that note, not start an edit here.
+                if !backlinks.isEmpty {
+                    backlinksSection
+                        .padding(.horizontal, 22)
+                        .padding(.bottom, 48)
+                }
             }
-            .padding(.horizontal, 22)
-            .padding(.top, 14)
-            .padding(.bottom, 48)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .contentShape(Rectangle())
-            // Link taps are handled by Textual on its own UIKit layer;
-            // simultaneous (not exclusive/high priority) leaves that recognizer
-            // a chance to deliver, and open() records the link tap so
-            // beginEditing backs off. Double-tap selection is still a
-            // device-verification item for this gesture.
-            .simultaneousGesture(TapGesture().onEnded { beginEditing() })
-            .accessibilityAction(named: Text("编辑")) { beginEditing() }
         }
         .scrollDismissesKeyboard(.interactively)
+    }
+
+    /// Linked mentions at the foot of the page, built from the same
+    /// `fs.walk includeLinks` index as the relationship graph.
+    private var backlinksSection: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Rectangle()
+                .fill(WikiStyle.hairline(scheme))
+                .frame(height: 0.5)
+
+            HStack(spacing: 6) {
+                Text("链接到这里")
+                    .font(WikiStyle.mono(10))
+                    .foregroundStyle(WikiStyle.secondary(scheme))
+                Text("\(backlinks.count) 篇")
+                    .font(WikiStyle.mono(10))
+                    .foregroundStyle(WikiStyle.secondary(scheme).opacity(0.7))
+                Spacer(minLength: 8)
+            }
+            .padding(.top, 14)
+            .padding(.bottom, 2)
+
+            ForEach(backlinks) { node in
+                Button {
+                    navigation.append(.note(node.path))
+                } label: {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(node.title)
+                            .font(WikiStyle.font(14, weight: .medium))
+                            .foregroundStyle(WikiStyle.ink(scheme))
+                            .lineLimit(1)
+                        Text(node.path)
+                            .font(WikiStyle.mono(9.5))
+                            .foregroundStyle(WikiStyle.secondary(scheme).opacity(0.7))
+                            .lineLimit(1)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+
+                if node.id != backlinks.last?.id {
+                    Rectangle()
+                        .fill(WikiStyle.hairline(scheme))
+                        .frame(height: 0.5)
+                }
+            }
+        }
     }
 
     private func metadataRow(_ note: WikiNote) -> some View {
@@ -271,6 +337,10 @@ struct WikiNoteScreen: View {
             // does not pop an alert on every tab return.
             loadErrorMessage = model.errorMessage ?? "检查设备连接后重试。"
         }
+    }
+
+    private func refreshBacklinks() async {
+        backlinks = await model.loadBacklinkNodes(for: path)
     }
 
     /// Parsing the YAML head and stripping the duplicate H1 happen once per

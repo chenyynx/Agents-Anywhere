@@ -73,6 +73,7 @@ struct ShellTabsView<ChatRoot: View>: View {
     }
 
     var body: some View {
+        let _ = ShellUpdateCounter.bump(.tabsBody)
         ShellTabsHost(
             content: pages,
             selection: panes.selectedTab,

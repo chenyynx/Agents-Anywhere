@@ -102,6 +102,7 @@ final class ShellTabsHostController<Content: View>: UIViewController, UITabBarDe
     }
 
     func setContent(_ content: Content) {
+        ShellUpdateCounter.bump(.hostSetContent)
         hosting.rootView = content
     }
 

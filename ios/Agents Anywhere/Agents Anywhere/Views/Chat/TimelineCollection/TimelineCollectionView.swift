@@ -37,6 +37,7 @@ struct TimelineCollectionView: UIViewControllerRepresentable {
     }
 
     func updateUIViewController(_ controller: TimelineCollectionController, context: Context) {
+        ShellUpdateCounter.bump(.timelineUpdate)
         content.prepareForUpdate()
         if let typography { content.applyTypography(typography) }
         controller.safeAreaInsets = UIEdgeInsets(top: safeAreaInsets.top,

@@ -52,6 +52,10 @@ final class TabSwitchProbe: NSObject {
     private var kind = "shell.tabs.frame"
     private var isIdleWindow = false
     private var idleWorkItem: DispatchWorkItem?
+    /// `ShellUpdateCounter` at the window start; `finish` logs the deltas so
+    /// each frame window says how often the shell and the timeline updated
+    /// inside it (tab-shell A/B, 2026-12-01).
+    private var counterBase = ShellUpdateCounter.Snapshot()
 
     // The display link targets this object through ObjC; `private` keeps
     // callers on `shared`.
@@ -106,6 +110,7 @@ final class TabSwitchProbe: NSObject {
         isIdleWindow = idle
         windowLength = duration
         startedAt = CACurrentMediaTime()
+        counterBase = ShellUpdateCounter.snapshot()
 #if AA_TIMELINE_PROBE
         // Probe builds sample the main thread's stack through the same
         // window. b1663 proved the stall starts at the tap (worstAt ≈ 0)
@@ -177,6 +182,15 @@ final class TabSwitchProbe: NSObject {
         // The switch was followed by another tap before the window closed:
         // the numbers describe a shorter window, not a full one.
         if partial { detail["partial"] = "1" }
+        // Tab-shell A/B: which shell drew this window, and how many shell /
+        // timeline updates landed inside it.
+        let counts = ShellUpdateCounter.snapshot()
+        detail["tabsOn"] = ShellUpdateCounter.tabsEnabled ? "1" : "0"
+        detail["shellBody"] = String(counts.shellBody - counterBase.shellBody)
+        detail["tabsBody"] = String(counts.tabsBody - counterBase.tabsBody)
+        detail["hostSet"] = String(counts.hostSetContent - counterBase.hostSetContent)
+        detail["tlBody"] = String(counts.timelineBody - counterBase.timelineBody)
+        detail["tlUpdate"] = String(counts.timelineUpdate - counterBase.timelineUpdate)
         ClientDiagnosticsLog.shared.record(kind: kind, detail: detail, dedupe: false)
 #if AA_TIMELINE_PROBE
         // A tab switch has to own a 200–500 ms freeze before its stack is
@@ -225,5 +239,44 @@ final class TabSwitchProbe: NSObject {
         }
         idleWorkItem = item
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.idleDelay, execute: item)
+    }
+}
+
+/// Update counts for the tab-shell A/B (2026-12-01). Each site bumps one
+/// counter; `TabSwitchProbe` logs the deltas per frame window
+/// (`scroll.frame`, `shell.tabs.frame`), so a hitchy scroll window shows
+/// whether the shell re-pushed its page tree while the reader scrolled.
+/// Plain integer increments: cheap enough to stay on in every build.
+@MainActor
+enum ShellUpdateCounter {
+    enum Site { case shellBody, tabsBody, hostSetContent, timelineBody, timelineUpdate }
+
+    struct Snapshot {
+        var shellBody = 0
+        var tabsBody = 0
+        var hostSetContent = 0
+        var timelineBody = 0
+        var timelineUpdate = 0
+    }
+
+    private static var counts = Snapshot()
+
+    static func bump(_ site: Site) {
+        switch site {
+        case .shellBody: counts.shellBody &+= 1
+        case .tabsBody: counts.tabsBody &+= 1
+        case .hostSetContent: counts.hostSetContent &+= 1
+        case .timelineBody: counts.timelineBody &+= 1
+        case .timelineUpdate: counts.timelineUpdate &+= 1
+        }
+    }
+
+    static func snapshot() -> Snapshot { counts }
+
+    /// The A/B switch as the shell reads it (absent = on).
+    static var tabsEnabled: Bool {
+        let defaults = UserDefaults.standard
+        return defaults.object(forKey: ShellTabPreferences.tabsEnabledKey) == nil
+            || defaults.bool(forKey: ShellTabPreferences.tabsEnabledKey)
     }
 }

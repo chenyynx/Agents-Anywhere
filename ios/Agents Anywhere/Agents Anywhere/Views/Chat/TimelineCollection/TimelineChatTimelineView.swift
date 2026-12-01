@@ -163,6 +163,7 @@ struct TimelineChatTimelineView: View {
     }
 
     var body: some View {
+        let _ = ShellUpdateCounter.bump(.timelineBody)
         // The adapter rebuilds from these observable fields; reading them here
         // is what re-evaluates the representable when a stream flush changes
         // row text in place (the rows array identity does not move).

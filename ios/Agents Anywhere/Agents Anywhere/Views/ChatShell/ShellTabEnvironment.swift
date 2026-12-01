@@ -6,6 +6,10 @@ nonisolated enum ShellTabPreferences {
     /// timeline's snapshot applies. The backlog lands in one apply after the
     /// switch settles; turning this off restores live background updates.
     static let hiddenPauseKey = SessionTimelinePreferences.hiddenPauseKey
+    /// UserDefaults key (Bool, default true): the phone shell hosts its pages
+    /// in the persistent tab shell. Off falls back to the legacy drawer shell
+    /// (`ChatShellView.legacyShell`). Diagnostics A/B switch.
+    static let tabsEnabledKey = "aa.shell.tabs"
 }
 
 /// Metrics the tab shell imposes on the pages it hosts.

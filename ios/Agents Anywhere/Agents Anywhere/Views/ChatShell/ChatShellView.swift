@@ -21,7 +21,7 @@ struct ChatShellView: View {
     /// Owns the chat tab's session model outside the tab page, like the
     /// official SessionRegistry keeps the store alive across tab switches.
     @State private var chatPane = ChatPaneStore()
-    @AppStorage("aa.shell.tabs") private var shellTabsEnabled = true
+    @AppStorage(ShellTabPreferences.tabsEnabledKey) private var shellTabsEnabled = true
 
     private var selection: ChatShellSelection {
         get { appState.chatSelection }
@@ -36,6 +36,7 @@ struct ChatShellView: View {
 
     var body: some View {
         let bodyStartedAt = CACurrentMediaTime()
+        let _ = ShellUpdateCounter.bump(.shellBody)
         let content = shellBody()
         let _ = noteBodyBuild(startedAt: bodyStartedAt)
         content

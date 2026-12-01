@@ -26,6 +26,9 @@ struct DiagnosticsLogSettingsView: View {
     /// Kill switch for the hidden-tab timeline pause (default on). Off
     /// restores the pre-pause behaviour: hidden pages keep applying live.
     @AppStorage(ShellTabPreferences.hiddenPauseKey) private var hiddenPause = true
+    /// Tab-shell A/B switch (2026-12-01): off draws the phone shell without
+    /// the persistent tab pages, everything else unchanged.
+    @AppStorage(ShellTabPreferences.tabsEnabledKey) private var shellTabs = true
     @Environment(\.colorScheme) private var colorScheme
     @State private var days: [DiagnosticsDay] = []
     @State private var didLoad = false
@@ -46,6 +49,12 @@ struct DiagnosticsLogSettingsView: View {
                 SettingsToggleRow(icon: "anthropicon.chat",
                                   title: String(localized: "Pause timeline updates on hidden tabs"),
                                   isOn: $hiddenPause)
+            }
+
+            SettingsSection(footer: String(localized: "A/B test: off shows the chat without the bottom tab bar; nothing else changes. Compare the scroll.frame lines (tabsOn, hitches, worstMs, hostSet, tlBody) in today's log.")) {
+                SettingsToggleRow(icon: "anthropicon.chat",
+                                  title: String(localized: "Bottom tab shell"),
+                                  isOn: $shellTabs)
             }
 
             SettingsSection(footer: String(localized: "P0 probe: the keep-alive ladder runs continued processing → silent audio → coarse location. Start it, send the app to the background, then read the keepalive.* lines in today's log. Test only.")) {

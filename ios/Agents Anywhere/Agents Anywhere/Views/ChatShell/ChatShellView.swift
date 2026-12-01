@@ -16,6 +16,10 @@ struct ChatShellView: View {
     /// this body (see `ShellPanesModel.chatRequest`). Only leaf views read
     /// `tabSelection.tab`; this body only hands the reference down.
     @State private var tabSelection = ShellTabSelection()
+    /// Names the input that re-ran this body: `shell.body.cause`, one line a
+    /// second whenever it re-ran at all (b1888 still showed shellBody=2 per
+    /// tab switch after the selection left `panes`).
+    @State private var shellCauseProbe = TimelineBodyCauseProbe(kind: "shell.body.cause", minPasses: 1)
     @State private var panesScope: V2ClientScope?
     /// The scope whose launch preference was already applied; a size-class
     /// re-entry with the same scope must not re-apply it.
@@ -41,6 +45,23 @@ struct ChatShellView: View {
     var body: some View {
         let bodyStartedAt = CACurrentMediaTime()
         let _ = ShellUpdateCounter.bump(.shellBody)
+        let _ = shellCauseProbe.note(sessionID: nil, visible: true, inputs: [
+            ("panes", panes.chatRequest &+ panes.listPath.count &* 31
+                &+ String(describing: panes.chatMode).hashValue &+ (panes.chatDevice?.hashValue ?? 0)),
+            ("selection", String(describing: appState.chatSelection).hashValue),
+            ("sessions", appState.sessions.count),
+            ("connectors", appState.connectors.count),
+            ("services", appState.nativeChatServices.map { ObjectIdentifier($0).hashValue } ?? 0),
+            ("me", appState.me?.userId.hashValue ?? 0),
+            ("error", appState.sessionActionError?.hashValue ?? 0),
+            ("retry", appState.isRetryingServerConnection ? 1 : 0),
+            ("sidebar", (sidebar.isOpen ? 1 : 0) | (sidebar.obscuresDetail ? 2 : 0)),
+            ("scene", scenePhase.hashValue),
+            ("size", horizontalSizeClass.hashValue),
+            ("pairing", showsPairing ? 1 : 0),
+            ("newSession", newSessionPresentationID.hashValue),
+            ("scope", panesScope.map { String(describing: $0).hashValue } ?? 0),
+        ])
         let content = shellBody()
         let _ = noteBodyBuild(startedAt: bodyStartedAt)
         content

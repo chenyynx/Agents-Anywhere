@@ -10,7 +10,7 @@ import UIKit
 /// the page's only timeline container. I10–I13/I14/I15/I20 and the Markdown
 /// externalization stay in C5 — the history prompts render, but their load
 /// actions are inert until that wiring lands.
-struct TimelineChatTimelineView: View {
+struct TimelineChatTimelineView: View, Equatable {
     let model: SessionChatModel
     /// The tab page this bridge belongs to; its reader position is stored per
     /// page so two tabs showing one session restore independently.
@@ -85,6 +85,22 @@ struct TimelineChatTimelineView: View {
             onAttachment: onAttachment, onFile: onFile, onOpenLink: onOpenLink,
             onSubAgent: onSubAgent,
             renderMode: renderMode, paneRole: paneRole))
+    }
+
+    /// b1888: during every drawer motion this body re-ran 25–86 times per
+    /// 0.7 s window with no read input moving (`timeline.body.cause`
+    /// none≈90%), and each pass was a `TimelineCollectionView` update. The
+    /// page's two GeometryReaders re-run their closures as the drawer slides
+    /// the page, which hands this view a fresh value (new closures) every
+    /// frame. Its real inputs are the model, the insets and the pane; the
+    /// closures only capture the page's stable state storage. Observation,
+    /// environment and @StateObject changes still re-run the body directly.
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.model === rhs.model
+            && lhs.safeAreaInsets == rhs.safeAreaInsets
+            && lhs.renderModeName == rhs.renderModeName
+            && lhs.paneRole == rhs.paneRole
+            && lhs.jumpRequest === rhs.jumpRequest
     }
 
     private var hasInteractions: Bool {
@@ -1141,12 +1157,18 @@ final class TimelineChatBridge: ObservableObject {
 /// re-ran us, or a read the list does not cover).
 @MainActor
 final class TimelineBodyCauseProbe {
+    private let kind: String
+    private let minPasses: Int
+    init(kind: String = "timeline.body.cause", minPasses: Int = 5) {
+        self.kind = kind
+        self.minPasses = minPasses
+    }
     private var last: [String: Int] = [:]
     private var counts: [String: Int] = [:]
     private var passes = 0
     private var windowStart: CFTimeInterval = 0
 
-    func note(sessionID: V2SessionID, visible: Bool, inputs: [(String, Int)]) {
+    func note(sessionID: V2SessionID?, visible: Bool, inputs: [(String, Int)]) {
         let now = CACurrentMediaTime()
         if windowStart == 0 { windowStart = now }
         passes += 1
@@ -1160,13 +1182,13 @@ final class TimelineBodyCauseProbe {
         }
         if !moved { counts["none", default: 0] += 1 }
         guard now - windowStart >= 1 else { return }
-        if passes >= 5 {
+        if passes >= minPasses {
             var detail = counts.mapValues(String.init)
             detail["passes"] = String(passes)
             detail["visible"] = visible ? "1" : "0"
             detail["ms"] = String(Int((now - windowStart) * 1000))
             ClientDiagnosticsLog.shared.record(
-                kind: "timeline.body.cause",
+                kind: kind,
                 sessionID: sessionID,
                 detail: detail,
                 dedupe: false)

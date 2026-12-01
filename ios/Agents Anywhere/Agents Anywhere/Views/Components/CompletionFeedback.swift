@@ -26,7 +26,8 @@ private struct CompletionFeedback<Value: Equatable>: ViewModifier {
     /// tab page keeps its view mounted and still sees the turn end; without
     /// this gate it would buzz from off screen (pp 2026-11-27).
     @Environment(\.shellTabVisible) private var shellTabVisible
-    @Environment(\.shellTabTransitioning) private var shellTabTransitioning
+    @Environment(\.shellTabTransitionGate) private var shellTabTransitionGate
+    private var shellTabTransitioning: Bool { shellTabTransitionGate?.isActive ?? false }
     @State private var pulse = 0
     @State private var playback: Task<Void, Never>?
 

@@ -197,11 +197,18 @@ final class TabSwitchProbe: NSObject {
         // worth the export. A Devices scroll is a different budget: the
         // reader feels 40–60 ms hitches, and those never cross the switch's
         // 80 ms line, so that window would export no stack at all.
-        let stackThreshold: Double = kind == "scroll.frame" ? 35 : 80
+        let stackThreshold: Double = {
+            switch kind {
+            case "scroll.frame": return 35
+            // Drawer motions hitch at 40–80 ms (b1890); keep those stacks.
+            case "drawer.frame": return 45
+            default: return 80
+            }
+        }()
         // A scroll window is cut short by the next phase change
         // (interacting → decelerating re-arms it). The partial window still
         // covers the stretch that hitched, so keep its stack too.
-        let keepsPartial = kind == "scroll.frame"
+        let keepsPartial = kind == "scroll.frame" || kind == "drawer.frame"
         if !isIdleWindow, worstMs >= stackThreshold, !partial || keepsPartial {
             // `reportLines` closes the session and waits briefly for the
             // sampling thread; the decoded report names the stacks that

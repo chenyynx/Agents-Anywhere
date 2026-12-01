@@ -67,6 +67,10 @@ struct ChatShellView: View {
             ("library", appState.activeDashboardLibrary.map { ObjectIdentifier($0).hashValue } ?? 0),
             ("newKey", appState.nativeChatServices.map { String(describing: $0.newSession.refreshKey).hashValue } ?? 0),
             ("tabVisible", shellTabVisible ? 1 : 0),
+            ("loading", (appState.isDashboardLoading ? 1 : 0) | (appState.hasLoadedConnectors ? 2 : 0)
+                | (appState.hasLoadedSessions ? 4 : 0)),
+            ("live", appState.activeDashboardLibrary?.isLive == true ? 1 : 0),
+            ("avatar", appState.accountAvatarSource == nil ? 0 : 1),
             ("scene", scenePhase.hashValue),
             ("size", horizontalSizeClass.hashValue),
             ("pairing", showsPairing ? 1 : 0),

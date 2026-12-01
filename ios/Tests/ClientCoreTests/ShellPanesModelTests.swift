@@ -159,9 +159,9 @@ import Testing
         panes.showList(device: "connector")
         panes.pushChatSession("pushed-session")
         store.save(panes: panes, in: scope)
-        #expect(store.panes(in: scope) == panes)
+        #expect(store.panes(in: scope) == panes.persisted)
         let relaunched = V2RestorationStore(defaults: defaults)
-        #expect(relaunched.panes(in: scope) == panes)
+        #expect(relaunched.panes(in: scope) == panes.persisted)
         #expect(relaunched.panes(in: scope).visibleSessionId(obscured: false) == "pushed-session")
     }
 
@@ -290,7 +290,7 @@ import Testing
         panes.openChatSession("new-shell-session")
         store.save(panes: panes, in: scope)
         store.save(selection: .device("stale-connector"), in: scope)
-        #expect(store.panes(in: scope) == panes)
+        #expect(store.panes(in: scope) == panes.persisted)
     }
 
     @Test func panesStayScopedPerServerAndAccountAndClearErasesThem() {
@@ -305,14 +305,14 @@ import Testing
         panes.openChatSession("session")
         panes.showList(device: "connector")
         store.save(panes: panes, in: one)
-        #expect(store.panes(in: one) == panes)
+        #expect(store.panes(in: one) == panes.persisted)
         #expect(store.panes(in: otherServer) == ShellPanesModel())
         #expect(store.panes(in: otherAccount) == ShellPanesModel())
 
         // Migration is scoped too: another account's legacy route cannot leak in.
         store.save(selection: .device("legacy-connector"), in: otherAccount)
         #expect(store.panes(in: otherAccount).chatDevice == "legacy-connector")
-        #expect(store.panes(in: one) == panes)
+        #expect(store.panes(in: one) == panes.persisted)
 
         store.clear(scope: one)
         #expect(defaults.data(forKey: panesKey(one)) == nil)
@@ -356,5 +356,15 @@ import Testing
         let data = try #require(defaults.data(forKey: panesKey(scope)))
         let object = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
         #expect(object["version"] as? Int == 2)
+    }
+}
+
+private extension ShellPanesModel {
+    /// What a restoration round trip can return: `chatRequest` is a live
+    /// navigation counter and is deliberately not persisted.
+    var persisted: ShellPanesModel {
+        var copy = self
+        copy.chatRequest = 0
+        return copy
     }
 }

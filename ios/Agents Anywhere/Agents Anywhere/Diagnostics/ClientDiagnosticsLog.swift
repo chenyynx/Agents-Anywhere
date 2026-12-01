@@ -92,7 +92,7 @@ nonisolated final class ClientDiagnosticsLog: @unchecked Sendable {
         "session.live.start",
         "session.page.appear", "session.page.disappear", "session.page.active", "session.page.cadence",
         "shell.tabs.state", "shell.tabs.duplicate", "shell.tabs.transition", "shell.tabs.active",
-        "shell.tabs.write", "shell.tabs.frame", "shell.tabs.switch", "shell.tabs.cover", "shell.tabs.phase", "shell.tabs.host", "shell.body.build", "shell.tabs.reveal", "shell.tabs.reveal.pump", "keyboard.notify", "keyboard.frame", "keyboard.dismiss", "tab.stack", "scroll.frame", "drawer.frame", "timeline.body.cause", "shell.body.cause",
+        "shell.tabs.write", "shell.tabs.frame", "shell.tabs.switch", "shell.tabs.cover", "shell.tabs.phase", "shell.tabs.host", "shell.body.build", "shell.tabs.reveal", "shell.tabs.reveal.pump", "keyboard.notify", "keyboard.frame", "keyboard.dismiss", "tab.stack", "scroll.frame", "drawer.frame", "timeline.body.cause", "shell.body.cause", "body.changes",
         "device.tab.open", "device.tab.session", "device.pair.open", "device.tab.delete",
         "composer.focus", "context.estimate",
         "timeline.anchor.capture", "timeline.anchor.capture.skip",

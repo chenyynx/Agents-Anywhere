@@ -88,6 +88,7 @@ struct ShellTabsView<ChatRoot: View>: View {
 
     var body: some View {
         let _ = ShellUpdateCounter.bump(.tabsBody)
+        let _ = Self._printChanges()
         ShellTabsHost(
             content: pages,
             initialSelection: selection.initialTabUntracked,

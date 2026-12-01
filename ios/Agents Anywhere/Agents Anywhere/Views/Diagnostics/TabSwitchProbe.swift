@@ -192,6 +192,21 @@ final class TabSwitchProbe: NSObject {
         detail["tlBody"] = String(counts.timelineBody - counterBase.timelineBody)
         detail["tlUpdate"] = String(counts.timelineUpdate - counterBase.timelineUpdate)
         ClientDiagnosticsLog.shared.record(kind: kind, detail: detail, dedupe: false)
+        // Which inputs SwiftUI says re-ran the shell bodies in this window.
+        let shellPasses = counts.shellBody - counterBase.shellBody
+            + counts.tabsBody - counterBase.tabsBody
+            + counts.hostSetContent - counterBase.hostSetContent
+        if !isIdleWindow, kind != "scroll.frame" || shellPasses > 0 {
+            let changes = BodyChangeTap.shared.summary(since: startedAt - 0.02)
+            if !changes.isEmpty {
+                ClientDiagnosticsLog.shared.record(
+                    kind: "body.changes",
+                    detail: ["window": kind, "tab": tab,
+                             "worstMs": String(format: "%.0f", worstMs),
+                             "lines": changes],
+                    dedupe: false)
+            }
+        }
 #if AA_TIMELINE_PROBE
         // A tab switch has to own a 200–500 ms freeze before its stack is
         // worth the export. A Devices scroll is a different budget: the

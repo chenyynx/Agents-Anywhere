@@ -157,6 +157,7 @@ struct SidebarDrawer<SidebarHeader: View, SidebarContent: View, MainContent: Vie
     }
 
     var body: some View {
+        let _ = Self._printChanges()
         if presentation == .nativeSidebar {
             SidebarDrawerNativeSplitView(
                 isOpen: $isOpen,

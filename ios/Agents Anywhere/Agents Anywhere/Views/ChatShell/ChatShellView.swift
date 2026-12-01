@@ -54,6 +54,7 @@ struct ChatShellView: View {
     var body: some View {
         let bodyStartedAt = CACurrentMediaTime()
         let _ = ShellUpdateCounter.bump(.shellBody)
+        let _ = Self._printChanges()
         let _ = shellCauseProbe.note(sessionID: nil, visible: true, inputs: shellCauseInputs)
         let content = shellBody()
         let _ = noteBodyBuild(startedAt: bodyStartedAt)

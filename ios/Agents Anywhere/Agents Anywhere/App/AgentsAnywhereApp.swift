@@ -27,6 +27,9 @@ struct AgentsAnywhereApp: App {
         // watchdog writes the main-thread stack when the thread stops
         // beating, so the next freeze names its own code.
         MainThreadHangWatchdog.shared.start()
+        // Tees stdout so frame windows can name the input SwiftUI says
+        // re-ran a shell body (`body.changes`).
+        BodyChangeTap.shared.start()
     }
 
     var body: some Scene {

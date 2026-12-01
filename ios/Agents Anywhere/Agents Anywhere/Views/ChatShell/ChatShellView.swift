@@ -60,39 +60,26 @@ struct ChatShellView: View {
         content
     }
 
-    /// The body-cause probe's inputs, read untracked by the probe. Built
-    /// as separate statements: one array literal of this size times out the
-    /// type checker.
+    /// The body-cause probe's inputs: only what this body already reads
+    /// (b1894: the probe's own reads of `appState.sessions` and friends
+    /// subscribed the shell — and the tab pages' hosting root — to every
+    /// session-list update while streaming). Separate statements: one array
+    /// literal times out the type checker.
     private func shellCauseInputs() -> [(String, Int)] {
         var inputs: [(String, Int)] = []
         inputs.append(("panes", panes.chatRequest &+ panes.listPath.count &* 31
                     &+ String(describing: panes.chatMode).hashValue &+ (panes.chatDevice?.hashValue ?? 0)))
         inputs.append(("selection", String(describing: appState.chatSelection).hashValue))
-        inputs.append(("sessions", appState.sessions.count))
-        inputs.append(("connectors", appState.connectors.count))
         inputs.append(("services", appState.nativeChatServices.map { ObjectIdentifier($0).hashValue } ?? 0))
         inputs.append(("me", appState.me?.userId.hashValue ?? 0))
-        inputs.append(("error", appState.sessionActionError?.hashValue ?? 0))
-        inputs.append(("retry", appState.isRetryingServerConnection ? 1 : 0))
-        inputs.append(("library", appState.activeDashboardLibrary.map { ObjectIdentifier($0).hashValue } ?? 0))
         inputs.append(("newKey", appState.nativeChatServices.map { String(describing: $0.newSession.refreshKey).hashValue } ?? 0))
         inputs.append(("tabVisible", shellTabVisible ? 1 : 0))
-        inputs.append(("loading", (appState.isDashboardLoading ? 1 : 0) | (appState.hasLoadedConnectors ? 2 : 0)
-                    | (appState.hasLoadedSessions ? 4 : 0)))
-        inputs.append(("live", appState.activeDashboardLibrary?.isLive == true ? 1 : 0))
-        inputs.append(("avatar", appState.accountAvatarSource == nil ? 0 : 1))
         inputs.append(("scene", scenePhase.hashValue))
         inputs.append(("size", horizontalSizeClass.hashValue))
         inputs.append(("pairing", showsPairing ? 1 : 0))
         inputs.append(("newSession", newSessionPresentationID.hashValue))
         inputs.append(("scope", panesScope.map { String(describing: $0).hashValue } ?? 0))
         inputs.append(("sidebar", sidebarBox.untrackedIsOpen ? 1 : 0))
-        var sessionsHash = 0
-        for session in appState.sessions { sessionsHash = sessionsHash &* 31 &+ session.hashValue }
-        inputs.append(("sessionsHash", sessionsHash))
-        var connectorsHash = 0
-        for connector in appState.connectors { connectorsHash = connectorsHash &* 31 &+ connector.hashValue }
-        inputs.append(("connectorsHash", connectorsHash))
         return inputs
     }
 
@@ -216,7 +203,8 @@ struct ChatShellView: View {
         SidebarDrawer(
             isOpen: sidebarBinding(for: layout),
             presentation: .drawer,
-            configuration: .chat
+            configuration: .chat,
+            initiallyOpen: { [sidebarBox] in sidebarBox.untrackedState.isOpen(in: layout) }
         ) { _ in
             ChatSidebarHeaderView()
         } sidebar: { safeAreaInsets in
@@ -833,11 +821,12 @@ struct ChatShellPlaceholderPage: View {
 @MainActor @Observable
 final class ChatSidebarBox {
     var state = ChatSidebarState() {
-        didSet { untrackedIsOpen = state.isOpen }
+        didSet { untrackedState = state }
     }
-    /// The same flag without a dependency (the drawer's one-shot initial
+    /// The same state without a dependency (the drawer's one-shot initial
     /// value, the body-cause probe).
-    @ObservationIgnored private(set) var untrackedIsOpen = false
+    @ObservationIgnored private(set) var untrackedState = ChatSidebarState()
+    var untrackedIsOpen: Bool { untrackedState.isOpen }
 }
 
 /// The live bottom-bar tab, observed only by leaf views.

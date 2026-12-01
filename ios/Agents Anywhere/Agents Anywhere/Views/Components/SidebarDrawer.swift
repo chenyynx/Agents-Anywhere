@@ -133,16 +133,22 @@ struct SidebarDrawer<SidebarHeader: View, SidebarContent: View, MainContent: Vie
     private let sidebarHeader: (EdgeInsets) -> SidebarHeader
     private let sidebarContent: (EdgeInsets) -> SidebarContent
     private let mainContent: (EdgeInsets) -> MainContent
+    private let initiallyOpen: (() -> Bool)?
 
+    /// `initiallyOpen` seeds the drawer's first position without reading the
+    /// binding: that read runs inside a page body and subscribes it to every
+    /// open/close commit (b1892/b1894: hostSet=1 on most drawer motions).
     init(
         isOpen: Binding<Bool>,
         presentation: SidebarDrawerPresentation,
         configuration: SidebarDrawerConfiguration,
+        initiallyOpen: (() -> Bool)? = nil,
         @ViewBuilder sidebarHeader: @escaping (EdgeInsets) -> SidebarHeader,
         @ViewBuilder sidebar: @escaping (EdgeInsets) -> SidebarContent,
         @ViewBuilder content: @escaping (EdgeInsets) -> MainContent
     ) {
         _isOpen = isOpen
+        self.initiallyOpen = initiallyOpen
         self.presentation = presentation
         self.configuration = configuration
         self.sidebarHeader = sidebarHeader
@@ -166,6 +172,7 @@ struct SidebarDrawer<SidebarHeader: View, SidebarContent: View, MainContent: Vie
             GeometryReader { geometry in
                 SidebarDrawerPages(
                     isOpen: $isOpen,
+                    initiallyOpen: initiallyOpen,
                     configuration: configuration,
                     safeAreaInsets: geometry.safeAreaInsets,
                     sidebarHeader: sidebarHeader,
@@ -181,6 +188,7 @@ struct SidebarDrawer<SidebarHeader: View, SidebarContent: View, MainContent: Vie
 /// A view boundary keeps that layout pass from invoking the page factories.
 private struct SidebarDrawerPages<SidebarHeader: View, SidebarContent: View, MainContent: View>: View {
     @Binding var isOpen: Bool
+    let initiallyOpen: (() -> Bool)?
     let configuration: SidebarDrawerConfiguration
     let safeAreaInsets: EdgeInsets
     let sidebarHeader: (EdgeInsets) -> SidebarHeader
@@ -195,6 +203,7 @@ private struct SidebarDrawerPages<SidebarHeader: View, SidebarContent: View, Mai
         // the tab pages' hosting root too, and the reverse.
         SidebarDrawerInteractive(
             isOpen: $isOpen,
+            initiallyOpen: initiallyOpen,
             configuration: configuration,
             safeAreaInsets: safeAreaInsets,
             sidebarHeader: SidebarDrawerFactorySlot(insets: safeAreaInsets, build: sidebarHeader),
@@ -243,6 +252,7 @@ private struct SidebarDrawerInteractive<
 
     init(
         isOpen: Binding<Bool>,
+        initiallyOpen: (() -> Bool)?,
         configuration: SidebarDrawerConfiguration,
         safeAreaInsets: EdgeInsets,
         sidebarHeader: SidebarHeader,
@@ -255,10 +265,11 @@ private struct SidebarDrawerInteractive<
         // committed open/close re-ran the page factories: the whole session
         // list plus the tab pages' hosting root (b1892: hostSet=1 on 41 of 50
         // drawer motions, the worst frame landing as the spring settled).
-        // The value only seeds the state on first mount.
-        let initiallyOpen = observationUntracked { isOpen.wrappedValue }
-        _motion = State(initialValue: SidebarDrawerMotion(progress: initiallyOpen ? 1 : 0))
-        _committedOpen = State(initialValue: initiallyOpen)
+        // The value only seeds the state on first mount; callers that can
+        // read it without a dependency pass `initiallyOpen`.
+        let startsOpen = initiallyOpen?() ?? isOpen.wrappedValue
+        _motion = State(initialValue: SidebarDrawerMotion(progress: startsOpen ? 1 : 0))
+        _committedOpen = State(initialValue: startsOpen)
         self.configuration = configuration
         self.safeAreaInsets = safeAreaInsets
         self.sidebarHeader = sidebarHeader

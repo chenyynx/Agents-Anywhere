@@ -1168,10 +1168,12 @@ final class TimelineBodyCauseProbe {
     private var passes = 0
     private var windowStart: CFTimeInterval = 0
 
-    /// `inputs` runs untracked: a probe must never add the dependencies it
-    /// is trying to attribute.
+    /// `inputs` must only read state the caller's body already depends on:
+    /// an `@Observable` read here subscribes that body (a nested
+    /// `withObservationTracking` merges its accesses into the outer scope,
+    /// b1894 proved it on device).
     func note(sessionID: V2SessionID?, visible: Bool, inputs readInputs: () -> [(String, Int)]) {
-        let inputs = observationUntracked(readInputs)
+        let inputs = readInputs()
         let now = CACurrentMediaTime()
         if windowStart == 0 { windowStart = now }
         passes += 1

@@ -18,7 +18,11 @@ struct RootView: View {
                     onQRCodeLogin: { showingQRCodeLogin = true },
                 )
             case .signedIn:
+                // No inputs: a RootView pass must not re-run the shell
+                // (b1897: two `ChatShellView: @self changed` per tab switch).
+                // Its own state, observation and environment still update it.
                 ChatShellView()
+                    .equatable()
             }
         }
         .sheet(isPresented: $showingManualLogin) {

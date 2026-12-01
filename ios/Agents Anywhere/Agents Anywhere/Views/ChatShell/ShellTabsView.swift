@@ -27,6 +27,14 @@ struct ShellTabsView<ChatRoot: View>: View {
     let selection: ShellTabSelection
     let chatRoot: ChatRoot
     let onMenu: () -> Void
+    /// What `chatRoot` was built from. The parent re-creates this view on
+    /// every one of its passes, and `chatRoot`/`onMenu` carry closures that
+    /// never compare equal, so each pass re-ran this body and re-pushed the
+    /// hosting root (b1897 `body.changes`: two `ChatShellView: @self` passes
+    /// per tab switch, one `\ChatSidebarBox.state` pass per drawer commit,
+    /// each followed by ShellTabsView + hostSet). Compared by `.equatable()`
+    /// at the call site: an unchanged key keeps the hosted tree as it is.
+    let renderKey: ShellTabsRenderKey
     @Environment(\.colorScheme) private var colorScheme
     // The pages live in their own hosting controller (see `ShellTabsHost`),
     // which does not inherit the SwiftUI ancestry's environment. Everything
@@ -196,6 +204,25 @@ struct ShellTabsView<ChatRoot: View>: View {
         }
         TabSwitchProbe.shared.mark("written")
     }
+}
+
+extension ShellTabsView: Equatable {
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.renderKey == rhs.renderKey
+    }
+}
+
+/// Every input `ChatShellView.chatTabRoot` reads. The page closures capture
+/// only the shell's stable state references, so equal keys build the same
+/// pages.
+nonisolated struct ShellTabsRenderKey: Equatable, Sendable {
+    var panes: ShellPanesModel
+    var selection: ObjectIdentifier
+    var services: ObjectIdentifier?
+    var library: ObjectIdentifier?
+    var defaultDevice: String?
+    var newSession: UUID
+    var chatPane: ObjectIdentifier
 }
 
 /// The drawer's state for the hosted pages, outside the shell's body.

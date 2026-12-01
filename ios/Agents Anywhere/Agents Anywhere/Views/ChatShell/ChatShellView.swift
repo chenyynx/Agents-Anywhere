@@ -215,8 +215,10 @@ struct ChatShellView: View {
                 panes: $panes,
                 selection: tabSelection,
                 chatRoot: chatTabRoot,
-                onMenu: toggleSidebar
+                onMenu: toggleSidebar,
+                renderKey: tabsRenderKey
             )
+            .equatable()
         }
     }
 
@@ -380,6 +382,17 @@ struct ChatShellView: View {
                 .ignoresSafeArea(.keyboard)
             }
         }
+    }
+
+    private var tabsRenderKey: ShellTabsRenderKey {
+        ShellTabsRenderKey(
+            panes: panes,
+            selection: ObjectIdentifier(tabSelection),
+            services: appState.nativeChatServices.map { ObjectIdentifier($0) },
+            library: appState.activeDashboardLibrary.map { ObjectIdentifier($0) },
+            defaultDevice: defaultDeviceID.map { String(describing: $0) },
+            newSession: newSessionPresentationID,
+            chatPane: ObjectIdentifier(chatPane))
     }
 
     /// Fallback device for the tab root: first online, else first.
@@ -903,4 +916,9 @@ private struct ShellSessionVisibilitySync: View {
             .onChange(of: visible, initial: true) { _, id in onVisible(id) }
             .onChange(of: watched, initial: true) { _, id in onWatched(id) }
     }
+}
+
+extension ChatShellView: Equatable {
+    /// The shell takes no inputs; see `RootView`.
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool { true }
 }

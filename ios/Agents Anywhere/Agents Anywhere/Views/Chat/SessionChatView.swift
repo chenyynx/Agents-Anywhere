@@ -39,7 +39,8 @@ struct SessionChatView: View, Equatable {
     /// froze the screen for 200–575 ms). The legacy drawer leaves it true and
     /// keeps using onAppear/onDisappear.
     @Environment(\.shellTabVisible) private var shellTabVisible
-    @Environment(\.shellTabTransitioning) private var shellTabTransitioning
+    @Environment(\.shellTabTransitionGate) private var shellTabTransitionGate
+    private var shellTabTransitioning: Bool { shellTabTransitionGate?.isActive ?? false }
     @Environment(\.sidebarDrawerIsTransitioning) private var sidebarDrawerIsTransitioning
     @Environment(\.scenePhase) private var scenePhase
     /// The last visibility this page acted on; nil until the first onAppear.

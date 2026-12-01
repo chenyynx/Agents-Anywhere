@@ -38,7 +38,8 @@ struct TimelineChatTimelineView: View {
     @Environment(\.sidebarDrawerObscuresDetail) private var sidebarObscuresDetail
     /// The tab switch window (shell). Parking applies here is what keeps a
     /// refresh from stacking on the system transition (b1668: 300–570 ms).
-    @Environment(\.shellTabTransitioning) private var shellTabTransitioning
+    @Environment(\.shellTabTransitionGate) private var shellTabTransitionGate
+    private var shellTabTransitioning: Bool { shellTabTransitionGate?.isActive ?? false }
     /// Whether this tab page is the visible one (the shell keeps every page
     /// mounted and flips this). It freezes the streaming reveal and, with the
     /// setting on, parks the timeline's snapshot applies while off screen.

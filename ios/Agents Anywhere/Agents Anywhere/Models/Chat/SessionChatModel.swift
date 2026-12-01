@@ -705,6 +705,46 @@ final class SessionChatModel {
     /// time (not snapshotted), so it follows rows as they land — the page's
     /// first frame has none.
     var estimatedContextUsage: V2ContextUsage? {
+        // Memoised: the page body reads this on every re-evaluation (ring +
+        // menu label), and an uncached read maps every loaded row — b1883's
+        // 3000-row session logged ~84 reads of 2–12 ms in 2 s. A read also
+        // registered the body on every row's `value`. The cache key is the
+        // presentation's own revisions plus the row count; while text
+        // streams (`flushRevision` moving alone) a recompute waits at least
+        // a second, since the estimate only moves when a finished message
+        // brings a new usage figure.
+        let key = ContextEstimateKey(
+            window: timeline.windowRevision,
+            count: timeline.rows.count,
+            catalog: catalogWindowForEstimate)
+        let flush = timeline.flushRevision
+        let now = CACurrentMediaTime()
+        if let memo = contextEstimateMemo, memo.key == key,
+           memo.flush == flush || now - memo.at < 1.0 {
+            return memo.value
+        }
+        let usage = computeEstimatedContextUsage()
+        contextEstimateMemo = ContextEstimateMemo(
+            key: key, flush: flush, at: now, value: usage)
+        return usage
+    }
+
+    private struct ContextEstimateKey: Equatable {
+        let window: Int
+        let count: Int
+        let catalog: Int?
+    }
+
+    private struct ContextEstimateMemo {
+        let key: ContextEstimateKey
+        let flush: Int
+        let at: CFTimeInterval
+        let value: V2ContextUsage?
+    }
+
+    @ObservationIgnored private var contextEstimateMemo: ContextEstimateMemo?
+
+    private func computeEstimatedContextUsage() -> V2ContextUsage? {
         let started = CACurrentMediaTime()
         let rows = timeline.rows
         let usage = ContextUsageEstimate.resolve(

@@ -31,14 +31,19 @@ struct ShellTabsView<ChatRoot: View>: View {
     // drawer's suspension keys silently fall back to false.
     @Environment(AppState.self) private var appState
     @Environment(RecentPhotosLoader.self) private var recentPhotos: RecentPhotosLoader?
-    @Environment(\.sidebarDrawerPresentation) private var drawerPresentation
-    @Environment(\.sidebarDrawerObscuresDetail) private var drawerObscuresDetail
-    @Environment(\.sidebarDrawerIsTransitioning) private var drawerIsTransitioning
+    // The drawer's environment is NOT read here. Declaring it made every
+    // drawer pan begin/end re-run this body, and every run re-pushes the
+    // hosting controller's whole root view (`ShellTabsHost.setContent`).
+    // `ShellDrawerEnvironmentMirror` copies it into `drawerMirror` from a
+    // leaf view, and `ShellDrawerEnvironmentReapply` re-applies it inside the
+    // hosted pages, so only the pages' own readers see the flip.
+    @State private var drawerMirror = ShellDrawerMirror()
     @State private var transitionTask: Task<Void, Never>?
     /// True from a tab tap until the switch settles. Pages park data applies
     /// for this window: a timeline refresh landing inside a switch stacked on
-    /// it and turned a clean switch into 300–570 ms (b1668 log).
-    @State private var tabTransitioning = false
+    /// it and turned a clean switch into 300–570 ms (b1668 log). A reference
+    /// whose flips this body never reads (see `ShellTabTransitionGate`).
+    @State private var transitionGate = ShellTabTransitionGate()
     /// Tabs opened at least once. A page is built on its first visit and never
     /// removed afterwards — unmounting is exactly what forces the system to
     /// rasterise it again (see the type comment). This keeps the launch path
@@ -56,20 +61,19 @@ struct ShellTabsView<ChatRoot: View>: View {
     /// (inside the value handed to the hosting controller — the hosting root
     /// does not inherit the SwiftUI ancestry's environment).
     private var pages: some View {
-        ZStack {
-            ForEach(ShellTab.allCases, id: \.self) { tab in
-                if visited.contains(tab) {
-                    page(tab)
+        ShellDrawerEnvironmentReapply(mirror: drawerMirror) {
+            ZStack {
+                ForEach(ShellTab.allCases, id: \.self) { tab in
+                    if visited.contains(tab) {
+                        page(tab)
+                    }
                 }
             }
         }
         .environment(appState)
         .environment(recentPhotos)
-        .environment(\.sidebarDrawerPresentation, drawerPresentation)
-        .environment(\.sidebarDrawerObscuresDetail, drawerObscuresDetail)
-        .environment(\.sidebarDrawerIsTransitioning, drawerIsTransitioning)
         .environment(\.shellTabBarActive, true)
-        .environment(\.shellTabTransitioning, tabTransitioning)
+        .environment(\.shellTabTransitionGate, transitionGate)
     }
 
     var body: some View {
@@ -79,6 +83,7 @@ struct ShellTabsView<ChatRoot: View>: View {
             selection: panes.selectedTab,
             onSelect: select
         )
+        .background { ShellDrawerEnvironmentMirror(mirror: drawerMirror) }
         .onChange(of: panes.selectedTab, initial: true) { _, next in
             // A restored (or programmatic) selection mounts its page too.
             if !visited.contains(next) { visited.insert(next) }
@@ -94,12 +99,12 @@ struct ShellTabsView<ChatRoot: View>: View {
                          "from": old.rawValue,
                          "to": next.rawValue],
                 dedupe: false)
-            tabTransitioning = true
+            transitionGate.isActive = true
             transitionTask?.cancel()
             transitionTask = Task { @MainActor in
                 try? await Task.sleep(for: .milliseconds(350))
                 guard !Task.isCancelled else { return }
-                tabTransitioning = false
+                transitionGate.isActive = false
                 ClientDiagnosticsLog.shared.record(
                     kind: "shell.tabs.transition",
                     detail: ["phase": "settle",
@@ -175,5 +180,55 @@ struct ShellTabsView<ChatRoot: View>: View {
             }
         }
         TabSwitchProbe.shared.mark("written")
+    }
+}
+
+/// The drawer's state for the hosted pages, outside the shell's body.
+@MainActor @Observable
+final class ShellDrawerMirror {
+    var presentation: SidebarDrawerPresentation = .drawer
+    var obscuresDetail = false
+    var isTransitioning = false
+}
+
+/// Zero-size leaf that reads the drawer's environment and copies it into the
+/// mirror. Being a leaf, its invalidation re-runs only its own body, never the
+/// shell's.
+private struct ShellDrawerEnvironmentMirror: View {
+    let mirror: ShellDrawerMirror
+    @Environment(\.sidebarDrawerPresentation) private var presentation
+    @Environment(\.sidebarDrawerObscuresDetail) private var obscuresDetail
+    @Environment(\.sidebarDrawerIsTransitioning) private var isTransitioning
+
+    var body: some View {
+        Color.clear
+            .frame(width: 0, height: 0)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+            .onChange(of: presentation, initial: true) { _, value in
+                if mirror.presentation != value { mirror.presentation = value }
+            }
+            .onChange(of: obscuresDetail, initial: true) { _, value in
+                if mirror.obscuresDetail != value { mirror.obscuresDetail = value }
+            }
+            .onChange(of: isTransitioning, initial: true) { _, value in
+                if mirror.isTransitioning != value { mirror.isTransitioning = value }
+            }
+    }
+}
+
+/// Inside the hosting root (which does not inherit the SwiftUI ancestry's
+/// environment): re-applies the drawer's values to the pages. A mirror change
+/// re-runs this body only; the pages' unchanged inputs are diffed away and
+/// only the views that read the drawer keys update.
+private struct ShellDrawerEnvironmentReapply<Content: View>: View {
+    let mirror: ShellDrawerMirror
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        content()
+            .environment(\.sidebarDrawerPresentation, mirror.presentation)
+            .environment(\.sidebarDrawerObscuresDetail, mirror.obscuresDetail)
+            .environment(\.sidebarDrawerIsTransitioning, mirror.isTransitioning)
     }
 }

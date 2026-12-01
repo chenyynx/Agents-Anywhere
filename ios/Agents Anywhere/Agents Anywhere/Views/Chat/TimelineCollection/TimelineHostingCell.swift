@@ -156,12 +156,19 @@ final class TimelineHostingCell: UICollectionViewCell {
                 // measuring the content's ideal height, never the cell frame
                 // (feeding the cell's own frame back would make every height
                 // application produce another report for the same value).
-                GeometryReader { proxy in
-                    measured
-                        .frame(width: proxy.size.width, height: proxy.size.height,
-                               alignment: .top)
-                        .clipped()
-                }
+                //
+                // A flexible frame with explicit 0…∞ bounds takes exactly the
+                // cell's proposed size (the same box the GeometryReader of
+                // 930f9e23 produced) and pins the taller content to its top,
+                // without a GeometryReader per streaming row: that added a
+                // proxy layout pass to every row on every height apply and is
+                // the prime suspect for the ~35–70 ms hitch b1883 logged once
+                // per drag with the tab shell on and off alike.
+                measured
+                    .frame(minWidth: 0, maxWidth: .infinity,
+                           minHeight: 0, maxHeight: .infinity,
+                           alignment: .top)
+                    .clipped()
             } else {
                 // The Chat rows keep the controller's visible-cell polling;
                 // installing a geometry observer on every scroll cell would

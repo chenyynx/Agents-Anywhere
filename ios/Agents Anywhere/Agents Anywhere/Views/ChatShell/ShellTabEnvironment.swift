@@ -24,20 +24,30 @@ nonisolated enum ShellTabBarMetrics {
     static let contentHeight: CGFloat = 49
 }
 
-private struct ShellTabTransitioningKey: EnvironmentKey {
-    static let defaultValue = false
+/// True from a tab tap until the switch settles (~350 ms). Pages park data
+/// applies for this window: a timeline refresh landing inside the switch
+/// stacked on it and turned a ~150–200 ms switch into 300–570 ms (b1668).
+///
+/// A reference, not an environment `Bool`: flipping an environment value
+/// invalidated every page that declared it (the whole session page body, the
+/// timeline host) twice per switch, and the shell's own `@State` flip re-ran
+/// the shell body and re-pushed the hosting controller's whole root view
+/// (b1883: shellBody=3, hostSet=4–6 per switch). The object's identity never
+/// changes, so only code that reads `isActive` (the timeline host's park gate,
+/// haptic closures) observes the flip.
+@MainActor @Observable
+final class ShellTabTransitionGate {
+    var isActive = false
+}
+
+private struct ShellTabTransitionGateKey: EnvironmentKey {
+    static let defaultValue: ShellTabTransitionGate? = nil
 }
 
 extension EnvironmentValues {
-    /// True from a tab tap until the switch settles (~350 ms). Pages park
-    /// data applies for this window: a timeline refresh landing inside the
-    /// system tab transition stacked on top of it and turned the fixed
-    /// ~150–200 ms switch into 300–570 ms (b1668 log: the big stalls all
-    /// coincided with recovery/refresh bursts). The parking mechanism is the
-    /// drawer transition's; the content lands right after the switch.
-    var shellTabTransitioning: Bool {
-        get { self[ShellTabTransitioningKey.self] }
-        set { self[ShellTabTransitioningKey.self] = newValue }
+    var shellTabTransitionGate: ShellTabTransitionGate? {
+        get { self[ShellTabTransitionGateKey.self] }
+        set { self[ShellTabTransitionGateKey.self] = newValue }
     }
 }
 

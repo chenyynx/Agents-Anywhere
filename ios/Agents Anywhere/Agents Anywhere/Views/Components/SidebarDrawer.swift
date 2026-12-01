@@ -188,15 +188,27 @@ private struct SidebarDrawerPages<SidebarHeader: View, SidebarContent: View, Mai
     let mainContent: (EdgeInsets) -> MainContent
 
     var body: some View {
+        // Each factory runs in its own body, so the observable state a
+        // factory reads (the sidebar's dashboard flags, the chat root's
+        // panes and services) subscribes only that slot. Calling them here
+        // subscribed this body to all of it: a dashboard flag flip re-built
+        // the tab pages' hosting root too, and the reverse.
         SidebarDrawerInteractive(
             isOpen: $isOpen,
             configuration: configuration,
             safeAreaInsets: safeAreaInsets,
-            sidebarHeader: sidebarHeader(safeAreaInsets),
-            sidebarContent: sidebarContent(safeAreaInsets),
-            mainContent: mainContent(safeAreaInsets)
+            sidebarHeader: SidebarDrawerFactorySlot(insets: safeAreaInsets, build: sidebarHeader),
+            sidebarContent: SidebarDrawerFactorySlot(insets: safeAreaInsets, build: sidebarContent),
+            mainContent: SidebarDrawerFactorySlot(insets: safeAreaInsets, build: mainContent)
         )
     }
+}
+
+private struct SidebarDrawerFactorySlot<Content: View>: View {
+    let insets: EdgeInsets
+    let build: (EdgeInsets) -> Content
+
+    var body: some View { build(insets) }
 }
 
 private struct SidebarDrawerInteractive<
@@ -238,8 +250,15 @@ private struct SidebarDrawerInteractive<
         mainContent: MainContent
     ) {
         _isOpen = isOpen
-        _motion = State(initialValue: SidebarDrawerMotion(progress: isOpen.wrappedValue ? 1 : 0))
-        _committedOpen = State(initialValue: isOpen.wrappedValue)
+        // This initializer runs inside `SidebarDrawerPages.body`. A tracked
+        // read here subscribed that body to the drawer's open flag, so every
+        // committed open/close re-ran the page factories: the whole session
+        // list plus the tab pages' hosting root (b1892: hostSet=1 on 41 of 50
+        // drawer motions, the worst frame landing as the spring settled).
+        // The value only seeds the state on first mount.
+        let initiallyOpen = observationUntracked { isOpen.wrappedValue }
+        _motion = State(initialValue: SidebarDrawerMotion(progress: initiallyOpen ? 1 : 0))
+        _committedOpen = State(initialValue: initiallyOpen)
         self.configuration = configuration
         self.safeAreaInsets = safeAreaInsets
         self.sidebarHeader = sidebarHeader

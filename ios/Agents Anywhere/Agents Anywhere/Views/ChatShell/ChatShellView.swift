@@ -54,7 +54,7 @@ struct ChatShellView: View {
     var body: some View {
         let bodyStartedAt = CACurrentMediaTime()
         let _ = ShellUpdateCounter.bump(.shellBody)
-        let _ = shellCauseProbe.note(sessionID: nil, visible: true, inputs: [
+        let _ = shellCauseProbe.note(sessionID: nil, visible: true, inputs: { [
             ("panes", panes.chatRequest &+ panes.listPath.count &* 31
                 &+ String(describing: panes.chatMode).hashValue &+ (panes.chatDevice?.hashValue ?? 0)),
             ("selection", String(describing: appState.chatSelection).hashValue),
@@ -76,7 +76,10 @@ struct ChatShellView: View {
             ("pairing", showsPairing ? 1 : 0),
             ("newSession", newSessionPresentationID.hashValue),
             ("scope", panesScope.map { String(describing: $0).hashValue } ?? 0),
-        ])
+            ("sidebar", sidebarBox.untrackedIsOpen ? 1 : 0),
+            ("sessionsHash", appState.sessions.reduce(0) { $0 &* 31 &+ $1.hashValue }),
+            ("connectorsHash", appState.connectors.reduce(0) { $0 &* 31 &+ $1.hashValue }),
+        ] })
         let content = shellBody()
         let _ = noteBodyBuild(startedAt: bodyStartedAt)
         content
@@ -818,7 +821,12 @@ struct ChatShellPlaceholderPage: View {
 /// visibility leaf so a drawer motion does not re-run `ChatShellView.body`.
 @MainActor @Observable
 final class ChatSidebarBox {
-    var state = ChatSidebarState()
+    var state = ChatSidebarState() {
+        didSet { untrackedIsOpen = state.isOpen }
+    }
+    /// The same flag without a dependency (the drawer's one-shot initial
+    /// value, the body-cause probe).
+    @ObservationIgnored private(set) var untrackedIsOpen = false
 }
 
 /// The live bottom-bar tab, observed only by leaf views.

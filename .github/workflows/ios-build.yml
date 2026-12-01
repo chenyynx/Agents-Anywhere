@@ -72,12 +72,17 @@ on:
         description: "Run the on-device main-thread stack sampler gate (simulator)"
         type: boolean
         default: false
+      skip_test:
+        description: "Skip the unit-test job (only when the same commit already passed it; saves a macOS runner when capacity is short)"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
 
 jobs:
   test:
+    if: ${{ !inputs.skip_test }}
     runs-on: macos-26
     timeout-minutes: 45
     steps:
@@ -1171,7 +1176,9 @@ jobs:
     # A branch dispatch may opt into a build with `build: true`; that publishes
     # to its own `ipa-<branch>` tag and never touches `ipa-dev`, so a
     # half-finished branch can never clobber the dev line's installable IPA.
-    if: github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/feat/code-profile-beta' || inputs.build
+    # `skip_test` lets a dispatch whose commit already passed the tests build
+    # without waiting for a second macOS runner.
+    if: always() && (needs.test.result == 'success' || (inputs.skip_test && needs.test.result == 'skipped')) && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/feat/code-profile-beta' || inputs.build)
     runs-on: macos-26
     timeout-minutes: 90
     steps:

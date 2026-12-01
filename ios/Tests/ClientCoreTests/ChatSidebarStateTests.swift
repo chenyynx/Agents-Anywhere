@@ -71,6 +71,19 @@ import Testing
         #expect(closed.acceptsContentTouches && !closed.acceptsSidebarTouches)
     }
 
+    @Test func coreAnimationCardAcceptsAPageTapWhileClosing() {
+        // 2026-12-02: fast open→close then a tab tap needed a second tap.
+        let closing = DrawerInteractionState(isOpen: true, progress: 1, isAnimating: true, isDragging: false,
+                                             committedClosed: true, cardInCoreAnimation: true)
+        #expect(closing.acceptsContentTouches && !closing.acceptsSidebarTouches)
+        let dragging = DrawerInteractionState(isOpen: true, progress: 1, isAnimating: false, isDragging: true,
+                                              committedClosed: true, cardInCoreAnimation: true)
+        #expect(!dragging.acceptsContentTouches)
+        let opening = DrawerInteractionState(isOpen: false, progress: 0, isAnimating: true, isDragging: false,
+                                             committedClosed: false, cardInCoreAnimation: true)
+        #expect(!opening.acceptsContentTouches)
+    }
+
     @Test func interruptedAndUnsettledPansCannotActivateEitherSurface() {
         let states = [
             DrawerInteractionState(isOpen: true, progress: 1, isAnimating: true, isDragging: false),

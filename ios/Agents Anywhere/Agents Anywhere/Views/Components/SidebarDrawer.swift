@@ -287,7 +287,8 @@ private struct SidebarDrawerInteractive<
                 1
             )
             let interaction = DrawerInteractionState(isOpen: isOpen, progress: motion.restingProgress,
-                isAnimating: isAnimating, isDragging: dragStartProgress != nil)
+                isAnimating: isAnimating, isDragging: dragStartProgress != nil,
+                committedClosed: !committedOpen, cardInCoreAnimation: cardDriver.isAttached)
             let _ = cardDriver.noteRevealWidth(revealWidth)
 
             ZStack(alignment: .leading) {
@@ -306,7 +307,7 @@ private struct SidebarDrawerInteractive<
 
                 SidebarDrawerMainCard(
                     size: screenSize,
-                    isFullyClosed: interaction.acceptsContentTouches,
+                    isFullyClosed: !isOpen && !isAnimating && motion.restingProgress <= 0.001,
                     driver: cardDriver,
                     content: mainContent
                         .environment(\.sidebarDrawerCardDriver, cardDriver)
@@ -314,7 +315,7 @@ private struct SidebarDrawerInteractive<
                 .modifier(SidebarDrawerCardMotion(
                     motion: motion,
                     driver: cardDriver,
-                    isFullyClosed: interaction.acceptsContentTouches,
+                    isFullyClosed: !isOpen && !isAnimating && motion.restingProgress <= 0.001,
                     revealWidth: revealWidth
                 ))
                 .allowsHitTesting(interaction.acceptsContentTouches)

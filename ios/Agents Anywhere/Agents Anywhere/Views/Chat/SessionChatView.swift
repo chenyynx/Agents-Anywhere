@@ -41,7 +41,10 @@ struct SessionChatView: View, Equatable {
     @Environment(\.shellTabVisible) private var shellTabVisible
     @Environment(\.shellTabTransitionGate) private var shellTabTransitionGate
     private var shellTabTransitioning: Bool { shellTabTransitionGate?.isActive ?? false }
-    @Environment(\.sidebarDrawerIsTransitioning) private var sidebarDrawerIsTransitioning
+    /// The drawer's motion: a stable reference. Read only inside callbacks
+    /// (untracked `current…`), never in body, so a drawer flip does not
+    /// re-run this page.
+    @Environment(\.drawerMotion) private var drawerMotion
     @Environment(\.scenePhase) private var scenePhase
     /// The last visibility this page acted on; nil until the first onAppear.
     @State private var pageVisibility: Bool?
@@ -791,7 +794,8 @@ struct SessionChatView: View, Equatable {
             guard was, !pending, replayCueArmed else { return }
             replayCueArmed = false
             guard scenePhase == .active, shellTabVisible, !shellTabTransitioning,
-                  !sidebarDrawerIsTransitioning, HapticGate.statusAllowed() else { return }
+                  !(drawerMotion?.currentIsTransitioning ?? false),
+                  HapticGate.statusAllowed() else { return }
             replayCueTick &+= 1
         }
         .sensoryFeedback(.impact(weight: .light, intensity: 0.8), trigger: replayCueTick)

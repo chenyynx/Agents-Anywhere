@@ -21,7 +21,8 @@ private struct CompletionFeedback<Value: Equatable>: ViewModifier {
     let diagnostic: () -> [String: String]
     let condition: (Value, Value) -> Bool
     @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.sidebarDrawerIsTransitioning) private var drawerTransitioning
+    /// Stable reference; read untracked inside the change callback only.
+    @Environment(\.drawerMotion) private var drawerMotion
     /// A completion belongs to the page the reader is looking at. A hidden
     /// tab page keeps its view mounted and still sees the turn end; without
     /// this gate it would buzz from off screen (pp 2026-11-27).
@@ -39,7 +40,8 @@ private struct CompletionFeedback<Value: Equatable>: ViewModifier {
                 // A completion is a passive status cue: when the user just
                 // moved the drawer, its own haptic owns the engine and this
                 // one stays silent instead of colliding with it.
-                guard scenePhase == .active, !drawerTransitioning,
+                guard scenePhase == .active,
+                      !(drawerMotion?.currentIsTransitioning ?? false),
                       shellTabVisible, !shellTabTransitioning,
                       HapticGate.statusAllowed(),
                       condition(previous, current) else { return }

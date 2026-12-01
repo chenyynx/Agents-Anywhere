@@ -28,7 +28,12 @@ struct DiagnosticsLogSettingsView: View {
     @AppStorage(ShellTabPreferences.hiddenPauseKey) private var hiddenPause = true
     /// Tab-shell A/B switch (2026-12-01): off draws the phone shell without
     /// the persistent tab pages, everything else unchanged.
-    @AppStorage(ShellTabPreferences.tabsEnabledKey) private var shellTabs = true
+    /// Written through `ShellTabSettings` so the shell sees only real changes.
+    @State private var shellTabSettings = ShellTabSettings.shared
+    private var shellTabs: Binding<Bool> {
+        Binding(get: { shellTabSettings.tabsEnabled },
+                set: { shellTabSettings.setTabsEnabled($0) })
+    }
     @Environment(\.colorScheme) private var colorScheme
     @State private var days: [DiagnosticsDay] = []
     @State private var didLoad = false
@@ -54,7 +59,7 @@ struct DiagnosticsLogSettingsView: View {
             SettingsSection(footer: String(localized: "A/B test: off shows the chat without the bottom tab bar; nothing else changes. Compare the scroll.frame lines (tabsOn, hitches, worstMs, hostSet, tlBody) in today's log.")) {
                 SettingsToggleRow(icon: "anthropicon.chat",
                                   title: String(localized: "Bottom tab shell"),
-                                  isOn: $shellTabs)
+                                  isOn: shellTabs)
             }
 
             SettingsSection(footer: String(localized: "P0 probe: the keep-alive ladder runs continued processing → silent audio → coarse location. Start it, send the app to the background, then read the keepalive.* lines in today's log. Test only.")) {

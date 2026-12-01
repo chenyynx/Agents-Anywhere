@@ -46,12 +46,16 @@ struct ShellTabsView<ChatRoot: View>: View {
     /// A stable reference set once by the drawer; reading it never re-runs
     /// this body.
     @Environment(\.sidebarDrawerCardDriver) private var cardDriver
-    // The drawer's environment is NOT read here. Declaring it made every
-    // drawer pan begin/end re-run this body, and every run re-pushes the
+    /// The drawer's motion state: a stable reference set once by the drawer,
+    /// re-applied to the hosted pages. This body never reads its properties,
+    /// so a drawer flip never re-runs it (only the pages' leaf readers).
+    @Environment(\.drawerMotion) private var drawerMotion
+    // The drawer's presentation environment is NOT read here. Declaring it
+    // made every change re-run this body, and every run re-pushes the
     // hosting controller's whole root view (`ShellTabsHost.setContent`).
     // `ShellDrawerEnvironmentMirror` copies it into `drawerMirror` from a
     // leaf view, and `ShellDrawerEnvironmentReapply` re-applies it inside the
-    // hosted pages, so only the pages' own readers see the flip.
+    // hosted pages.
     @State private var drawerMirror = ShellDrawerMirror()
     @State private var transitionTask: Task<Void, Never>?
     /// True from a tab tap until the switch settles. Pages park data applies
@@ -92,6 +96,7 @@ struct ShellTabsView<ChatRoot: View>: View {
         .environment(recentPhotos)
         .environment(\.shellTabBarActive, true)
         .environment(\.shellTabTransitionGate, transitionGate)
+        .environment(\.drawerMotion, drawerMotion)
     }
 
     var body: some View {
@@ -105,6 +110,7 @@ struct ShellTabsView<ChatRoot: View>: View {
             onSelect: select
         )
         .background { ShellDrawerEnvironmentMirror(mirror: drawerMirror) }
+        .background { ShellDrawerMotionProbe(motion: drawerMotion) }
         .background {
             ShellTabSelectionObserver(selection: selection, onChange: tabDidChange)
         }
@@ -225,22 +231,19 @@ nonisolated struct ShellTabsRenderKey: Equatable, Sendable {
     var chatPane: ObjectIdentifier
 }
 
-/// The drawer's state for the hosted pages, outside the shell's body.
+/// The drawer's presentation for the hosted pages, outside the shell's body.
+/// (Motion lives in `DrawerMotionState`, a stable reference passed through.)
 @MainActor @Observable
 final class ShellDrawerMirror {
     var presentation: SidebarDrawerPresentation = .drawer
-    var obscuresDetail = false
-    var isTransitioning = false
 }
 
-/// Zero-size leaf that reads the drawer's environment and copies it into the
-/// mirror. Being a leaf, its invalidation re-runs only its own body, never the
-/// shell's.
+/// Zero-size leaf that reads the drawer's presentation environment and copies
+/// it into the mirror. Being a leaf, its invalidation re-runs only its own
+/// body, never the shell's.
 private struct ShellDrawerEnvironmentMirror: View {
     let mirror: ShellDrawerMirror
     @Environment(\.sidebarDrawerPresentation) private var presentation
-    @Environment(\.sidebarDrawerObscuresDetail) private var obscuresDetail
-    @Environment(\.sidebarDrawerIsTransitioning) private var isTransitioning
 
     var body: some View {
         Color.clear
@@ -250,11 +253,21 @@ private struct ShellDrawerEnvironmentMirror: View {
             .onChange(of: presentation, initial: true) { _, value in
                 if mirror.presentation != value { mirror.presentation = value }
             }
-            .onChange(of: obscuresDetail, initial: true) { _, value in
-                if mirror.obscuresDetail != value { mirror.obscuresDetail = value }
-            }
-            .onChange(of: isTransitioning, initial: true) { old, value in
-                if mirror.isTransitioning != value { mirror.isTransitioning = value }
+    }
+}
+
+/// Zero-size leaf that opens one `drawer.frame` window per drawer motion.
+/// It is the only shell-side reader of the motion state's tracked
+/// `isTransitioning`, so a flip re-runs this leaf only.
+private struct ShellDrawerMotionProbe: View {
+    let motion: DrawerMotionState?
+
+    var body: some View {
+        Color.clear
+            .frame(width: 0, height: 0)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+            .onChange(of: motion?.isTransitioning ?? false, initial: true) { old, value in
                 // The drawer had no frame measurement (b1887 log: three
                 // drawer session switches, nothing recorded). One
                 // `drawer.frame` window per drawer motion, same fields as
@@ -262,7 +275,7 @@ private struct ShellDrawerEnvironmentMirror: View {
                 // motion started from.
                 if value, !old {
                     TabSwitchProbe.shared.begin(
-                        tab: obscuresDetail ? "close" : "open",
+                        tab: (motion?.currentObscuresDetail ?? false) ? "close" : "open",
                         kind: "drawer.frame")
                 }
             }
@@ -270,9 +283,8 @@ private struct ShellDrawerEnvironmentMirror: View {
 }
 
 /// Inside the hosting root (which does not inherit the SwiftUI ancestry's
-/// environment): re-applies the drawer's values to the pages. A mirror change
-/// re-runs this body only; the pages' unchanged inputs are diffed away and
-/// only the views that read the drawer keys update.
+/// environment): re-applies the drawer's presentation to the pages. A mirror
+/// change re-runs this body only.
 private struct ShellDrawerEnvironmentReapply<Content: View>: View {
     let mirror: ShellDrawerMirror
     @ViewBuilder let content: () -> Content
@@ -280,8 +292,6 @@ private struct ShellDrawerEnvironmentReapply<Content: View>: View {
     var body: some View {
         content()
             .environment(\.sidebarDrawerPresentation, mirror.presentation)
-            .environment(\.sidebarDrawerObscuresDetail, mirror.obscuresDetail)
-            .environment(\.sidebarDrawerIsTransitioning, mirror.isTransitioning)
     }
 }
 

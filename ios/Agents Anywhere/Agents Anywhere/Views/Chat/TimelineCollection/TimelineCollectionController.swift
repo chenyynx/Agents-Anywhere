@@ -614,6 +614,25 @@ final class TimelineCollectionController: UIViewController {
         // width/typography re-key of the same content (rotation does
         // not reconfigure the cell) is still accepted. The Chat rows
         // keep the controller polling path.
+        // One slow measure/layout pass of this row (>= 16 ms, shared
+        // 250 ms throttle across cells): names the row behind a dropped
+        // frame from an exported log.
+        cell.onCostReport = { [weak self] source, measure, layoutSeconds, height, width in
+            guard let self else { return }
+            var detail = ["item": item.itemID,
+                          "source": source,
+                          "measureMs": String(format: "%.1f", measure * 1000),
+                          "layoutMs": String(format: "%.1f", layoutSeconds * 1000),
+                          "height": String(format: "%.1f", height),
+                          "width": String(format: "%.1f", width)]
+            let suppressed = TimelineHostingCell.suppressedCostReports
+            if suppressed > 0 { detail["suppressed"] = String(suppressed) }
+            ClientDiagnosticsLog.shared.record(
+                kind: "timeline.cell.cost",
+                sessionID: self.diagnosticSessionID,
+                detail: detail,
+                dedupe: false)
+        }
         if reportsContentHeight {
             let reportKey = content.heightKey(for: item, width: columnWidth)
             let reportSignature = content.contentSignature(for: item)

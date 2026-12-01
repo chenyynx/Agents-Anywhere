@@ -18,14 +18,54 @@ final class TimelineHostingCell: UICollectionViewCell {
     /// render window. This is the one number that answers "how long does a
     /// newly visible message row cost before it can be drawn".
     private var probeConfiguredAt: TimeInterval = 0
+#endif
+
+    // MARK: - timeline.cell.cost
+
+    /// One slow cell pass (measure or layout of at least `costThreshold`):
+    /// (source "measure"|"layout", measure seconds, layout seconds, height,
+    /// width). The controller turns it into a `timeline.cell.cost` line.
+    var onCostReport: ((String, CFTimeInterval, CFTimeInterval, CGFloat, CGFloat) -> Void)?
+    /// A pass at or above one 60 Hz frame is worth naming.
+    static let costThreshold: CFTimeInterval = 0.016
+    /// Shared across cells: at most one line per `costInterval`. A burst of
+    /// slow cells (a reconfigure of every visible row) writes one line, not
+    /// one per row; the suppressed count rides on the next line.
+    static let costInterval: CFTimeInterval = 0.25
+    private static var lastCostReportAt: CFTimeInterval = 0
+    private(set) static var suppressedCostReports = 0
+    /// The latest measure/layout durations of this configuration.
+    private var lastMeasureSeconds: CFTimeInterval = 0
+    private var lastLayoutSeconds: CFTimeInterval = 0
+
+    private func noteCost(source: String) {
+        guard let onCostReport else { return }
+        let now = CACurrentMediaTime()
+        guard now - Self.lastCostReportAt >= Self.costInterval else {
+            Self.suppressedCostReports &+= 1
+            return
+        }
+        Self.lastCostReportAt = now
+        onCostReport(source, lastMeasureSeconds, lastLayoutSeconds,
+                     bounds.height, bounds.width)
+        Self.suppressedCostReports = 0
+    }
 
     /// SwiftUI hosting layout runs inside this call, off the scroll callback
     /// stack. Timing it is how the probe tells a UIKit/SwiftUI layout stall
-    /// apart from a stall in the controller's own passes.
+    /// apart from a stall in the controller's own passes, and how release
+    /// builds name a slow row (`timeline.cell.cost`).
     override func layoutSubviews() {
-        let probeStart = CACurrentMediaTime()
+        let layoutStart = CACurrentMediaTime()
+#if AA_TIMELINE_PROBE
+        let probeStart = layoutStart
         TimelineProbeStore.shared.enterSection("cell.hostingLayout")
+#endif
         super.layoutSubviews()
+        let layoutSeconds = CACurrentMediaTime() - layoutStart
+        lastLayoutSeconds = layoutSeconds
+        if layoutSeconds >= Self.costThreshold { noteCost(source: "layout") }
+#if AA_TIMELINE_PROBE
         let probeLayout = CACurrentMediaTime() - probeStart
         TimelineProbeStore.shared.noteStage("cell.hostingLayout", seconds: probeLayout)
         // Short rows are the tool/status rows the device reports as one drop
@@ -41,8 +81,8 @@ final class TimelineHostingCell: UICollectionViewCell {
                                                         since: probeConfiguredAt)
             probeConfiguredAt = 0
         }
-    }
 #endif
+    }
 
     /// The hosting content's laid-out height, in row coordinates, already
     /// rounded up. This **is** the measurement: the official row wraps its
@@ -192,6 +232,9 @@ final class TimelineHostingCell: UICollectionViewCell {
         onContentHeightReport = nil
         onContentOverflowReport = nil
         lastOverflowReportAt = 0
+        onCostReport = nil
+        lastMeasureSeconds = 0
+        lastLayoutSeconds = 0
     }
 
     /// A geometry report taller than the cell's current frame means the row is
@@ -249,6 +292,11 @@ final class TimelineHostingCell: UICollectionViewCell {
             copy.size.height = seed
             return copy
         }
-        return super.preferredLayoutAttributesFitting(layoutAttributes)
+        let measureStart = CACurrentMediaTime()
+        let fitted = super.preferredLayoutAttributesFitting(layoutAttributes)
+        let measureSeconds = CACurrentMediaTime() - measureStart
+        lastMeasureSeconds = measureSeconds
+        if measureSeconds >= Self.costThreshold { noteCost(source: "measure") }
+        return fitted
     }
 }

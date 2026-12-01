@@ -34,8 +34,13 @@ struct TimelineChatTimelineView: View, Equatable {
     /// source stops with the app), so a background return resumes instead of
     /// jumping to the end.
     @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.sidebarDrawerIsTransitioning) private var sidebarIsTransitioning
-    @Environment(\.sidebarDrawerObscuresDetail) private var sidebarObscuresDetail
+    /// The drawer's motion: a stable reference. This body never reads its
+    /// tracked properties (that re-ran it 2–8 times per drawer motion); the
+    /// suspension leaf below observes it, and closures read the untracked
+    /// `current…` copies.
+    @Environment(\.drawerMotion) private var drawerMotion
+    /// Untracked: for closures (haptic gates, diagnostics) only.
+    private var sidebarIsTransitioning: Bool { drawerMotion?.currentIsTransitioning ?? false }
     /// The tab switch window (shell). Parking applies here is what keeps a
     /// refresh from stacking on the system transition (b1668: 300–570 ms).
     @Environment(\.shellTabTransitionGate) private var shellTabTransitionGate
@@ -105,9 +110,6 @@ struct TimelineChatTimelineView: View, Equatable {
 
     private var hasInteractions: Bool {
         model.session.notices.notices.contains { $0.isVisible && $0.notice.type == "interaction" }
-    }
-    private var navigationIsSuspended: Bool {
-        sidebarIsTransitioning || sidebarObscuresDetail || shellTabTransitioning
     }
     /// The reveal advances only while the page is on screen and the app is
     /// frontmost; a hidden page or a backgrounded app freezes it and resumes
@@ -230,7 +232,9 @@ struct TimelineChatTimelineView: View, Equatable {
                 | (model.session.localOlderAvailable ? 4 : 0) | (model.session.isLoadingHistory ? 8 : 0)),
             ("visible", shellTabVisible ? 1 : 0),
             ("gate", shellTabTransitioning ? 1 : 0),
-            ("drawer", (sidebarIsTransitioning ? 1 : 0) | (sidebarObscuresDetail ? 2 : 0)),
+            // Untracked read: counts a drawer flip only when something else
+            // re-ran this body across it; drawer motion itself no longer does.
+            ("drawer", drawerMotion?.untrackedBits ?? 0),
             ("scene", scenePhase.hashValue),
             ("inset", Int(safeAreaInsets.bottom * 10) &+ Int(safeAreaInsets.top * 10) &* 31),
             ("type", Int(typography.body * 100)),
@@ -319,8 +323,14 @@ struct TimelineChatTimelineView: View, Equatable {
                 // re-check the latest edge once the opening read is done.
                 bridge.updateHistoryAvailability()
             }
-            .onChange(of: navigationIsSuspended, initial: true) { _, suspended in
-                bridge.setNavigationSuspended(suspended)
+            // Drawer motion/cover and the tab switch window suspend the
+            // timeline's navigation. Observed in a zero-size leaf so a drawer
+            // flip re-runs that leaf only, never this body.
+            .background {
+                TimelineNavigationSuspensionObserver(
+                    drawerMotion: drawerMotion,
+                    tabGate: shellTabTransitionGate,
+                    onChange: { [bridge] suspended in bridge.setNavigationSuspended(suspended) })
             }
             // Reveal progress (official `RevealDriver`): advance only while
             // this page is on screen, freeze while hidden or switching, and
@@ -1146,6 +1156,26 @@ final class TimelineChatBridge: ObservableObject {
     }
 }
 
+
+/// Zero-size leaf that turns drawer motion/cover and the tab switch window into
+/// the timeline's navigation suspension. It owns the observation of the
+/// drawer's tracked state, so a flip re-runs only this body.
+private struct TimelineNavigationSuspensionObserver: View {
+    let drawerMotion: DrawerMotionState?
+    let tabGate: ShellTabTransitionGate?
+    let onChange: (Bool) -> Void
+
+    var body: some View {
+        let suspended = (drawerMotion?.isTransitioning ?? false)
+            || (drawerMotion?.obscuresDetail ?? false)
+            || (tabGate?.isActive ?? false)
+        Color.clear
+            .frame(width: 0, height: 0)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+            .onChange(of: suspended, initial: true) { _, value in onChange(value) }
+    }
+}
 
 /// Names the input that re-ran `TimelineChatTimelineView.body`.
 ///

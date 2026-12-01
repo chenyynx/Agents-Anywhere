@@ -38,7 +38,9 @@ struct ChatShellView: View {
     /// Owns the chat tab's session model outside the tab page, like the
     /// official SessionRegistry keeps the store alive across tab switches.
     @State private var chatPane = ChatPaneStore()
-    @AppStorage(ShellTabPreferences.tabsEnabledKey) private var shellTabsEnabled = true
+    /// The tab-shell switch. Not `@AppStorage`: that re-ran this body on every
+    /// tab switch with the value unchanged (see `ShellTabSettings`).
+    private var shellTabsEnabled: Bool { ShellTabSettings.shared.tabsEnabled }
 
     private var selection: ChatShellSelection {
         get { appState.chatSelection }

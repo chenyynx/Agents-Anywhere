@@ -27,8 +27,10 @@ enum ChatLayoutDiagnostics {
 private struct ChatLayoutTrace: ViewModifier {
     let name: String
     let state: String
-    @Environment(\.sidebarDrawerIsTransitioning) private var transitioning
-    @Environment(\.sidebarDrawerObscuresDetail) private var obscured
+    @Environment(\.drawerMotion) private var drawerMotion
+    /// Untracked reads: the closures below run outside any body.
+    private var transitioning: Bool { drawerMotion?.currentIsTransitioning ?? false }
+    private var obscured: Bool { drawerMotion?.currentObscuresDetail ?? false }
     private static let log = Logger(subsystem: "agents.anywhere", category: "drawer-layout")
 
     func body(content: Content) -> some View {

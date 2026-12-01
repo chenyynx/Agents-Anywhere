@@ -220,6 +220,9 @@ private struct SidebarDrawerInteractive<
     @State private var animationGeneration = 0
     @State private var isAnimating = false
     @State private var feedbackTrigger = 0
+    /// Moves the card in Core Animation once a UIKit host inside the card
+    /// attaches (see `SidebarDrawerCardDriver`).
+    @State private var cardDriver = SidebarDrawerCardDriver()
     /// The last open/closed target this drawer committed. `isOpen` is
     /// published one main-queue turn after the spring lands, so a fast
     /// open→close leaves the binding stale and made the close gesture look
@@ -254,6 +257,7 @@ private struct SidebarDrawerInteractive<
             )
             let interaction = DrawerInteractionState(isOpen: isOpen, progress: motion.restingProgress,
                 isAnimating: isAnimating, isDragging: dragStartProgress != nil)
+            let _ = cardDriver.noteRevealWidth(revealWidth)
 
             ZStack(alignment: .leading) {
                 drawerSidebarBackground
@@ -272,10 +276,13 @@ private struct SidebarDrawerInteractive<
                 SidebarDrawerMainCard(
                     size: screenSize,
                     isFullyClosed: interaction.acceptsContentTouches,
+                    driver: cardDriver,
                     content: mainContent
+                        .environment(\.sidebarDrawerCardDriver, cardDriver)
                 )
                 .modifier(SidebarDrawerCardMotion(
                     motion: motion,
+                    driver: cardDriver,
                     isFullyClosed: interaction.acceptsContentTouches,
                     revealWidth: revealWidth
                 ))
@@ -342,6 +349,7 @@ private struct SidebarDrawerInteractive<
             .onChange(of: isOpen) { _, newValue in
                 synchronizeProgress(with: newValue)
             }
+            .onAppear { cardDriver.move(toProgress: motion.progress) }
         }
         .ignoresSafeArea()
         .environment(\.sidebarDrawerPresentation, .drawer)
@@ -373,6 +381,14 @@ private struct SidebarDrawerInteractive<
 
     private func beginDirectionalPan() {
         animationGeneration &+= 1
+        // A pan that catches the card mid-settle starts where the card is on
+        // screen, not at the settle's target (the model value).
+        if let onScreen = cardDriver.interrupt() {
+            var transaction = Transaction(animation: nil)
+            transaction.disablesAnimations = true
+            withTransaction(transaction) { motion.move(to: onScreen) }
+            isAnimating = false
+        }
         dragStartProgress = motion.progress
         #if AA_TIMELINE_PROBE
         TimelineProbeStore.shared.noteDrawerIntent("drag")
@@ -395,6 +411,7 @@ private struct SidebarDrawerInteractive<
         withTransaction(transaction) {
             motion.move(to: next)
         }
+        cardDriver.move(toProgress: next)
     }
 
     private func endDirectionalPan(
@@ -589,6 +606,7 @@ private struct SidebarDrawerInteractive<
 
             isAnimating = false
             motion.move(to: target)
+            if !cardDriver.isAttached { cardDriver.move(toProgress: target) }
 
             // Publishing `isOpen` rebuilds the page body (session list,
             // environment flips, timeline chain) in the frame the spring
@@ -613,7 +631,20 @@ private struct SidebarDrawerInteractive<
             withTransaction(transaction) {
                 motion.move(to: target)
             }
+            cardDriver.move(toProgress: target)
             completion()
+        } else if cardDriver.isAttached {
+            // The card springs in the render server; SwiftUI only animates
+            // the sidebar shade with the same spring. The UIKit spring's end
+            // is the settle's completion.
+            withAnimation(.interpolatingSpring(
+                Spring(response: 0.2, dampingRatio: 1.0),
+                initialVelocity: initialVelocity)) {
+                motion.move(to: target)
+            }
+            cardDriver.animate(toProgress: target, initialVelocity: initialVelocity) {
+                completion()
+            }
         } else {
             withAnimation(
                 .interpolatingSpring(
@@ -784,9 +815,21 @@ private struct SidebarDrawerSidebar<Header: View, Content: View>: View {
 private struct SidebarDrawerMainCard<Content: View>: View {
     let size: CGSize
     let isFullyClosed: Bool
+    let driver: SidebarDrawerCardDriver
     let content: Content
 
     var body: some View {
+        if driver.isAttached {
+            // The UIKit surface draws the fill and clips the corners.
+            content
+                .frame(width: size.width, height: size.height)
+                .contentShape(SidebarDrawerCardShape.shape(isFullyClosed: isFullyClosed))
+        } else {
+            swiftUICard
+        }
+    }
+
+    @ViewBuilder private var swiftUICard: some View {
         // The card is the official full-window rounded rectangle: the same
         // display-radius corners at every offset, clipped once with the
         // drawer surface so the screen corners always match (pp 2026-11-01).
@@ -830,7 +873,7 @@ private struct CardSeamLine: Shape {
 
 /// The display's own corner radius. UIKit exposes it on the screen; the
 /// fallback is the common Pro/Plus radius so a missing key still rounds.
-private enum SidebarDrawerScreenCorner {
+enum SidebarDrawerScreenCorner {
     static var radius: CGFloat {
 #if canImport(UIKit)
         let screen = UIScreen.main
@@ -895,6 +938,7 @@ private enum SidebarDrawerCardShape {
 
 private struct SidebarDrawerCardMotion: ViewModifier {
     let motion: SidebarDrawerMotion
+    let driver: SidebarDrawerCardDriver
     let isFullyClosed: Bool
     let revealWidth: CGFloat
 
@@ -911,6 +955,17 @@ private struct SidebarDrawerCardMotion: ViewModifier {
     }
 
     func body(content: Content) -> some View {
+        if driver.isAttached {
+            // Translation, seam and shadow live on the UIKit surface; this
+            // body must not read `motion.progress`, or every spring frame
+            // would re-run it.
+            content
+        } else {
+            swiftUIMotion(content: content)
+        }
+    }
+
+    @ViewBuilder private func swiftUIMotion(content: Content) -> some View {
         let progress = motion.progress
         let screenShape = SidebarDrawerCardShape.shape(isFullyClosed: isFullyClosed)
 
@@ -1012,15 +1067,22 @@ private var drawerSidebarBackground: Color {
 #endif
 }
 
-/// Content card surface: #F9F9F7 light, #151515 dark (pixel samples).
-private var drawerCardBackground: Color {
 #if canImport(UIKit)
-    Color(uiColor: UIColor { traits in
+enum SidebarDrawerPalette {
+    /// Content card surface: #F9F9F7 light, #151515 dark (pixel samples).
+    static let cardUIColor = UIColor { traits in
         traits.userInterfaceStyle == .dark
             ? UIColor(white: 21.0 / 255.0, alpha: 1)
             : UIColor(red: 249.0 / 255.0, green: 249.0 / 255.0,
                       blue: 247.0 / 255.0, alpha: 1)
-    })
+    }
+}
+#endif
+
+/// Content card surface: #F9F9F7 light, #151515 dark (pixel samples).
+private var drawerCardBackground: Color {
+#if canImport(UIKit)
+    Color(uiColor: SidebarDrawerPalette.cardUIColor)
 #elseif canImport(AppKit)
     Color(nsColor: .windowBackgroundColor)
 #else

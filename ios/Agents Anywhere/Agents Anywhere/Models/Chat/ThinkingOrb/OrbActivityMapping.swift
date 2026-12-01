@@ -58,38 +58,68 @@ extension SessionChatModel {
             return cached.value
         }
         let fresh = session.runtime.isFresh
-        let items = timeline.rows.map(\.value)
-        // Sub-agent child rows never drive the main turn's phase. Their
-        // running tools/thinking otherwise pin the page to `usingTool` /
-        // `thinking`, which hides the main agent's own tool cue and leaks the
-        // child's thinking into the working row (pp 2026-11-16). The capsule
-        // count still reads the full window: the cards are top-level rows.
-        let mainItems = items.filter { SubAgentProgress.parentItemID($0) == nil }
-        // A running Agent dispatch is a tool row whose status stays `running`
-        // for the whole subagent lifetime (connector `agent_calls.py`:
-        // task events keep the card "running" until a terminal frame). Counting
-        // it as the main turn's tool work pins `ChatTurnPhase` at `usingTool`
-        // for the entire run, so the main agent's own tool calls never change
-        // the phase and never play their cue (pp device, 2026-11-16, b1258).
-        // The orb's own table already prefers `parallelWork` while a card runs,
-        // so dropping the dispatch row leaves the orb unchanged.
-        let mainToolIsActive = mainItems.contains {
-            TimelineEntryPresentation.isToolKindItem($0) && $0.status.isActive
-                && !SubAgentProgress.isAgentCall($0)
+        // One pass over the window, no copies of the whole row array
+        // (b1891 stacks: every streaming flush missed this cache and the
+        // old shape mapped ~3000 rows, keyed them into a dictionary and
+        // sorted them by string id just to count running SubAgents — inside
+        // the page body, during drawer motion and scrolling).
+        //
+        // Same predicates as before, ordered cheapest first: only Agent
+        // cards reach the capsule (its count reads nothing else), and only
+        // rows that can be active reach the parent lookup.
+        var agentItems: [V2TimelineItem] = []
+        var mainToolIsActive = false
+        var hasActiveCompactItem = false
+        var isStreamingAssistantText = false
+        var hasActiveReasoningItem = false
+        for row in timeline.rows {
+            let item = row.value
+            let isAgentCall = SubAgentProgress.isAgentCall(item)
+            if isAgentCall { agentItems.append(item) }
+            let statusActive = item.status.isActive
+            let compactType = item.type == .system || item.type == .marker
+            guard statusActive || compactType else { continue }
+            // Sub-agent child rows never drive the main turn's phase. Their
+            // running tools/thinking otherwise pin the page to `usingTool` /
+            // `thinking`, which hides the main agent's own tool cue and leaks
+            // the child's thinking into the working row (pp 2026-11-16).
+            guard SubAgentProgress.parentItemID(item) == nil else { continue }
+            // A running Agent dispatch stays `running` for the whole
+            // subagent lifetime; counting it as the main turn's tool work
+            // pinned `ChatTurnPhase` at `usingTool` (pp device 2026-11-16,
+            // b1258). The orb already prefers `parallelWork` while a card runs.
+            if !mainToolIsActive, statusActive, !isAgentCall,
+               TimelineEntryPresentation.isToolKindItem(item) {
+                mainToolIsActive = true
+            }
+            if !hasActiveCompactItem, compactType,
+               TimelineEntryPresentation.isCompactItem(item),
+               TimelineEntryPresentation.isActiveCompactItem(item) {
+                hasActiveCompactItem = true
+            }
+            if !isStreamingAssistantText,
+               item.status == .pending || item.status == .running,
+               item.type == .message, item.role == .assistant {
+                isStreamingAssistantText = true
+            }
+            if !hasActiveReasoningItem, statusActive, item.isReasoning {
+                hasActiveReasoningItem = true
+            }
         }
+        // The capsule count reads the full window: the cards are top-level
+        // rows. Only Agent cards affect it, so the window is narrowed to them.
+        let runningSubagentCount = SubAgentProgress.topLevelCards(
+            in: SubAgentProgress.capsuleItems(inWindow: agentItems,
+                                              activeCards: session.activeAgentCards))
+            .filter { $0.phase.isActive }.count
         let value = OrbActivitySignals(
             status: fresh ? session.runtime.state?.status : nil,
             hasRespondableNotice: session.notices.visibleNotices.contains { $0.canRespond(fresh: fresh) },
-            runningSubagentCount: SubAgentProgress.capsuleState(
-                inWindow: items, activeCards: session.activeAgentCards).runningCount,
+            runningSubagentCount: runningSubagentCount,
             hasActiveToolItem: mainToolIsActive,
-            hasActiveCompactItem: mainItems.contains {
-                TimelineEntryPresentation.isCompactItem($0) && TimelineEntryPresentation.isActiveCompactItem($0)
-            },
-            isStreamingAssistantText: mainItems.contains {
-                ($0.status == .pending || $0.status == .running) && $0.type == .message && $0.role == .assistant
-            },
-            hasActiveReasoningItem: mainItems.contains { $0.isReasoning && $0.status.isActive })
+            hasActiveCompactItem: hasActiveCompactItem,
+            isStreamingAssistantText: isStreamingAssistantText,
+            hasActiveReasoningItem: hasActiveReasoningItem)
         orbSignalsCache = (key, value)
         return value
     }

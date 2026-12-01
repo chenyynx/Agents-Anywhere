@@ -19,6 +19,9 @@ struct ShellTabsHost<Content: View>: UIViewControllerRepresentable {
     /// on the live tab and a switch never calls `updateUIViewController`.
     let initialSelection: ShellTab
     let handle: ShellTabBarHandle
+    /// The drawer's card driver, when this host sits in the drawer's card:
+    /// the host's surface then carries the card's motion in Core Animation.
+    var cardDriver: SidebarDrawerCardDriver? = nil
     let onSelect: (ShellTab) -> Void
 
     func makeUIViewController(context: Context) -> ShellTabsHostController<Content> {
@@ -26,6 +29,14 @@ struct ShellTabsHost<Content: View>: UIViewControllerRepresentable {
         controller.onSelect = onSelect
         controller.setSelection(initialSelection)
         handle.setSelection = { [weak controller] tab in controller?.setSelection(tab) }
+        if let cardDriver {
+            // After this update pass: attaching flips an observed flag.
+            DispatchQueue.main.async { [weak controller] in
+                guard let controller else { return }
+                controller.loadViewIfNeeded()
+                cardDriver.attach(controller.cardSurface)
+            }
+        }
         return controller
     }
 
@@ -39,6 +50,9 @@ struct ShellTabsHost<Content: View>: UIViewControllerRepresentable {
 final class ShellTabsHostController<Content: View>: UIViewController, UITabBarDelegate {
     private let hosting: UIHostingController<Content>
     private let bar = UITabBar(frame: .zero)
+    /// The drawer card's UIKit surface: fill, corners, seam, shadow and the
+    /// drawer's translation. Pages and bar ride inside it.
+    let cardSurface = SidebarDrawerCardSurfaceView()
     private var barHeight: NSLayoutConstraint?
     var onSelect: ((ShellTab) -> Void)?
 
@@ -55,15 +69,20 @@ final class ShellTabsHostController<Content: View>: UIViewController, UITabBarDe
         super.viewDidLoad()
         view.backgroundColor = .clear
 
+        cardSurface.frame = view.bounds
+        cardSurface.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        view.addSubview(cardSurface)
+        let container = cardSurface.contentView
+
         addChild(hosting)
         hosting.view.translatesAutoresizingMaskIntoConstraints = false
         hosting.view.backgroundColor = .clear
-        view.addSubview(hosting.view)
+        container.addSubview(hosting.view)
         NSLayoutConstraint.activate([
-            hosting.view.topAnchor.constraint(equalTo: view.topAnchor),
-            hosting.view.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            hosting.view.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            hosting.view.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            hosting.view.topAnchor.constraint(equalTo: container.topAnchor),
+            hosting.view.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            hosting.view.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            hosting.view.bottomAnchor.constraint(equalTo: container.bottomAnchor),
         ])
         hosting.didMove(toParent: self)
         // The pages clear the bar exactly like they cleared the system tab
@@ -81,7 +100,7 @@ final class ShellTabsHostController<Content: View>: UIViewController, UITabBarDe
                     .withRenderingMode(.alwaysTemplate),
                 tag: ShellTab.allCases.firstIndex(of: tab) ?? 0)
         }
-        view.addSubview(bar)
+        container.addSubview(bar)
         // The bar spans the screen bottom like the system one: its items
         // occupy the top 49 pt and its own safe area covers the home
         // indicator. Pinning it above the home indicator instead clipped the
@@ -91,9 +110,9 @@ final class ShellTabsHostController<Content: View>: UIViewController, UITabBarDe
             equalToConstant: ShellTabBarMetrics.contentHeight)
         barHeight = height
         NSLayoutConstraint.activate([
-            bar.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            bar.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            bar.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            bar.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            bar.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            bar.bottomAnchor.constraint(equalTo: container.bottomAnchor),
             height,
         ])
     }

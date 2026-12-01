@@ -35,6 +35,9 @@ struct ShellTabsView<ChatRoot: View>: View {
     // drawer's suspension keys silently fall back to false.
     @Environment(AppState.self) private var appState
     @Environment(RecentPhotosLoader.self) private var recentPhotos: RecentPhotosLoader?
+    /// A stable reference set once by the drawer; reading it never re-runs
+    /// this body.
+    @Environment(\.sidebarDrawerCardDriver) private var cardDriver
     // The drawer's environment is NOT read here. Declaring it made every
     // drawer pan begin/end re-run this body, and every run re-pushes the
     // hosting controller's whole root view (`ShellTabsHost.setContent`).
@@ -89,6 +92,7 @@ struct ShellTabsView<ChatRoot: View>: View {
             content: pages,
             initialSelection: selection.initialTabUntracked,
             handle: barHandle,
+            cardDriver: cardDriver,
             onSelect: select
         )
         .background { ShellDrawerEnvironmentMirror(mirror: drawerMirror) }

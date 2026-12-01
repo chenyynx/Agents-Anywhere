@@ -72,48 +72,8 @@ private struct SidebarDrawerPresentationKey: EnvironmentKey {
     static let defaultValue = SidebarDrawerPresentation.drawer
 }
 
-/// The drawer's motion for the pages it covers: one reference per drawer,
-/// injected once, whose identity never changes.
-///
-/// Replaces the `sidebarDrawerObscuresDetail` / `sidebarDrawerIsTransitioning`
-/// environment `Bool`s. Every flip of those invalidated every view that
-/// declared them — the timeline host and the session page body among them —
-/// 2–8 times per drawer open/close (b1900 `timeline.body.cause drawer`). Now
-/// only code that reads the tracked properties observes a flip:
-///
-/// - leaf views that render from it read `isTransitioning` / `obscuresDetail`
-///   in their own small body;
-/// - big bodies (the timeline host, the session page) must not read the
-///   tracked properties in `body` at all. Callbacks read `current…`, which is
-///   `@ObservationIgnored`, so no dependency forms even when a closure runs
-///   inside an update pass.
-@MainActor @Observable
-final class DrawerMotionState {
-    /// True while the drawer moves (pan, settle, column animation).
-    private(set) var isTransitioning = false
-    /// True while the drawer covers the page at all (open or resting > 0).
-    private(set) var obscuresDetail = false
-    /// Untracked copies for callbacks and diagnostics.
-    @ObservationIgnored private(set) var currentIsTransitioning = false
-    @ObservationIgnored private(set) var currentObscuresDetail = false
-
-    /// Bits for body-cause probes: 1 = transitioning, 2 = obscures. Untracked.
-    var untrackedBits: Int {
-        (currentIsTransitioning ? 1 : 0) | (currentObscuresDetail ? 2 : 0)
-    }
-
-    /// Writes only on a real change, so an unchanged value notifies nobody.
-    func update(isTransitioning: Bool? = nil, obscuresDetail: Bool? = nil) {
-        if let isTransitioning {
-            currentIsTransitioning = isTransitioning
-            if self.isTransitioning != isTransitioning { self.isTransitioning = isTransitioning }
-        }
-        if let obscuresDetail {
-            currentObscuresDetail = obscuresDetail
-            if self.obscuresDetail != obscuresDetail { self.obscuresDetail = obscuresDetail }
-        }
-    }
-}
+// `DrawerMotionState` lives in Models/Chat/DrawerMotionState.swift (ClientCore,
+// unit-tested).
 
 private struct DrawerMotionStateKey: EnvironmentKey {
     static let defaultValue: DrawerMotionState? = nil
@@ -428,12 +388,11 @@ private struct SidebarDrawerInteractive<
         // One stable reference instead of two environment Bools: a flip
         // re-runs only the views that read the tracked properties.
         .environment(\.drawerMotion, drawerMotion)
-        .onChange(of: isOpen || motion.restingProgress > 0, initial: true) { _, covered in
-            drawerMotion.update(obscuresDetail: covered)
-        }
-        .onChange(of: isAnimating || dragStartProgress != nil
-                  || motion.restingProgress != (isOpen ? 1 : 0), initial: true) { _, moving in
-            drawerMotion.update(isTransitioning: moving)
+        .onChange(of: DrawerMotionInputs(isOpen: isOpen, restingProgress: motion.restingProgress,
+                                         isAnimating: isAnimating,
+                                         isDragging: dragStartProgress != nil),
+                  initial: true) { _, inputs in
+            drawerMotion.apply(inputs)
         }
 #if AA_TIMELINE_PROBE
         // The drawer's motion is not a collection-view scroll phase; tell the

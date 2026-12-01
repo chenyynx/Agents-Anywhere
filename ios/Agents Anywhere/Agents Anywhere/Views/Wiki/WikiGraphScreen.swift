@@ -84,6 +84,16 @@ struct WikiGraphInfoPanel: View {
                     .foregroundStyle(WikiStyle.secondary(scheme))
             }
         }
+        Toggle(isOn: $sim.twistOn) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text("双指旋转")
+                    .font(WikiStyle.font(14))
+                    .foregroundStyle(WikiStyle.ink(scheme))
+                Text("开启后双指扭动可转动图谱，松手会慢慢停下")
+                    .font(WikiStyle.font(12))
+                    .foregroundStyle(WikiStyle.secondary(scheme))
+            }
+        }
         if dark {
             Toggle(isOn: Binding(get: { sim.nebulaOn }, set: { sim.setNebula($0) })) {
                 VStack(alignment: .leading, spacing: 1) {
@@ -445,7 +455,7 @@ struct WikiGraphRelatedSheet: View {
                                         .foregroundStyle(WikiStyle.ink(scheme))
                                         .lineLimit(1)
                                     Spacer(minLength: 8)
-                                    Text(WikiGraphBuilder.topicDisplayName(sim.topics[sim.topic[i]].name))
+                                    Text(WikiGraphBuilder.topicDisplayName(sim.topics.indices.contains(sim.topic[i]) ? sim.topics[sim.topic[i]].name : ""))
                                         .font(WikiStyle.font(12))
                                         .foregroundStyle(WikiStyle.secondary(scheme))
                                         .lineLimit(1)

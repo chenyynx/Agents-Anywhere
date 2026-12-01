@@ -27976,6 +27976,40 @@
           }
         }
       }
+    },
+    "双指旋转" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Two-finger rotation"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "双指旋转"
+          }
+        }
+      }
+    },
+    "开启后双指扭动可转动图谱，松手会慢慢停下" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Turn the graph with two fingers; it coasts to a stop when you let go."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "开启后双指扭动可转动图谱，松手会慢慢停下"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

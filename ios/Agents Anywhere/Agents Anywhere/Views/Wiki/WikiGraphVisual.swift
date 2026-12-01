@@ -1,11 +1,12 @@
 import Combine
+import CoreMotion
 import SwiftUI
 import UIKit
 
 // Wiki relationship graph — visual layer, ported from the final
 // "Wiki 关系图谱 动态预览" Page (graph-cosmos.html) and adapted to AA:
 // optional selection, infinite canvas (0.12–8× zoom around the graph
-// centre, unbounded pan at any zoom), no two-finger rotation, and
+// centre, unbounded pan at any zoom), two-finger twist (art1), and
 // visibility-gated driving. Page chrome lives in WikiGraphScreen.swift.
 //
 // What it does:
@@ -38,6 +39,23 @@ import UIKit
 // v3 (2026-11-30 20:21): the user's original composition kept (13 islands over the 166 disc), crowded islands grown
 //   just enough to stop overlaps; motion in four layers: tide → island wake → signals → avalanche.
 //   Each island has its own temperament: breathing rate/depth by size, a slow wander, its wash turning its own way.
+// art1 (2026-12-01): watercolour + touch.
+// - Washes (light, cells on): baked per topic with a wet edge, pigment separation, sparse backruns, faint granulation
+//   (inside washes only; blank paper stays clean). A waking island's wash bleeds out a little (wet-in-wet).
+// - Gestures (one TouchLayer, raw touches; pinch and twist read the same two touches, so they always coexist):
+//     1 finger on a note        → pending; moves 6pt = drag the note, lifts < 0.4 s = tap (select + release)
+//     1 finger on empty space   → Z > 1.3: pan (as before); Z ≤ 1.3 (overview): stir (cells nudged, wash dragged,
+//                                 relaxes ~1.5 s); Reduce Motion: always pan
+//     tap / double-tap empty    → release selection + ripple / zoom to fit (unchanged)
+//     2 fingers                 → pinch zoom about the midpoint; twisting > ~5° also turns the disc (rigidly, cells and
+//                                 velocities together). Overview: turns about the disc centre; zoomed in: about the
+//                                 fingers. Release while turning → coasts, decays over ~2–3 s (none under Reduce Motion).
+//                                 A second finger still cancels a drag. A new touch catches a coasting disc.
+// - Washes trail the cells' rotation (viscous lag ≤ ~4.6°) and smear faintly along a fast hand spin; a soft haptic tick
+//   (UIImpactFeedbackGenerator .soft, 0.35, ≥ 0.12 s apart) when an island passes the top during a hand turn.
+// - Tilt parallax (light only, CoreMotion 30 Hz, low-passed): dust ring 5pt, washes 3pt, links 1.2pt, cells
+//   0.3–2.1pt by depth, labels 0.5pt at full tilt.
+// - Reduce Motion: no coast, no tilt, no stir displacement, no wet-in-wet. Dark mode visuals unchanged.
 // Requires iOS 17. No dependencies. Graph UI only; no other Wiki code is touched.
 // Note: the original brief banned colored or glowing visuals; the user chose this direction explicitly.
 
@@ -169,9 +187,154 @@ private enum Bake {
         }
     }
 
+    // MARK: watercolour washes (art1)
+
+    /// 纯色相旋转与饱和度提纯（不掺灰、不泛白）。
+    static func hueShift(_ c: RGB, _ deg: Double, satBoost: Double = 1.0, lumShift: Double = 0.0) -> RGB {
+        let r = c.r / 255, g = c.g / 255, b = c.b / 255, mx = max(r, g, b), mn = min(r, g, b)
+        var l = (mx + mn) / 2, d = mx - mn
+        var h = 0.0, s = 0.0
+        if d > 0 {
+            s = d / (1 - abs(2 * l - 1))
+            if mx == r { h = ((g - b) / d).truncatingRemainder(dividingBy: 6) } else if mx == g { h = (b - r) / d + 2 } else { h = (r - g) / d + 4 }
+            h *= 60
+        }
+        h = ((h + deg).truncatingRemainder(dividingBy: 360) + 360).truncatingRemainder(dividingBy: 360)
+        s = min(1, max(0, s * satBoost))
+        l = min(0.92, max(0.18, l + lumShift))
+        let C = (1 - abs(2 * l - 1)) * s, X = C * (1 - abs((h / 60).truncatingRemainder(dividingBy: 2) - 1)), m = l - C / 2
+        let o: (Double, Double, Double) = h < 60 ? (C, X, 0) : h < 120 ? (X, C, 0) : h < 180 ? (0, C, X) : h < 240 ? (0, X, C) : h < 300 ? (X, 0, C) : (C, 0, X)
+        return RGB(((o.0 + m) * 255).rounded(), ((o.1 + m) * 255).rounded(), ((o.2 + m) * 255).rounded())
+    }
+
+    static func hueShift(_ c: RGB, _ deg: Double) -> RGB {
+        let r = c.r / 255, g = c.g / 255, b = c.b / 255, mx = max(r, g, b), mn = min(r, g, b), l = (mx + mn) / 2, d = mx - mn
+        var h = 0.0, s = 0.0
+        if d > 0 {
+            s = d / (1 - abs(2 * l - 1))
+            if mx == r { h = ((g - b) / d).truncatingRemainder(dividingBy: 6) } else if mx == g { h = (b - r) / d + 2 } else { h = (r - g) / d + 4 }
+            h *= 60
+        }
+        h = ((h + deg).truncatingRemainder(dividingBy: 360) + 360).truncatingRemainder(dividingBy: 360)
+        let C = (1 - abs(2 * l - 1)) * s, X = C * (1 - abs((h / 60).truncatingRemainder(dividingBy: 2) - 1)), m = l - C / 2
+        let o: (Double, Double, Double) = h < 60 ? (C, X, 0) : h < 120 ? (X, C, 0) : h < 180 ? (0, C, X) : h < 240 ? (0, X, C) : h < 300 ? (X, 0, C) : (C, 0, X)
+        return RGB(((o.0 + m) * 255).rounded(), ((o.1 + m) * 255).rounded(), ((o.2 + m) * 255).rounded())
+    }
+
+    /// Integer hash in [0, 1), the Page's `hash2` (sparse granules are placed by it).
+    static func hash2(_ i: Int, _ j: Int, _ s: Int) -> Double {
+        let v = Int64(i) &* 374_761_393 &+ Int64(j) &* 668_265_263 &+ Int64(s) &* 1_442_695_041
+        var h = UInt32(truncatingIfNeeded: v)
+        h = (h ^ (h >> 13)) &* 1_274_126_177
+        h ^= h >> 16
+        return Double(h) / 4_294_967_296
+    }
+
+    /// Straight RGBA bytes → premultiplied CGImage.
+    static func rgbaImage(_ data: [UInt8], _ size: Int) -> CGImage {
+        var d = data
+        for k in stride(from: 0, to: d.count, by: 4) {
+            let a = Int(d[k + 3])
+            d[k] = UInt8(Int(d[k]) * a / 255); d[k + 1] = UInt8(Int(d[k + 1]) * a / 255); d[k + 2] = UInt8(Int(d[k + 2]) * a / 255)
+        }
+        let provider = CGDataProvider(data: Data(d) as CFData)!
+        return CGImage(width: size, height: size, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: size * 4,
+                       space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+                       provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)!
+    }
+
+    struct Wash { let wash: CGImage; let bleed: CGImage }
+
+    /// A topic's watercolour wash, baked once. The same fbm cloud as `nebula` (so the even per-topic wash keeps its
+    /// character), plus: a wet edge (pigment dried at a wobbly water line: a slightly deeper band whose width and
+    /// strength wander; holes inside the wash stay unrimmed), pigment separation (the rim leans 18° toward a
+    /// neighbouring hue), 0–2 backruns (paler bloom, soft darker cauliflower fringe), a faint paper-tooth settling and
+    /// a few sparse granules inside the wash only. `bleed` is a feathery band just outside the water line that comes
+    /// up while an island is awake (wet-in-wet). 256 px.
+    static func wash(_ c: RGB, seed: Double, size sz: Int = 256) -> Wash {
+        let nz = Noise(seed), nz2 = Noise(seed + 7), nzE = Noise(seed + 101), nzB = Noise(seed + 131), nzG = Noise(seed + 151)
+        let alt = hueShift(c, -14, satBoost: 1.18), pure = hueShift(c, 0, satBoost: 1.15, lumShift: 0.03), rimCol = hueShift(c, -10, satBoost: 1.25, lumShift: -0.06), S = Double(sz), N = sz * sz
+        var A = [Double](repeating: 0, count: N), Q = A
+        for j in 0..<sz { for i in 0..<sz {
+            let u = Double(i) / S * 2 - 1, v = Double(j) / S * 2 - 1, rr = hypot(u, v)
+            var f = 0.0, amp = 0.55, fr = 3.2
+            for _ in 0..<5 { f += nz(u * fr + 11, v * fr + 5) * amp; amp *= 0.5; fr *= 2.03 }
+            var w = 0.0; amp = 0.5; fr = 4
+            for _ in 0..<4 { w += (1 - abs(nz2(u * fr + 3, v * fr + 9) * 2 - 1)) * amp; amp *= 0.5; fr *= 2.1 }
+            let fall = pow(max(0, 1 - rr * rr), 1.45), p = j * sz + i
+            let core = pow(max(0, 1 - rr / 0.82), 1.35) * 0.58
+            let cloud = pow(max(0, f - 0.28) * 1.75, 1.35) * fall
+            Q[p] = (core + max(0, f - 0.28) * 1.5 * fall) * 0.85
+            A[p] = core + cloud * 0.72 + pow(w * 0.62, 3) * fall * 0.38
+        } }
+        // backruns: 0–2 per wash, only where the wash is well inside (above the 60th percentile of its density)
+        var qs: [Double] = []
+        for p in stride(from: 0, to: N, by: 7) where Q[p] > 0 { qs.append(Q[p]) }
+        qs.sort()
+        let qT = qs.isEmpty ? 1 : qs[Int(Double(qs.count) * 0.6)]
+        var R = PM(seed * 7919 + 3); for _ in 0..<5 { _ = R.next() }
+        let nb = R.next() < 0.4 ? 0 : 1
+        var blooms: [(x: Double, y: Double, r: Double, ph: Double)] = []
+        var tries = 0
+        while blooms.count < nb && tries < 200 {
+            tries += 1
+            let i = Int(S * (0.2 + R.next() * 0.6)), j = Int(S * (0.2 + R.next() * 0.6))
+            if Q[j * sz + i] < qT { continue }
+            if blooms.contains(where: { hypot($0.x - Double(i), $0.y - Double(j)) < S * 0.22 }) { continue }
+            let br = S * (0.06 + R.next() * 0.05), ph = R.next() * 50
+            blooms.append((x: Double(i), y: Double(j), r: br, ph: ph))
+        }
+        var wd = [UInt8](repeating: 0, count: N * 4), bd = wd
+        for j in 0..<sz { for i in 0..<sz {
+            let p = j * sz + i, u = Double(i) / S * 2 - 1, v = Double(j) / S * 2 - 1, rr = hypot(u, v)
+            var a = A[p]
+            // 自然散逸边界：用 2D 噪声打破圆弧轮廓，羽化过渡，杜绝“花瓣”状外圈
+            let e1 = nzE(u * 2.3 + 4, v * 2.3 + 1), e2 = nzE(u * 5.7 + 9, v * 5.7 + 3), e3 = nzE(u * 3.9 + 17, v * 3.9 + 5), e4 = nzE(u * 1.2 + 31, v * 1.2 + 13)
+            let R0 = 0.78 + 0.22 * (e1 - 0.5) * 2 + 0.14 * (e4 - 0.5) * 2, wl = rr / R0, rw = 0.12 + 0.14 * e2
+            let out = 1 - 0.92 * smooth((wl - 0.82) / (0.28 + 0.26 * e3))
+            let rx = (1 - wl) * R0 / rw - 0.45
+            let rim = exp(-(rx * rx) * 1.8) * (wl < 1.15 ? 1 : 0)
+            // 仅在局部浓处留极淡断续水痕，不连成圆形花瓣边
+            let rimA = rim * 0.09 * smooth((e2 * 0.55 + e3 * 0.45 - 0.48) / 0.35) * smooth(a / 0.04)
+            a *= out
+            let q = Q[p] * out
+            // 饱满清透水彩：高纯度色浆＋柔和中心透光＋纯净湿边色相沉淀
+            let sep = 0.55 * smooth((wl - 0.52) / 0.42)
+            var r = pure.r + (alt.r - pure.r) * sep, g = pure.g + (alt.g - pure.g) * sep, bl = pure.b + (alt.b - pure.b) * sep
+            let hot = min(1, a * 1.2)
+            r += (255 - r) * hot * 0.18; g += (255 - g) * hot * 0.16; bl += (255 - bl) * hot * 0.14
+            let dk = min(1, rim * 0.72)
+            r += (rimCol.r - r) * dk * 0.58; g += (rimCol.g - g) * dk * 0.58; bl += (rimCol.b - bl) * dk * 0.58
+            a += rimA
+            // 极轻柔的水痕回流，无脏斑
+            for o in blooms {
+                let dx = Double(i) - o.x, dy = Double(j) - o.y, d = hypot(dx, dy)
+                if d > o.r * 1.7 { continue }
+                let t2 = atan2(dy, dx), ca = cos(t2), sa = sin(t2)
+                let rad = o.r * (1 + 0.28 * (nzB(o.ph + ca * 1.4, o.ph + sa * 1.4) - 0.5) * 2 + 0.12 * (nzB(o.ph + 20 + ca * 4.2, o.ph + sa * 4.2) - 0.5) * 2)
+                let dd = d / rad, inside = smooth(min(1, Q[p] / (qT * 0.7)))
+                let pale = (1 - smooth((dd - 0.5) / 0.5)) * 0.32, fz = (dd - 0.97) / 0.18, frg = exp(-(fz * fz)) * 0.22
+                a = a * (1 - pale * inside) + frg * inside * max(0.06, a) * 0.7
+            }
+            // 仅保留极轻微纸纹呼吸，去掉会显脏的深色噪点颗粒
+            let inn = smooth((q - 0.04) / 0.1)
+            a *= 1 + 0.03 * inn * (nzG(u * 10 + 3, v * 10 + 8) - 0.5) * 2
+            let k = p * 4
+            wd[k] = UInt8(max(0, min(255, r))); wd[k + 1] = UInt8(max(0, min(255, g))); wd[k + 2] = UInt8(max(0, min(255, bl)))
+            wd[k + 3] = UInt8(max(0, min(255, a * 255 * 0.85)))
+            // bleed
+            let bz = (wl - 1) * R0, bw = 0.05 + 0.07 * nzE(u * 5 + 2, v * 5 + 5), bq = (bz - 0.01) / bw
+            let bA = exp(-(bq * bq)) * smooth((nzE(u * 11 + 1, v * 11 + 7) - 0.2) / 0.55) * smooth((bz + 0.12) / 0.08)
+            bd[k] = UInt8(max(0, min(255, alt.r))); bd[k + 1] = UInt8(max(0, min(255, alt.g))); bd[k + 2] = UInt8(max(0, min(255, alt.b)))
+            bd[k + 3] = UInt8(max(0, min(255, bA * 255 * 0.3)))
+        } }
+        return Wash(wash: rgbaImage(wd, sz), bleed: rgbaImage(bd, sz))
+    }
+
     /// A brightfield cell: translucent body, refractive membrane, granules, a light crescent and a bright edge.
     /// Baked at 256 px (drawn in the original 72-unit geometry) so a cell stays sharp when zoomed in.
-    static func cell(_ rgb: RGB) -> CGImage {
+    static func cell(_ rgb: RGB, variant: Int = 0) -> CGImage {
+        _ = variant  // 12-01: 细胞外观退回 v4b（去掉液泡/焦散/折射环），保留参数以免改调用处
         let c = context(256, 256), R0: CGFloat = 34, ctr = CGPoint(x: 36, y: 36)
         c.scaleBy(x: 256 / 72, y: 256 / 72)
         c.saveGState()
@@ -200,6 +363,30 @@ private enum Bake {
         c.strokePath()
         return c.makeImage()!
     }
+
+    /// 冷压水彩纸肌理（256px 无缝平铺），赋予浅色模式真实纸面触感。
+    static func paperGrain(size: Int = 256) -> CGImage {
+        let nz = Noise(91), nz2 = Noise(137), s = Double(size)
+        return image(size) { i, j in
+            let u = Double(i) / s * 8, v = Double(j) / s * 8
+            let n1 = nz(u, v), n2 = nz2(u * 3.1 + 4, v * 3.1 + 9)
+            let tooth = (n1 * 0.65 + n2 * 0.35)
+            let dark = max(0, 0.52 - tooth) * 2.1
+            return (110, 102, 92, min(255, dark * 28))
+        }
+    }
+
+    /// 预烘焙细胞核（双层核膜 + 核仁 + 微高光），替代 drawCell 内逐帧新建 Path 与 radialGradient。
+    static func nucleus(_ rgb: RGB) -> CGImage {
+        let c = context(64, 64)
+        c.scaleBy(x: 64.0 / 24.0, y: 64.0 / 24.0)
+        radial(c, [(0, rgb, 0.56), (0.8, rgb, 0.74), (1, rgb, 0)],
+               c0: CGPoint(x: 9, y: 9), r0: 0, c1: CGPoint(x: 12, y: 12), r1: 12)
+        let (cr, cg, cb) = rgb.cg
+        c.setFillColor(red: cr, green: cg, blue: cb, alpha: 0.86)
+        c.fillEllipse(in: CGRect(x: 14.5 - 3.2, y: 13.5 - 3.2, width: 6.4, height: 6.4))
+        return c.makeImage()!
+    }
 }
 
 // MARK: - Simulation
@@ -213,6 +400,7 @@ enum WikiGraphSettings {
     static let nebula = "aa.wiki.graph.nebula"
     static let stars = "aa.wiki.graph.stars"
     static let cells = "aa.wiki.graph.cells"
+    static let twist = "aa.wiki.graph.twist"
 
     static func stored(_ key: String, default fallback: Bool) -> Bool {
         UserDefaults.standard.object(forKey: key) as? Bool ?? fallback
@@ -272,6 +460,13 @@ final class WikiGraphSim: ObservableObject {
     @Published var cellsOn = true {
         didSet { WikiGraphSettings.store(WikiGraphSettings.cells, cellsOn) }
     }
+    /// 双指旋转开关，默认关。关闭时双指只缩放；关掉的瞬间停下正在滑行的旋转。
+    @Published var twistOn = false {
+        didSet {
+            WikiGraphSettings.store(WikiGraphSettings.twist, twistOn)
+            if !twistOn { fling = 0; twistPivot = nil }
+        }
+    }
     /// Dark-mode star field: background stars, the galactic band and meteors.
     @Published var starsOn = true {
         didSet { WikiGraphSettings.store(WikiGraphSettings.stars, starsOn) }
@@ -281,8 +476,9 @@ final class WikiGraphSim: ObservableObject {
     @Published var labelsOn = true {
         didSet { WikiGraphSettings.store(WikiGraphSettings.labels, labelsOn) }
     }
-    /// 「全部标签」：不限数量、取消只画核心的限制；仍不允许标签重叠，字号
-    /// 太小（<5.6pt）时淡出，屏幕外的节点不画。默认开。
+    /// 「全部标签」：不论缩放都画每个节点的标签，取消数量上限和只画核心
+    /// 节点的限制，但仍不允许标签重叠；字号太小（<5.6pt）时淡出，屏幕外的
+    /// 节点不画。默认开。
     @Published var allLabels = true {
         didSet { WikiGraphSettings.store(WikiGraphSettings.allLabels, allLabels) }
     }
@@ -306,7 +502,33 @@ final class WikiGraphSim: ObservableObject {
     var zoomTarget: Double?
     var size = CGSize(width: 365, height: 392)
     var dark = false
-    var reduceMotion = false { didSet { if reduceMotion { skipWelcome(); spin = 0; rot = 0 } } }
+    var reduceMotion = false { didSet { if reduceMotion { skipWelcome(); spin = 0; rot = 0; fling = 0; twistPivot = nil; tiltX = 0; tiltY = 0 } } }
+    // art1: washes follow the cells' rotation with a viscous lag (rotW); `fling` is the coast a twist leaves (rigid,
+    // decays over ~2–3 s); per-island wet-in-wet spread and stir displacement springs; pigment drags; tilt parallax.
+    var rotW = -0.55, cellRot = -0.55, fling = 0.0
+    var twistPivot: CGPoint?
+    var wet: [Double] = [], washOX: [Double] = [], washOY: [Double] = [], washVX: [Double] = [], washVY: [Double] = []
+    struct Streak { var x, y, dx, dy, v: Double; var k: Int; var s: Double; var age = 0.0 }
+    var streaks: [Streak] = []
+    /// Smoothed tilt in [-1, 1]; targets are written by `WikiGraphMotion`.
+    var tiltX = 0.0, tiltY = 0.0, tiltTargetX = 0.0, tiltTargetY = 0.0
+    private var islAng: [Double] = [], tickLast = -1.0
+    private var tickHapticStorage: UIImpactFeedbackGenerator?
+    @MainActor private var tickHaptic: UIImpactFeedbackGenerator {
+        if let g = tickHapticStorage { return g }
+        let g = UIImpactFeedbackGenerator(style: .soft)
+        tickHapticStorage = g
+        return g
+    }
+    private func prepareTickHaptic() {
+        MainActor.assumeIsolated { tickHaptic.prepare() }
+    }
+    private func fireTickHaptic(intensity: CGFloat) {
+        MainActor.assumeIsolated {
+            tickHaptic.impactOccurred(intensity: intensity)
+            tickHaptic.prepare()
+        }
+    }
     private var lastTime: Date?
 
     // focus
@@ -315,10 +537,15 @@ final class WikiGraphSim: ObservableObject {
     private let tierWeight: [Double] = [1, 1, 0.6, 0.2]
     // switches crossfade
     var nebA = 1.0, cellA = 1.0
+    var washReadyAlpha = 0.0, cosmosReadyAlpha = 0.0
     // welcome
     var ti = 0.0, IE = 0.0, IB = 0.0
     var app: [Double] = [], arrival: [Double] = [], arrived: [Bool] = []
     var tagOpacity = 0.0
+    // cached selected label width
+    var cachedSelIndex: Int?
+    var cachedSelTitle: String = ""
+    var cachedSelLineH: CGFloat = 0
     // life
     struct Pulse { var e: Int, from: Int, to: Int, p = 0.0, dur: Double, depth: Int, wait: Double, amp: Double, relay: Double, hit = false, fresh = false, aval = false }
     var pulses: [Pulse] = [], queued: [Pulse] = []
@@ -382,6 +609,7 @@ final class WikiGraphSim: ObservableObject {
         autoFadeNebula = !nebulaPreference
         starsOn = WikiGraphSettings.stored(WikiGraphSettings.stars, default: true)
         cellsOn = WikiGraphSettings.stored(WikiGraphSettings.cells, default: true)
+        twistOn = WikiGraphSettings.stored(WikiGraphSettings.twist, default: false)
         if buildDemo {
             buildDemoGraph()
         } else {
@@ -509,10 +737,12 @@ final class WikiGraphSim: ObservableObject {
         selected = nil
         focus = 0; focusTarget = 0
         rot = -0.55; spin = 0.38; panX = 0; panY = 0; t = 0; Z = 1
+        rotW = rot; cellRot = rot; fling = 0; twistPivot = nil
         zoomTarget = nil; lastTime = nil; drag = nil
         pointers.removeAll(); pointerOrder.removeAll(); pinch = nil
         pending = nil; pinched = false; lastTap = nil; labelRect = nil
         ti = 0; IE = 0; IB = 0; tagOpacity = 0
+        cachedSelIndex = nil; cachedSelTitle = ""; cachedSelLineH = 0
         labelAlpha = 0
         pulses = []; queued = []; ripples = []; beat = 0; nextBeat = 2.4
         meteors.removeAll()
@@ -632,6 +862,10 @@ final class WikiGraphSim: ObservableObject {
         }
         app = Array(repeating: 0, count: n)
         arrived = Array(repeating: false, count: n)
+        if reduceMotion {
+            ti = 0; IE = 0; IB = 0; tagOpacity = 0
+            for i in app.indices { app[i] = 1; arrived[i] = true }
+        }
 
         buildDust()
         needsFit = true
@@ -759,7 +993,7 @@ final class WikiGraphSim: ObservableObject {
     /// Keep every surviving note's anchor and live position, keyed by path:
     /// node order can change when notes are added or removed.
     func reload(graph: WikiGraphData) {
-        let savedRot = rot, savedSpin = spin, savedPanX = panX, savedPanY = panY, savedZ = Z
+        let savedRotW = rotW, savedRot = rot, savedSpin = spin, savedPanX = panX, savedPanY = panY, savedZ = Z
         let savedT = t, pendingFit = needsFit
         // The initial paint now opens with the welcome animation; a background
         // refresh that lands mid-intro must not snap it to the end. `ti == 99`
@@ -775,7 +1009,7 @@ final class WikiGraphSim: ObservableObject {
             oldX[paths[i]] = x[i]; oldY[paths[i]] = y[i]
         }
         load(graph: graph)
-        rot = savedRot; spin = savedSpin
+        rot = savedRot; spin = savedSpin; rotW = savedRotW; cellRot = savedRot
         panX = savedPanX; panY = savedPanY; Z = savedZ
         needsFit = pendingFit   // a reload that lands before the first frame must not cancel the fit
         t = savedT
@@ -823,17 +1057,25 @@ final class WikiGraphSim: ObservableObject {
         labelOrder = order
     }
 
-    /// Light-mode dust: the original soft ring inside the disc's rim.
+    /// 浅色微尘散逸层：从盘缘自然延伸至 1.95 倍半径，带景深虚化大小微粒，消除生硬截断。
     private func buildDust() {
         dA = []; dR = []; dSize = []; dAlpha = []; dPh = []; dTopic = []
         var R = PM(41)
-        for _ in 0..<900 {
+        for k in 0..<1350 {
             let a = R.next() * 6.283
-            let rr = ringR * (0.55 + 0.45 * sqrt(R.next())) + R.gauss() * 5
-            let size = 0.4 + R.next() * 0.55
-            let ti = R.next() < 0.72 ? -1 : Int(R.next() * 9)
+            let outer = k >= 900
+            let rr = outer
+                ? ringR * (0.95 + pow(R.next(), 1.35) * 1.0) + R.gauss() * 8
+                : ringR * (0.52 + 0.52 * sqrt(R.next())) + R.gauss() * 6
+            let softBokeh = R.next() < 0.26
+            let size = softBokeh ? (0.95 + R.next() * 0.85) : (0.35 + R.next() * 0.5)
+            let ti = R.next() < 0.68 ? -1 : Int(R.next() * 9)
+            let falloff = outer
+                ? max(0, 1 - (rr - ringR * 0.9) / (ringR * 1.08))
+                : max(0, 1 - max(0, rr - ringR * 0.85) / (ringR * 0.45))
+            let baseAl = softBokeh ? (0.07 + R.next() * 0.09) : (0.20 + R.next() * 0.36)
             dA.append(a); dR.append(rr); dSize.append(size)
-            dAlpha.append((0.22 + R.next() * 0.38) * max(0, 1 - max(0, rr - ringR * 0.8) / (ringR * 0.3)))
+            dAlpha.append(baseAl * falloff * (outer ? 0.75 : 1.0))
             dPh.append(R.next() * 6.28); dTopic.append(ti)
         }
     }
@@ -845,6 +1087,8 @@ final class WikiGraphSim: ObservableObject {
     /// Per-island ambience (nebula spin, cytoplasm motes). Rebuilt whenever the islands change.
     private func buildSpotAmbience() {
         wake = Array(repeating: 0, count: spots.count); wakeT = wake
+        wet = wake; washOX = wake; washOY = wake; washVX = wake; washVY = wake; streaks = []
+        islAng = Array(repeating: .nan, count: spots.count)
         var tr = PM(79)
         isl = spots.indices.map { k in
             let c = Double(max(1, topics.indices.contains(k) ? topics[k].count : 1))
@@ -939,9 +1183,12 @@ final class WikiGraphSim: ObservableObject {
         nebA += (((nebulaOn || autoFadeNebula) ? 1 : 0) - nebA) * k
         cellA += ((cellsOn ? 1 : 0) - cellA) * k
         starA += ((starsOn ? 1 : 0) - starA) * k
+        washReadyAlpha += ((WikiGraphTextures.shared.stains.isEmpty ? 0 : 1) - washReadyAlpha) * min(1, dt * 6)
+        cosmosReadyAlpha += ((WikiGraphTextures.shared.nebulae.isEmpty ? 0 : 1) - cosmosReadyAlpha) * min(1, dt * 6)
         for _ in 0..<3 { step(dt / 3) }
         collide()
         life(dt)
+        art(dt)
         settle(dt)
     }
 
@@ -976,7 +1223,15 @@ final class WikiGraphSim: ObservableObject {
     private func step(_ dt: Double) {
         t += dt
         let idle = reduceMotion ? 0 : 0.018
-        rot += spin * dt; spin += (idle - spin) * min(1, dt * 0.8)
+        rot += spin * dt
+        if fling != 0 {   // the coast after a twist
+            let d = fling * dt
+            turn(d)
+            if let p = twistPivot, Z > 1.3 { rotatePan(about: p, by: d) }
+            fling *= pow(0.42, dt)
+            if abs(fling) < 0.004 || reduceMotion { fling = 0; twistPivot = nil }
+        }
+        spin += (idle - spin) * min(1, dt * 0.8)
         let flow = reduceMotion ? 0.0 : 1.0, c = cos(rot), s = sin(rot)
         for i in rx.indices {
             let k = spot[i], sp = spots[k], br = breath(k), dr = drift(k)
@@ -1002,6 +1257,126 @@ final class WikiGraphSim: ObservableObject {
         }
     }
 
+    // MARK: art1 — watercolour motion, twist, stir, tilt
+
+    /// A hand turn is rigid: rotation, every cell and its velocity turn together (the springs only carry the idle spin),
+    /// so the disc stays under the fingers while it is twisted and while it coasts.
+    func turn(_ d: Double) {
+        guard d != 0, d.isFinite else { return }
+        rot += d
+        let c = cos(d), s = sin(d)
+        for i in x.indices {
+            let a = x[i], b = y[i]; x[i] = a * c - b * s; y[i] = a * s + b * c
+            let va = vx[i], vb = vy[i]; vx[i] = va * c - vb * s; vy[i] = va * s + vb * c
+        }
+    }
+
+    /// Zoomed in, a twist (and its coast) turns about the fingers: the screen origin swings around the pivot too.
+    private func rotatePan(about p: CGPoint, by d: Double) {
+        let w2 = Double(size.width) / 2, h2 = Double(size.height) / 2 + 4
+        let ox = w2 + panX - Double(p.x), oy = h2 + panY - Double(p.y), c = cos(d), s = sin(d)
+        panX = Double(p.x) + ox * c - oy * s - w2
+        panY = Double(p.y) + ox * s + oy * c - h2
+    }
+
+    static func wrap(_ a: Double) -> Double {
+        var v = (a + .pi).truncatingRemainder(dividingBy: 2 * .pi)
+        if v < 0 { v += 2 * .pi }
+        return v - .pi
+    }
+
+    /// Per frame, after `life`: wash viscosity, wet-in-wet, stir relax, tilt smoothing, haptic ticks.
+    private func art(_ dt: Double) {
+        guard !rx.isEmpty else { return }
+        let rm = reduceMotion
+        // where the cells actually are, as a rotation (they ride springs, so they trail `rot` a little)
+        var sx = 0.0, sy = 0.0
+        let c = cos(rot), sn = sin(rot)
+        for i in stride(from: 0, to: rx.count, by: 3) {
+            let tx = rx[i] * c - ry[i] * sn, ty = rx[i] * sn + ry[i] * c, r2 = tx * tx + ty * ty
+            guard r2 >= 900 else { continue }
+            let d = atan2(y[i], x[i]) - atan2(ty, tx), w = r2.squareRoot()
+            sx += cos(d) * w; sy += sin(d) * w
+        }
+        cellRot = rot + ((sx != 0 || sy != 0) ? atan2(sy, sx) : 0)
+        // the washes are liquid: they follow the cells with a viscous lag, never more than ~4.6°
+        rotW += Self.wrap(cellRot - rotW) * min(1, dt * (rm ? 60 : 3.5))
+        let lag = Self.wrap(cellRot - rotW)
+        if abs(lag) > 0.08 { rotW = cellRot - (lag > 0 ? 0.08 : -0.08) }
+        var dragPullK = -1, dragPullX = 0.0, dragPullY = 0.0
+        if !rm, case let .node(di, _, _) = drag, spot.indices.contains(di), rx.indices.contains(di) {
+            let k = spot[di]
+            let ax = rx[di] * c - ry[di] * sn, ay = rx[di] * sn + ry[di] * c
+            let dx = x[di] - ax, dy = y[di] - ay
+            let cnt = groups.indices.contains(k) ? max(1, groups[k].count) : 10
+            let w = (di == hub || core[di]) ? 0.55 : min(0.65, 0.25 + 1.8 / Double(cnt))
+            let len = hypot(dx * w, dy * w), lim = 24.0
+            let sc = len > lim ? lim / len : 1.0
+            dragPullK = k; dragPullX = dx * w * sc; dragPullY = dy * w * sc
+            if wakeT.indices.contains(k) { wakeT[k] = max(wakeT[k], min(0.45, len / 32)) }
+        }
+        for k in wet.indices {
+            // wet-in-wet: a waking island's wash edge creeps out softly, then settles slowly
+            let wk = (!rm && wake.indices.contains(k)) ? wake[k] : 0
+            wet[k] += (wk - wet[k]) * min(1, dt * (wk > wet[k] ? 0.9 : 0.32))
+            // 拖动节点时把对应岛的晕色也温柔带过去；松手后由欠阻尼弹簧平顺回弹
+            let tx = (k == dragPullK) ? dragPullX : 0.0
+            let ty = (k == dragPullK) ? dragPullY : 0.0
+            washVX[k] += (12 * (tx - washOX[k]) - 5.2 * washVX[k]) * dt
+            washVY[k] += (12 * (ty - washOY[k]) - 5.2 * washVY[k]) * dt
+            washOX[k] += washVX[k] * dt; washOY[k] += washVY[k] * dt
+        }
+        for k in streaks.indices.reversed() {
+            streaks[k].age += dt
+            if streaks[k].age > 1.5 { streaks.remove(at: k) }
+        }
+        let tk = min(1, dt * 4), on = !rm
+        tiltX += ((on ? tiltTargetX : 0) - tiltX) * tk; tiltY += ((on ? tiltTargetY : 0) - tiltY) * tk
+        // a soft tick when an island passes the top while the disc is turned by hand (never for the idle drift)
+        let fast = abs(fling) > 0.25 || (pinch?.twist ?? false)
+        for k in spots.indices where islAng.indices.contains(k) {
+            guard spotAlpha.indices.contains(k), spotAlpha[k] > 0 else { continue }
+            let qx = spots[k].dx, qy = spots[k].dy
+            let a = atan2(qx * sin(cellRot) + qy * cos(cellRot), qx * cos(cellRot) - qy * sin(cellRot)), d = Self.wrap(a + .pi / 2)
+            if fast, !islAng[k].isNaN, (d < 0) != (islAng[k] < 0), abs(d) < 0.6, hypot(qx, qy) > 20, t - tickLast > 0.12 {
+                tickLast = t
+                fireTickHaptic(intensity: 0.35)
+            }
+            islAng[k] = d
+        }
+    }
+
+    /// One finger on empty space at overview stirs: small cells near the finger are pushed along it, the wash under it
+    /// is dragged a little and leaves a soft pigment drag; everything relaxes back over ~1.5 s.
+    func stir(_ px: Double, _ py: Double, _ dx: Double, _ dy: Double) {
+        guard !reduceMotion, !rx.isEmpty else { return }
+        let fx0 = (px - originX) / Z, fy0 = (py - originY) / Z, wx = dx / Z, wy = dy / Z, sp0 = hypot(wx, wy)
+        guard sp0 > 0.01 else { return }
+        let R = 30.0, cap = min(1, 6 / sp0), ux = wx * cap, uy = wy * cap
+        for i in rx.indices where i != hub {
+            let ddx = x[i] - fx0, ddy = y[i] - fy0, d2 = ddx * ddx + ddy * ddy
+            guard d2 <= R * R else { continue }
+            let fo = 1 - d2.squareRoot() / R, f = fo * fo * smooth((2.4 - radius[i]) / 1.3)
+            vx[i] += ux * 0.11 * f; vy[i] += uy * 0.11 * f
+        }
+        let c = cos(rotW), sn = sin(rotW)
+        var best = -1.0, bi = 0
+        for k in spots.indices where washOX.indices.contains(k) {
+            let sp = spots[k], dr = drift(k), qx = sp.dx + dr.x, qy = sp.dy + dr.y
+            let cx = qx * c - qy * sn + washOX[k], cy = qx * sn + qy * c + washOY[k]
+            let inf = smooth(1 - hypot(cx - fx0, cy - fy0) / (sp.r * 1.5))
+            guard inf > 0 else { continue }
+            washVX[k] += ux * 0.9 * inf; washVY[k] += uy * 0.9 * inf
+            let o = hypot(washOX[k], washOY[k])
+            if o > 5 { washOX[k] *= 5 / o; washOY[k] *= 5 / o }
+            if inf > best { best = inf; bi = k }
+        }
+        let far = streaks.last.map { hypot($0.x - fx0, $0.y - fy0) > 4.5 } ?? true
+        if best > 0.15, far, streaks.count < 40 {
+            streaks.append(Streak(x: fx0, y: fy0, dx: wx / sp0, dy: wy / sp0, v: min(1, sp0 / 8), k: bi, s: best))
+        }
+    }
+
     // MARK: collision
 
     /// A note's footprint in world units at the current zoom (cells shrink in world space as you zoom in).
@@ -1021,7 +1396,7 @@ final class WikiGraphSim: ObservableObject {
         func key(_ cx: Int, _ cy: Int) -> Int { cx &* 7919 &+ cy }
         // clamped: Int(NaN/inf) traps, and one bad frame of physics must not crash the page
         func ci(_ v: Double) -> Int { Int(max(-1e6, min(1e6, (v / cell).rounded(.down)))) }
-        collideGrid.removeAll(keepingCapacity: true)
+        for k in collideGrid.keys { collideGrid[k]?.removeAll(keepingCapacity: true) }
         for i in 0..<n { collideGrid[key(ci(x[i]), ci(y[i])), default: []].append(i) }
         for i in 0..<n {
             let cx = ci(x[i]), cy = ci(y[i])
@@ -1196,10 +1571,18 @@ final class WikiGraphSim: ObservableObject {
 
     // MARK: touch (a touch becomes a drag only after it moves; a second finger turns it into a pinch)
 
-    enum Drag { case node(i: Int, x: Double, y: Double), pan(px: Double, py: Double) }
+    enum Drag { case node(i: Int, x: Double, y: Double), pan(px: Double, py: Double), stir(px: Double, py: Double) }
     var drag: Drag?
     var pointers: [ObjectIdentifier: CGPoint] = [:], pointerOrder: [ObjectIdentifier] = []
-    var pinch: (d0: Double, z0: Double, wx: Double, wy: Double)?
+    /// Two-finger state: pinch (d0, z0, anchor wx/wy) and twist (last angle, accumulated angle, engaged, angular
+    /// velocity for the coast, last sample time, midpoint for the coast pivot).
+    struct Pinch {
+        var d0, z0, wx, wy, last: Double
+        var tm: Date
+        var mx, my: Double
+        var acc = 0.0, twist = false, om = 0.0
+    }
+    var pinch: Pinch?
     var pending: (p: CGPoint, time: Date, hit: Int?)?
     var pinched = false, lastTap: Date?
     /// 选中标签在屏幕上的命中矩形（由画布每帧写入），以及点标签的回调。
@@ -1229,6 +1612,7 @@ final class WikiGraphSim: ObservableObject {
         pointers[id] = p; pointerOrder.append(id)
         if !hintHidden { hintHidden = true }
         zoomTarget = nil
+        fling = 0; twistPivot = nil   // a touch catches a coasting disc
         if ti < 3 { ti = max(ti, 3); welcome(0.0001) }
         if let pr = pinchState() {
             let (a, b) = pr
@@ -1237,7 +1621,8 @@ final class WikiGraphSim: ObservableObject {
             // there, so the graph grows around the pinch, not the screen.
             let wx = (mx - Double(size.width) / 2 - panX) / Z
             let wy = (my - Double(size.height) / 2 - panY) / Z
-            pinch = (max(1, hypot(Double(b.x - a.x), Double(b.y - a.y))), Z, wx, wy)
+            pinch = Pinch(d0: max(1, hypot(Double(b.x - a.x), Double(b.y - a.y))), z0: Z, wx: wx, wy: wy,
+                          last: atan2(Double(b.y - a.y), Double(b.x - a.x)), tm: .now, mx: mx, my: my)
             pending = nil; drag = nil; pinched = true
             return
         }
@@ -1251,18 +1636,34 @@ final class WikiGraphSim: ObservableObject {
         if let i = p.hit {
             drag = .node(i: i, x: (p.p.x - originX) / Z, y: (p.p.y - originY) / Z); select(i)
         } else {
-            // Infinite canvas: one finger on empty space always pans, at any
-            // zoom; at or below fit the settle then eases it back to centre.
-            drag = .pan(px: p.p.x, py: p.p.y)
+            // Infinite canvas: zoomed in (Z > 1.3) one finger on empty space
+            // pans; at overview it stirs the washes (art1). Reduce Motion: pan.
+            if Z > 1.3 || reduceMotion {
+                drag = .pan(px: Double(p.p.x), py: Double(p.p.y))
+            } else {
+                drag = .stir(px: Double(p.p.x), py: Double(p.p.y))
+            }
         }
     }
 
     func touchMove(_ id: ObjectIdentifier, _ p: CGPoint) {
         guard pointers[id] != nil else { return }
         pointers[id] = p
-        if let pc = pinch, let pr = pinchState() {
+        if var pc = pinch, let pr = pinchState() {
             let (a, b) = pr
             let mx = (Double(a.x) + Double(b.x)) / 2, my = (Double(a.y) + Double(b.y)) / 2
+            // Twist: engages after ~5° so a plain pinch never rotates; then the disc turns 1:1 with the fingers
+            // (zoomed in, about them: the anchor turns too, so the point under the fingers stays put).
+            let an = atan2(Double(b.y - a.y), Double(b.x - a.x)), da = Self.wrap(an - pc.last), now = Date.now
+            let dts = max(0.004, now.timeIntervalSince(pc.tm))
+            pc.last = an; pc.tm = now; pc.acc += da; pc.mx = mx; pc.my = my
+            if twistOn && !pc.twist && abs(pc.acc) > 0.09 { pc.twist = true; prepareTickHaptic() }
+            if pc.twist {
+                turn(da)
+                if Z > 1.3 { let c = cos(da), s = sin(da), wx = pc.wx; pc.wx = wx * c - pc.wy * s; pc.wy = wx * s + pc.wy * c }
+                pc.om = pc.om * 0.55 + (da / dts) * 0.45
+            }
+            pinch = pc
             let z = min(8, max(0.12, pc.z0 * hypot(Double(b.x - a.x), Double(b.y - a.y)) / pc.d0))
             // Keep the anchor under the (moving) midpoint: scale changes
             // around the fingers and two-finger pan stays 1:1 with them.
@@ -1278,6 +1679,8 @@ final class WikiGraphSim: ObservableObject {
             drag = .node(i: i, x: (p.x - originX) / Z, y: (p.y - originY) / Z)
         case .pan(let px, let py):
             panX += p.x - px; panY += p.y - py; drag = .pan(px: p.x, py: p.y)
+        case .stir(let px, let py):
+            stir(Double(p.x), Double(p.y), Double(p.x) - px, Double(p.y) - py); drag = .stir(px: p.x, py: p.y)
         case nil: break
         }
     }
@@ -1301,11 +1704,22 @@ final class WikiGraphSim: ObservableObject {
             }
         }
         pending = nil
-        if pointers.count < 2 { pinch = nil }
+        if pointers.count < 2, let pc = pinch {
+            // released while still turning → coast (a pause before lifting leaves nothing)
+            if pc.twist, !reduceMotion, Date.now.timeIntervalSince(pc.tm) < 0.09 {
+                fling = max(-4, min(4, pc.om)); twistPivot = Z > 1.3 ? CGPoint(x: pc.mx, y: pc.my) : nil
+            }
+            pinch = nil
+        }
         if pointers.isEmpty { drag = nil; pinched = false }
     }
 
-    func displayName(_ i: Int) -> String { name[i].isEmpty ? "\(topics[topic[i]].name) · 笔记 \(i)" : name[i] }
+    func displayName(_ i: Int) -> String {
+        guard name.indices.contains(i) else { return "" }
+        if !name[i].isEmpty { return name[i] }
+        let tpName = (topic.indices.contains(i) && topics.indices.contains(topic[i])) ? topics[topic[i]].name : ""
+        return tpName.isEmpty ? "笔记 \(i)" : "\(tpName) · 笔记 \(i)"
+    }
 
     /// Deduplicated neighbours of one note, sorted by name.
     func linkedNotes(_ i: Int) -> [Int] {
@@ -1322,27 +1736,100 @@ final class WikiGraphSim: ObservableObject {
     var selectedLinks: Int { selected.map { adjacency[$0].count } ?? 0 }
     var noteCount: Int { rx.count }
     var edgeCount: Int { ea.count }
-    func nodeColor(_ i: Int) -> RGB { i == hub ? (dark ? hubDarkStar : hubLight) : (dark ? topics[topic[i]].dark : topics[topic[i]].rgb) }
+    func nodeColor(_ i: Int) -> RGB {
+        if i == hub { return dark ? hubDarkStar : hubLight }
+        guard topic.indices.contains(i), topics.indices.contains(topic[i]) else { return dark ? dustDark : dustGray }
+        return dark ? topics[topic[i]].dark : topics[topic[i]].rgb
+    }
 }
 
 // MARK: - Texture cache
 
 final class WikiGraphTextures {
     static let shared = WikiGraphTextures()
-    private var core: [RGB: CGImage] = [:], soft: [RGB: CGImage] = [:], cells: [RGB: CGImage] = [:]
-    private(set) lazy var nebulae: [CGImage] = {
-        WikiGraphSim.spotTable.enumerated().map { k, sp in Bake.nebula(wikiGraphTopics[sp.3].dark, seed: Double(k + 3)) }
-    }()
-    private(set) lazy var stains: [CGImage] = {
-        WikiGraphSim.spotTable.enumerated().map { k, sp in Bake.nebula(wikiGraphTopics[sp.3].rgb, seed: Double(k + 31), size: 160) }
-    }()
-    private(set) lazy var galaxy: [CGImage] = [Bake.nebula(RGB(120, 96, 200), seed: 51, size: 220),
-                                                Bake.nebula(RGB(70, 120, 190), seed: 52, size: 220),
-                                                Bake.nebula(RGB(190, 90, 120), seed: 53, size: 220)]
-    private(set) lazy var dust: [CGImage] = [Bake.dustLane(seed: 61), Bake.dustLane(seed: 62)]
+    private struct CellKey: Hashable { let rgb: RGB; let variant: Int }
+    private var core: [RGB: CGImage] = [:], soft: [RGB: CGImage] = [:], cells: [CellKey: CGImage] = [:], nuclei: [RGB: CGImage] = [:]
+    private let lock = NSLock()
+    private var _stains: [CGImage] = [], _bleeds: [CGImage] = [], _paper: CGImage?
+    private var _nebulae: [CGImage] = [], _galaxy: [CGImage] = [], _dust: [CGImage] = []
+    private var bakingLight = false, bakingDark = false
+    private var memObserver: NSObjectProtocol?
+
+    private init() {
+        memObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification,
+            object: nil, queue: .main
+        ) { [weak self] _ in
+            self?.releaseUnused(keepingDark: nil)
+        }
+    }
+
+    var stains: [CGImage] { lock.withLock { _stains } }
+    var bleeds: [CGImage] { lock.withLock { _bleeds } }
+    var paper: CGImage? { lock.withLock { _paper } }
+    var nebulae: [CGImage] { lock.withLock { _nebulae } }
+    var galaxy: [CGImage] { lock.withLock { _galaxy } }
+    var dust: [CGImage] { lock.withLock { _dust } }
+
+    func ensureLightBaked() {
+        lock.lock()
+        let ready = !_stains.isEmpty || bakingLight
+        if !ready { bakingLight = true }
+        lock.unlock()
+        guard !ready else { return }
+        DispatchQueue.global(qos: .userInitiated).async {
+            let bakes = WikiGraphSim.spotTable.enumerated().map { k, sp in
+                Bake.wash(wikiGraphTopics[sp.3].rgb, seed: Double(k + 31))
+            }
+            let grain = Bake.paperGrain()
+            self.lock.withLock {
+                self._stains = bakes.map { $0.wash }
+                self._bleeds = bakes.map { $0.bleed }
+                self._paper = grain
+                self.bakingLight = false
+            }
+        }
+    }
+
+    func ensureDarkBaked() {
+        lock.lock()
+        let ready = !_nebulae.isEmpty || bakingDark
+        if !ready { bakingDark = true }
+        lock.unlock()
+        guard !ready else { return }
+        DispatchQueue.global(qos: .userInitiated).async {
+            let neb = WikiGraphSim.spotTable.enumerated().map { k, sp in
+                Bake.nebula(wikiGraphTopics[sp.3].dark, seed: Double(k + 3))
+            }
+            let gal = [Bake.nebula(RGB(120, 96, 200), seed: 51, size: 220),
+                       Bake.nebula(RGB(70, 120, 190), seed: 52, size: 220),
+                       Bake.nebula(RGB(190, 90, 120), seed: 53, size: 220)]
+            let dst = [Bake.dustLane(seed: 61), Bake.dustLane(seed: 62)]
+            self.lock.withLock {
+                self._nebulae = neb; self._galaxy = gal; self._dust = dst
+                self.bakingDark = false
+            }
+        }
+    }
+
+    func releaseUnused(keepingDark: Bool?) {
+        lock.withLock {
+            if keepingDark != false { _stains.removeAll(); _bleeds.removeAll(); _paper = nil; cells.removeAll(); nuclei.removeAll() }
+            if keepingDark != true { _nebulae.removeAll(); _galaxy.removeAll(); _dust.removeAll() }
+            if keepingDark == nil { core.removeAll(); soft.removeAll() }
+        }
+    }
+
     func star(_ c: RGB) -> CGImage { if let i = core[c] { return i }; let i = Bake.sprite(c, soft: false); core[c] = i; return i }
     func bloom(_ c: RGB) -> CGImage { if let i = soft[c] { return i }; let i = Bake.sprite(c, soft: true); soft[c] = i; return i }
-    func cell(_ c: RGB) -> CGImage { if let i = cells[c] { return i }; let i = Bake.cell(c); cells[c] = i; return i }
+    func cell(_ c: RGB, variant: Int = 0) -> CGImage {
+        let k = CellKey(rgb: c, variant: variant % 3)
+        if let i = cells[k] { return i }
+        let i = Bake.cell(c, variant: k.variant)
+        cells[k] = i
+        return i
+    }
+    func nucleus(_ c: RGB) -> CGImage { if let i = nuclei[c] { return i }; let i = Bake.nucleus(c); nuclei[c] = i; return i }
 }
 
 // MARK: - Label bitmaps
@@ -1361,8 +1848,10 @@ final class WikiGraphLabelCache {
     }
 
     private let cache = NSCache<NSString, Entry>()
-    private var widths: [String: Double] = [:]
+    private struct WidthKey: Hashable { let b: Int; let text: String }
+    private var widths: [WidthKey: Double] = [:]
     private var shorts: [String: String] = [:]
+    private var memObserver: NSObjectProtocol?
 
     /// Long titles end in an ellipsis after 13 characters. Memoised: labels ask every frame.
     func short(_ name: String) -> String {
@@ -1372,7 +1861,17 @@ final class WikiGraphLabelCache {
         return v
     }
 
-    init() { cache.totalCostLimit = 24 << 20 }
+    init() {
+        cache.totalCostLimit = 24 << 20
+        memObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification,
+            object: nil, queue: .main
+        ) { [weak self] _ in
+            self?.cache.removeAllObjects()
+            self?.widths.removeAll()
+            self?.shorts.removeAll()
+        }
+    }
 
     static func bucket(for size: Double) -> Int { buckets.firstIndex { $0 >= size - 0.01 } ?? buckets.count - 1 }
 
@@ -1382,7 +1881,7 @@ final class WikiGraphLabelCache {
 
     /// Text width in points at the bucket's size. Measured once per label and bucket.
     func width(_ text: String, bucket b: Int) -> Double {
-        let key = "\(b)|\(text)"
+        let key = WidthKey(b: b, text: text)
         if let w = widths[key] { return w }
         let w = Double(ceil((text as NSString).size(withAttributes: [.font: font(Self.buckets[b])]).width))
         widths[key] = w
@@ -1470,25 +1969,36 @@ private struct Painter {
     /// Light-mode world line width: `w` points at 1×, then only a touch heavier as you zoom in
     /// (screen width ∝ Z^0.35: the mesh is ~0.6pt at 3×, ~0.9pt at 8×; v1 grew ×Z, 3.4pt at 8×).
     func lw(_ w: Double) -> Double { w * pow(sim.Z, -0.65) }
+    /// Tilt parallax: `pt` screen points of shift at full tilt, in world units (light mode; zero under Reduce Motion).
+    func par(_ pt: Double) -> CGPoint { CGPoint(x: sim.tiltX * pt / sim.Z, y: sim.tiltY * pt / sim.Z) }
     /// Light-mode links also darken a little as you zoom in (up to +25% by 4×), so hairlines stay readable.
     var zoomInk: Double { 1 + 0.25 * min(1, max(0, (sim.Z - 1) / 3)) }
 
     /// Envelope of a signal: rises, peaks as it feeds the next note (p ≈ 0.62), then the link cools.
     static func envelope(_ p: Double) -> Double { smooth(p / 0.45) * (1 - smooth((p - 0.6) / 0.85)) }
 
-    /// A connection that warms and cools, brighter on the side that fired. No travelling head.
+    /// 三层体积感神经脉冲连线（外晕 + 色浆/等离子体层 + 亮芯），无移动光点。
     func pulse(_ q: WikiGraphSim.Pulse, _ pc: RGB, width: Double, alpha: Double, ra: Double = 0, rb: Double = 0) {
         let w = min(sim.wN(q.from), sim.wN(q.to))
         let env = Self.envelope(q.p) * q.amp * w * alpha
         guard env > 0.02, let (a, b) = trimmed(q.from, q.to, ra, rb) else { return }
         let p = min(1, q.p), lean = 0.2 + 0.6 * p
-        let g = Gradient(stops: [.init(color: pc.color(0.42 * env * (1 - p * 0.55)), location: 0),
-                                 .init(color: pc.color(0.52 * env), location: lean),
-                                 .init(color: pc.color(0.2 * env * (0.4 + p)), location: 1)])
+        let g = Gradient(stops: [.init(color: pc.color(0.45 * env * (1 - p * 0.5)), location: 0),
+                                 .init(color: pc.color(0.68 * env), location: lean),
+                                 .init(color: pc.color(0.25 * env * (0.4 + p)), location: 1)])
         let path = line(a, b), sh = GraphicsContext.Shading.linearGradient(g, startPoint: a, endPoint: b)
-        ctx.stroke(path, with: sh, style: StrokeStyle(lineWidth: width * 1.1, lineCap: .round))
-        var c = ctx; c.opacity = 0.2
-        c.stroke(path, with: sh, style: StrokeStyle(lineWidth: width * 3.2, lineCap: .round))
+        var outer = ctx; outer.opacity = 0.18
+        outer.stroke(path, with: sh, style: StrokeStyle(lineWidth: width * 5.8, lineCap: .round))
+        var mid = ctx; mid.opacity = 0.42
+        mid.stroke(path, with: sh, style: StrokeStyle(lineWidth: width * 2.4, lineCap: .round))
+        ctx.stroke(path, with: sh, style: StrokeStyle(lineWidth: width * 1.0, lineCap: .round))
+        if sim.dark && env > 0.3 {
+            let coreG = Gradient(stops: [.init(color: .white.opacity(0.25 * env), location: 0),
+                                         .init(color: .white.opacity(0.65 * env), location: lean),
+                                         .init(color: .white.opacity(0.15 * env), location: 1)])
+            ctx.stroke(path, with: .linearGradient(coreG, startPoint: a, endPoint: b),
+                       style: StrokeStyle(lineWidth: width * 0.45, lineCap: .round))
+        }
     }
 
     /// Tiny points batched by colour and brightness step: one fill instead of one sprite each.
@@ -1513,10 +2023,21 @@ private struct Painter {
         // dark line widths: v1 grew with √Z; now they thin slightly as you zoom in
         let dw = pow(Z, -1.15), gs = s.extent / 166
         let full = CGRect(origin: .zero, size: size), R = max(size.width, size.height) * 0.75
-        ctx.fill(Path(full), with: .radialGradient(Gradient(stops: [.init(color: Color(red: 11 / 255, green: 10 / 255, blue: 20 / 255), location: 0),
-                                                                    .init(color: Color(red: 6 / 255, green: 6 / 255, blue: 11 / 255), location: 0.55),
+        ctx.fill(Path(full), with: .radialGradient(Gradient(stops: [.init(color: Color(red: 18 / 255, green: 15 / 255, blue: 34 / 255), location: 0),
+                                                                    .init(color: Color(red: 8 / 255, green: 8 / 255, blue: 16 / 255), location: 0.5),
                                                                     .init(color: Color(red: 2 / 255, green: 2 / 255, blue: 4 / 255), location: 1)]),
                                                    center: CGPoint(x: X, y: Y), startRadius: 0, endRadius: R))
+        // 斜贯深空的银河主轴辉光
+        if s.nebA > 0.05 {
+            var bandGlow = ctx; bandGlow.blendMode = .plusLighter; bandGlow.opacity = 0.22 * s.nebA * s.IB
+            bandGlow.translateBy(x: size.width / 2, y: size.height / 2)
+            bandGlow.rotate(by: .radians(-0.42 + s.rot * 0.15))
+            bandGlow.scaleBy(x: 1.9, y: 0.42)
+            let br = max(size.width, size.height) * 0.55
+            bandGlow.fill(Path(ellipseIn: CGRect(x: -br, y: -br, width: br * 2, height: br * 2)),
+                          with: .radialGradient(Gradient(colors: [RGB(95, 110, 195).color(0.45), RGB(145, 90, 155).color(0.18), .clear]),
+                                                center: .zero, startRadius: 0, endRadius: br))
+        }
         let base = ctx
         let clear = (1 - s.nebA) * s.IB
         // The star field is a sky, not part of the graph: draw it in screen
@@ -1525,6 +2046,7 @@ private struct Painter {
         let skyScale = skySpan / 660
         let bandScale = skySpan / 720
         let cx = Double(size.width) / 2, cy = Double(size.height) / 2 + 4
+        let tx = rm ? 0 : s.tiltX, ty = rm ? 0 : s.tiltY
         ctx.blendMode = .plusLighter
         // far stars turn slower than the graph: parallax depth. Bright ones keep their glow sprite;
         // the faint majority are batched into a few paths (v1 drew 1,400 sprites here every frame).
@@ -1533,7 +2055,7 @@ private struct Painter {
             for st in s.bgStars {
                 let a = st.a + s.rot * st.layer
                 let tw = rm ? 1 : 0.7 + 0.3 * sin(t * st.sf + st.ph) * sin(t * st.sf * 0.37 + st.ph * 2.1)
-                let px = cx + cos(a) * st.rr * (1 + st.layer * 0.08) * skyScale, py = cy + sin(a) * st.rr * 0.92 * skyScale
+                let px = cx + cos(a) * st.rr * (1 + st.layer * 0.08) * skyScale + tx * (2.5 + st.layer * 5.0), py = cy + sin(a) * st.rr * 0.92 * skyScale + ty * (2.5 + st.layer * 5.0)
                 let al = (0.18 + st.m * 0.82) * tw * (0.5 + st.layer) * s.IB * s.starA
                 if st.m < 0.18 { faint.add(st.temp, al, px, py, 0.45 + st.m * 1.2, maxAlpha: 0.42) }
                 else { sprite(tex.star(temps[st.temp]), px, py, 1.2 + st.m * 7, al) }
@@ -1544,7 +2066,7 @@ private struct Painter {
             let br = s.rot * 0.35, cb = cos(br), sb = sin(br)
             for p in s.band {
                 let tw = rm ? 1 : 0.65 + 0.35 * sin(t * p.sf + p.ph)
-                let px = cx + (p.x * cb - p.y * sb) * bandScale, py = cy + (p.x * sb + p.y * cb) * bandScale
+                let px = cx + (p.x * cb - p.y * sb) * bandScale + tx * 3.5, py = cy + (p.x * sb + p.y * cb) * bandScale + ty * 3.5
                 let al = clear * (0.12 + p.m * 0.88) * tw * s.starA
                 if p.m < 0.18 { faint.add(p.temp, al, px, py, 0.35 + p.m * 0.9, maxAlpha: 0.42) }
                 else { sprite(tex.star(temps[p.temp]), px, py, 0.55 + p.m * 4.2, al) }
@@ -1579,28 +2101,37 @@ private struct Painter {
                 if !p.isEmpty { ctx.fill(p, with: .color(temps[k].color(faint.alpha(step, maxAlpha: 0.42)))) }
             }
         }
-        ctx.translateBy(x: X, y: Y); ctx.scaleBy(x: Z, y: Z)
+        ctx.translateBy(x: X + tx * 1.4, y: Y + ty * 1.4); ctx.scaleBy(x: Z, y: Z)
         // galactic gas, each topic's breathing nebula, and dust lanes cutting dark veins through them
-        if s.nebA > 0.01 {
+        tex.ensureDarkBaked()
+        let nebulae = tex.nebulae, galaxy = tex.galaxy, dust = tex.dust
+        if s.nebA > 0.01 && s.cosmosReadyAlpha > 0.01 && !nebulae.isEmpty && galaxy.count >= 3 && dust.count >= 2 {
+            let swirl = 0.0, dScale = 1.0
             let big: [(Double, Double, Double, Double)] = [(520, 0, 0.004, 0.55), (460, 2, -0.006, 0.45), (380, 4, 0.008, 0.35)]
             for (k, b) in big.enumerated() {
-                texture(tex.galaxy[k], 0, 0, b.0 * gs, b.1 + t * b.2 + s.rot * 0.5, b.3 * gas * fd * (rm ? 1 : 0.9 + 0.1 * sin(t * 0.13 + b.1)), blend: .plusLighter)
+                texture(galaxy[k], 0, 0, b.0 * gs * dScale, b.1 + t * b.2 + s.rot * 0.5 - swirl * 0.7, b.3 * gas * fd * s.cosmosReadyAlpha * (rm ? 1 : 0.9 + 0.1 * sin(t * 0.13 + b.1)), blend: .plusLighter)
             }
             for (k, sp) in s.spots.enumerated() {
                 let d = s.drift(k), qx = sp.dx + d.x, qy = sp.dy + d.y
-                let px = qx * c - qy * sn, py = qx * sn + qy * c, br = s.breath(k, 1.3)
+                let ang = s.rot - swirl, ca = cos(ang), sa = sin(ang)
+                let px = (qx * ca - qy * sa) * dScale, py = (qx * sa + qy * ca) * dScale, br = s.breath(k, 1.3)
                 let wk = s.wake.indices.contains(k) ? s.wake[k] : 0
-                texture(tex.nebulae[k % tex.nebulae.count], px, py, sp.r * 3.4 * br * (1 + 0.05 * wk), s.nebRot[k].rot + s.rot + t * s.nebRot[k].dr,
-                        0.5 * gas * fd * s.spotAlpha[k] * (1 + 0.9 * wk), blend: .plusLighter)
+                texture(nebulae[k % nebulae.count], px, py, sp.r * 3.4 * br * (1 + 0.05 * wk), s.nebRot[k].rot + ang + t * s.nebRot[k].dr,
+                        0.5 * gas * fd * s.cosmosReadyAlpha * s.spotAlpha[k] * (1 + 0.9 * wk), blend: .plusLighter)
             }
             let dl: [(Double, Double, Double)] = [(420, 0.6, 0.005), (300, 2.4, -0.007)]
-            for (k, d) in dl.enumerated() { texture(tex.dust[k], 0, 0, d.0 * gs, d.1 + t * d.2 + s.rot * 0.7, 0.75 * s.nebA * (0.6 + 0.4 * gas), blend: .normal) }
+            for (k, d) in dl.enumerated() { texture(dust[k], 0, 0, d.0 * gs * dScale, d.1 + t * d.2 + s.rot * 0.7 - swirl * 0.5, 0.75 * s.nebA * s.cosmosReadyAlpha * (0.6 + 0.4 * gas), blend: .normal) }
         }
         // filaments: faint and additive, so dense regions build up light naturally
         var mesh: [Int: Path] = [:]
         for e in s.ea.indices where s.kind[e] == 0 {
-            let key = s.topic[s.ea[e]] * 2 + (s.wE(e) > 0.75 ? 1 : 0)
-            mesh[key, default: Path()].move(to: pt(s.ea[e])); mesh[key]!.addLine(to: pt(s.eb[e]))
+            let a = s.ea[e], b = s.eb[e]
+            let pa = pt(a), pb = pt(b)
+            let mx = (pa.x + pb.x) * 0.5, my = (pa.y + pb.y) * 0.5
+            let bd = ((e & 1 == 0) ? 1.0 : -1.0) * (0.06 + Double(e % 5) * 0.018)
+            let ctrl = CGPoint(x: mx - (pb.y - pa.y) * bd, y: my + (pb.x - pa.x) * bd)
+            let key = s.topic[a] * 2 + (s.wE(e) > 0.75 ? 1 : 0)
+            mesh[key, default: Path()].move(to: pa); mesh[key]!.addQuadCurve(to: pb, control: ctrl)
         }
         do {
             var c2 = ctx; c2.opacity = s.IE
@@ -1667,22 +2198,18 @@ private struct Painter {
                 cd.fill(Path(ellipseIn: CGRect(x: s.x[i] - r0 * 0.12 - r0 * 0.42, y: s.y[i] - r0 * 0.12 - r0 * 0.42, width: r0 * 0.84, height: r0 * 0.84)), with: .color(.white.opacity(0.9)))
             }
             if s.core[i] || isHub || g > 0.5 {
-                let L = (isHub ? 26 : s.core[i] ? 13 : 9) * (0.6 + 0.6 * g + 0.2 * b) * zh, al = (isHub ? 0.5 : 0.28) * (0.6 + 0.8 * g) * b * w
-                let dirs: [(Double, Double)] = [(1, 0), (0, 1), (0.7, 0.7), (-0.7, 0.7)]
-                for (ux, uy) in dirs.prefix(isHub || g > 0.7 ? 4 : 2) {
-                    let sl = (ux != 0 && uy != 0) ? L * 0.45 : L
+                let L = (isHub ? 28 : s.core[i] ? 14 : 9.5) * (0.6 + 0.6 * g + 0.2 * b) * zh, al = (isHub ? 0.54 : 0.30) * (0.6 + 0.8 * g) * b * w
+                let dirs: [(Double, Double)] = [(1, 0), (0, 1), (0.707, 0.707), (-0.707, 0.707)]
+                for (idx, (ux, uy)) in dirs.prefix(isHub || g > 0.6 ? 4 : 2).enumerated() {
+                    let sl = idx >= 2 ? L * 0.46 : L
                     let a = CGPoint(x: s.x[i] - ux * sl, y: s.y[i] - uy * sl), bpt = CGPoint(x: s.x[i] + ux * sl, y: s.y[i] + uy * sl)
-                    let gr = Gradient(stops: [.init(color: nc.color(0), location: 0), .init(color: .white.opacity(al), location: 0.5), .init(color: nc.color(0), location: 1)])
-                    ctx.stroke(line(a, bpt), with: .linearGradient(gr, startPoint: a, endPoint: bpt), lineWidth: 0.55 * dw)
+                    let gr = Gradient(stops: [.init(color: nc.color(0), location: 0), .init(color: nc.color(al * 0.55), location: 0.35), .init(color: .white.opacity(al), location: 0.5), .init(color: nc.color(al * 0.55), location: 0.65), .init(color: nc.color(0), location: 1)])
+                    ctx.stroke(line(a, bpt), with: .linearGradient(gr, startPoint: a, endPoint: bpt), lineWidth: (idx < 2 ? 0.6 : 0.4) * dw)
                 }
             }
+
         }
-        // ripples: a faint shockwave of light
-        for r in s.ripples {
-            let k = r.age / 1.4, rad = r.age * 140
-            ctx.stroke(Path(ellipseIn: CGRect(x: r.x - rad, y: r.y - rad, width: rad * 2, height: rad * 2)),
-                       with: .color(RGB(200, 215, 255).color(0.22 * (1 - k) * (1 - k))), lineWidth: (1.4 * (1 - k) + 0.3) / Z)
-        }
+
         // soft vignette, in screen space
         var v = base; v.blendMode = .normal
         v.fill(Path(full), with: .radialGradient(Gradient(colors: [.black.opacity(0), .black.opacity(0.55)]),
@@ -1706,7 +2233,8 @@ private struct Painter {
         let dt = max(0, min(0.05, s.t - s.lastLabelTime)); s.lastLabelTime = s.t
         guard s.labelAlpha > 0.02 else { return }
         let lc = WikiGraphLabelCache.shared, buckets = WikiGraphLabelCache.buckets
-        let W = Double(size.width), H = Double(size.height), X = s.originX, Y = s.originY, Z = s.Z
+        let W = Double(size.width), H = Double(size.height), Z = s.Z
+        let X = s.originX + (s.dark ? 0 : s.tiltX * 0.5), Y = s.originY + (s.dark ? 0 : s.tiltY * 0.5)   // labels: least parallax
         let fsBase = min(12, (s.allLabels ? 7.4 : 8) + 2.6 * log2(Z))
         let cap = s.allLabels || Z >= 2 ? Int.max : (Z >= 1.2 ? 60 : 30)
         var occ: [CGRect] = []; occ.reserveCapacity(256)
@@ -1787,22 +2315,66 @@ private struct Painter {
     mutating func drawLight(size: CGSize) {
         let s = sim, Z = s.Z, t = s.t, rm = s.reduceMotion
         let base = ctx
+        // 显微镜聚光灯背光（中心暖亮透光，四周极淡冷灰收边）
+        let full = CGRect(origin: .zero, size: size), R = max(size.width, size.height) * 0.78
+        ctx.fill(Path(full), with: .radialGradient(Gradient(stops: [.init(color: Color.white.opacity(0.48), location: 0),
+                                                                    .init(color: Color.white.opacity(0.12), location: 0.55),
+                                                                    .init(color: Color(red: 215 / 255, green: 210 / 255, blue: 202 / 255).opacity(0.22), location: 1)]),
+                                                   center: CGPoint(x: s.originX, y: s.originY), startRadius: 0, endRadius: R))
+
         ctx.translateBy(x: s.originX, y: s.originY); ctx.scaleBy(x: Z, y: Z)
         // stains thin out as you zoom in, so a close look stays clean
         let thin = 1 / (1 + max(0, Z - 1) * 0.45)
-        // stain: each topic sits in a soft wash of its own dye
-        if s.cellA > 0.01 {
+        // stain: each topic sits in a soft watercolour wash of its own dye (art1: wet edge, backruns, separation,
+        // sparse granulation baked in). The washes are liquid: they follow the cells' rotation with a viscous lag
+        // (rotW), a stir drags them on a spring, a waking island's edge bleeds out a little (wet-in-wet), and a fast
+        // hand spin smears them faintly along the turn.
+        let world = ctx
+        tex.ensureLightBaked()
+        let stains = tex.stains, bleeds = tex.bleeds
+        if s.cellA > 0.01 && s.washReadyAlpha > 0.01 && !stains.isEmpty {
+            let cw = cos(s.rotW), sw = sin(s.rotW), wo = par(3)
+            ctx.translateBy(x: wo.x, y: wo.y)
+            let sm = rm ? 0 : smooth((abs(s.fling) - 0.5) / 2), sd = (s.fling < 0 ? 1.0 : -1.0) * min(0.07, abs(s.fling) * 0.022)
             for (k, sp) in s.spots.enumerated() {
                 let d = s.drift(k), qx = sp.dx + d.x, qy = sp.dy + d.y
-                let px = qx * cos(s.rot) - qy * sin(s.rot), py = qx * sin(s.rot) + qy * cos(s.rot)
+                let ox = s.washOX.indices.contains(k) ? s.washOX[k] : 0, oy = s.washOY.indices.contains(k) ? s.washOY[k] : 0
+                let px = qx * cw - qy * sw + ox, py = qx * sw + qy * cw + oy
                 let br = s.breath(k, 1.15)
-                let wk = s.wake.indices.contains(k) ? s.wake[k] : 0
-                texture(tex.stains[k % tex.stains.count], px, py, sp.r * 3.1 * br * (1 + 0.04 * wk), Double(k) * 1.3 + s.rot + s.islandSpin(k),
-                        0.32 * (1 - 0.5 * s.focus) * s.cellA * s.spotAlpha[k] * thin * (1 + 1.1 * wk), blend: .multiply)
+                let wk = s.wake.indices.contains(k) ? s.wake[k] : 0, we = s.wet.indices.contains(k) ? s.wet[k] : 0
+                let iScale = 1.0, iAlpha = 1.0, iBleed = 0.0
+                let effWe = max(we, iBleed)
+                let sz = sp.r * 3.1 * br * iScale * (1 + 0.04 * wk + 0.035 * effWe), ang = Double(k) * 1.3 + s.rotW + s.islandSpin(k)
+                let count = s.groups.indices.contains(k) ? s.groups[k].count : 1
+                let density = 0.55 + 0.55 * smooth(Double(count) / 35.0)
+                let al = 0.64 * density * (1 - 0.5 * s.focus) * s.cellA * s.washReadyAlpha * s.spotAlpha[k] * iAlpha * thin * (1 + 0.85 * wk)
+                let img = stains[k % stains.count]
+                if sm > 0.01 {
+                    for (m, wt) in [(1.0, 0.3), (2.0, 0.18)] {
+                        let a2 = s.rotW + sd * m, c2 = cos(a2), s2 = sin(a2)
+                        texture(img, qx * c2 - qy * s2 + ox, qx * s2 + qy * c2 + oy, sz, ang + sd * m, al * wt * sm, blend: .normal)
+                    }
+                }
+                texture(img, px, py, sz, ang, al * (1 - 0.45 * sm), blend: .normal)
+                if effWe > 0.02 && !bleeds.isEmpty {
+                    texture(bleeds[k % bleeds.count], px, py, sz * (1.01 + 0.06 * effWe), ang,
+                            0.55 * effWe * (1 - 0.5 * s.focus) * s.cellA * s.washReadyAlpha * s.spotAlpha[k] * iAlpha * thin, blend: .normal)
+                }
             }
+            // stir: soft pigment drags behind the finger, fading over 1.5 s
+            for q in s.streaks where s.spots.indices.contains(q.k) {
+                let life = 1 - q.age / 1.5, col = wikiGraphTopics[s.spots[q.k].topic % wikiGraphTopics.count].rgb
+                let L = (10 + 9 * q.v) * (1 + 0.3 * q.age), Wd = 6.5
+                var c = ctx; c.blendMode = .multiply; c.opacity = s.IB
+                c.translateBy(x: q.x - q.dx * L * 0.35, y: q.y - q.dy * L * 0.35); c.rotate(by: .radians(atan2(q.dy, q.dx))); c.scaleBy(x: L / Wd, y: 1)
+                c.fill(Path(ellipseIn: CGRect(x: -Wd, y: -Wd, width: Wd * 2, height: Wd * 2)),
+                       with: .radialGradient(Gradient(colors: [col.color(0.13 * life * life * q.s), col.color(0)]), center: .zero, startRadius: 0, endRadius: Wd))
+            }
+            ctx = world
         }
-        if s.cellA < 0.99 {   // calm pastel washes for the clear-dot look
-            var c = ctx; c.opacity = s.IB
+        if s.cellA < 0.99 {   // calm pastel washes for the clear-dot look (with tilt parallax)
+            let wo = par(3)
+            var c = ctx; c.opacity = s.IB; c.translateBy(x: wo.x, y: wo.y)
             for (k, sp) in s.spots.enumerated() {
                 let d = s.drift(k), qx = sp.dx + d.x, qy = sp.dy + d.y
                 let px = qx * cos(s.rot) - qy * sin(s.rot), py = qx * sin(s.rot) + qy * cos(s.rot)
@@ -1814,6 +2386,8 @@ private struct Painter {
             }
         }
         // links end at the membranes (v1 ran them into the middle of each translucent cell)
+        let lo = par(1.2)
+        ctx.translateBy(x: lo.x, y: lo.y)   // links: parallax layer
         let cellMode = s.cellA > 0.5
         let zd = pow(Z, -0.45)
         func endR(_ i: Int) -> Double { cellMode ? s.cellRadius(i) * 0.92 : s.radius[i] * zd * 1.4 }
@@ -1821,14 +2395,17 @@ private struct Painter {
         var mesh: [Int: Path] = [:]
         for e in s.ea.indices where s.kind[e] == 0 {
             guard let (a, b) = trimmed(s.ea[e], s.eb[e], endR(s.ea[e]), endR(s.eb[e])) else { continue }
+            let mx = (a.x + b.x) * 0.5, my = (a.y + b.y) * 0.5
+            let bd = ((e & 1 == 0) ? 1.0 : -1.0) * (0.06 + Double(e % 5) * 0.018)
+            let ctrl = CGPoint(x: mx - (b.y - a.y) * bd, y: my + (b.x - a.x) * bd)
             let key = s.topic[s.ea[e]] * 2 + (s.wE(e) > 0.75 ? 1 : 0)
-            mesh[key, default: Path()].move(to: a); mesh[key]!.addLine(to: b)
+            mesh[key, default: Path()].move(to: a); mesh[key]!.addQuadCurve(to: b, control: ctrl)
         }
         do {
             var c = ctx; c.opacity = s.IE; c.blendMode = .multiply
             for (key, path) in mesh {
                 let lit = key % 2 == 1
-                c.stroke(path, with: .color(s.topics[key / 2].rgb.scaled(0.82).color((lit ? 0.3 + 0.15 * s.focus : 0.3 * (1 - 0.85 * s.focus)) * zoomInk)),
+                c.stroke(path, with: .color(s.topics[key / 2].rgb.scaled(0.82).color((lit ? 0.38 + 0.15 * s.focus : 0.38 * (1 - 0.85 * s.focus)) * zoomInk)),
                          style: StrokeStyle(lineWidth: lw(0.42), lineCap: .round))
             }
         }
@@ -1855,11 +2432,15 @@ private struct Painter {
             }
         }
         // dust ring, batched (v1: 900 separate fills) and kept fine when zoomed in
+        let links = ctx, dO = par(5)
+        ctx = world; ctx.translateBy(x: dO.x, y: dO.y)   // dust ring: deepest parallax layer
         let dr = s.rot * 0.85, dz = pow(Z, -0.6)
         var dust = DotBatch(colors: 10, steps: 5)
         for i in s.dA.indices {
-            let a = s.dA[i] + dr + (rm ? 0 : sin(t * 0.3 + s.dPh[i]) * 0.004), tw = rm ? 1 : 0.75 + 0.25 * sin(t * 1.2 + s.dPh[i] * 3)
-            dust.add(s.dTopic[i] + 1, s.dAlpha[i] * tw * s.IB, cos(a) * s.dR[i], sin(a) * s.dR[i], s.dSize[i] * dz, maxAlpha: 0.6)
+            let a = s.dA[i] + dr + (rm ? 0 : sin(t * 0.28 + s.dPh[i]) * 0.006)
+            let rr = s.dR[i] + (rm ? 0 : sin(t * 0.22 + s.dPh[i] * 1.7) * 1.4)
+            let tw = rm ? 1 : 0.75 + 0.25 * sin(t * 1.1 + s.dPh[i] * 3)
+            dust.add(s.dTopic[i] + 1, s.dAlpha[i] * tw * s.IB, cos(a) * rr, sin(a) * rr, s.dSize[i] * dz, maxAlpha: 0.6)
         }
         for step in 0..<dust.steps {
             for k in 0..<10 {
@@ -1867,11 +2448,8 @@ private struct Painter {
                 if !p.isEmpty { ctx.fill(p, with: .color((k == 0 ? dustGray : wikiGraphTopics[k - 1].rgb).color(dust.alpha(step, maxAlpha: 0.6)))) }
             }
         }
-        for r in s.ripples {
-            let rad = r.age * 150
-            ctx.stroke(Path(ellipseIn: CGRect(x: r.x - rad, y: r.y - rad, width: rad * 2, height: rad * 2)),
-                       with: .color(RGB(120, 110, 100).color(0.22 * max(0, 1 - r.age / 1.1))), lineWidth: lw(0.8))
-        }
+        ctx = links
+
         // firing: cells warm their links; clear dots just get a faint ink line
         if s.cellA > 0.01 {
             for q in s.pulses { pulse(q, q.from == s.hub ? hubLight : s.topics[s.topic[q.from]].rgb, width: lw(1), alpha: s.cellA, ra: endR(q.from), rb: endR(q.to)) }
@@ -1885,33 +2463,45 @@ private struct Painter {
             }
         }
         // notes: living cells, far ones first, or clear flat dots
+        ctx = world
         for i in s.zOrder where i != s.hub {
             let w = s.wN(i); if w < 0.03 { continue }
+            let cellBase = ctx, co = par(1.2 + 0.9 * s.depthZ[i])
+            ctx.translateBy(x: co.x, y: co.y)   // cells: parallax by depth
             let nc = s.topics[s.topic[i]].rgb, g = max(s.glow[i], s.primed(i)), sel = i == s.selected
             let tw = rm ? 0 : sin(t * s.tf[i] + s.tp[i]) * 0.5 + sin(t * s.tf[i] * 2.3 + s.tp[i] * 1.7) * 0.5
             if s.cellA > 0.01 {
                 let rad = s.cellRadius(i) * (1 + 0.04 * tw) * (1 + 0.22 * g) * (sel ? 1.45 : 1)
-                guard onScreen(i, rad * 2.6) else { continue }
+                guard onScreen(i, rad * 2.6) else { ctx = cellBase; continue }
                 if g > 0.05 {
                     let hr = rad * 2.6
                     var c = ctx; c.opacity = s.cellA
                     c.fill(Path(ellipseIn: CGRect(x: s.x[i] - hr, y: s.y[i] - hr, width: hr * 2, height: hr * 2)),
                            with: .radialGradient(Gradient(colors: [nc.color(0.3 * g), nc.color(0)]), center: pt(i), startRadius: rad * 0.4, endRadius: hr))
                 }
-                let al = min(1, (0.78 + 0.22 * s.depthZ[i]) * (0.88 + 0.12 * s.bright[i]) * (1 + 0.1 * s.tide(s.rx[i], s.ry[i])) + 0.4 * g) * w
+                let al = min(1, (0.9 + 0.1 * s.depthZ[i]) * (0.9 + 0.1 * s.bright[i]) * (1 + 0.1 * max(0, s.tide(s.rx[i], s.ry[i]))) + 0.4 * g) * w
                 drawCell(i, rad, nc, nc.scaled(0.62), al * s.cellA, glow: g)
             }
             if s.cellA < 0.99 {
                 drawDot(i, s.radius[i] * (1 + 0.1 * s.depthZ[i]) * (1 + 0.03 * tw) * (sel ? 1.5 : 1), nc, min(1, 0.78 + 0.22 * s.bright[i]) * w * (1 - s.cellA), g * 0.8)
             }
+            ctx = cellBase
         }
+        ctx = links
         let h = s.hub, hr = s.cellRadius(h) * (1 + 0.12 * s.glow[h])
         if s.glow[h] > 0.05 {
             ctx.fill(Path(ellipseIn: CGRect(x: s.x[h] - hr * 2.6, y: s.y[h] - hr * 2.6, width: hr * 5.2, height: hr * 5.2)),
                      with: .radialGradient(Gradient(colors: [hubLight.color(0.28 * s.glow[h]), hubLight.color(0)]), center: pt(h), startRadius: hr * 0.4, endRadius: hr * 2.6))
         }
+
+        if s.wN(h) > 0.05 {
+            let hb = hr * 3.2
+            ctx.fill(Path(ellipseIn: CGRect(x: s.x[h] - hb, y: s.y[h] - hb, width: hb * 2, height: hb * 2)),
+                     with: .radialGradient(Gradient(colors: [hubCell.color(0.14 * s.wN(h)), hubCell.color(0)]), center: pt(h), startRadius: hr * 0.5, endRadius: hb))
+        }
         if s.cellA > 0.01 { drawCell(h, hr, hubCell, hubNucleus, s.wN(h) * s.cellA, glow: s.glow[h]) }
         if s.cellA < 0.99 { drawDot(h, s.radius[h], hubLight, s.wN(h) * (1 - s.cellA), s.glow[h] * 0.6) }
+        ctx = world
         drawLabels(base, size: size)
     }
 
@@ -1919,7 +2509,7 @@ private struct Painter {
         guard alpha > 0.003 else { return }
         let s = sim, rm = s.reduceMotion
         let asp = rm ? 1 : 1 + 0.09 * sin(s.t * 0.55 + s.phase[i] * 3), ang = s.phase[i] + (rm ? 0 : s.t * 0.08) + s.rot
-        let r = img(tex.cell(rgb))
+        let r = img(tex.cell(rgb, variant: i % 3))
         var c = ctx; c.opacity = min(1, alpha)
         c.translateBy(x: s.x[i], y: s.y[i]); c.rotate(by: .radians(ang)); c.scaleBy(x: rad * asp / 34, y: rad / asp / 34)
         c.draw(r, in: CGRect(x: -36, y: -36, width: 72, height: 72))
@@ -1930,20 +2520,18 @@ private struct Painter {
                                          center: .zero, startRadius: 0, endRadius: 33))
         }
         let nx = s.nucX[i], ny = s.nucY[i]
-        c.fill(Path(ellipseIn: CGRect(x: nx - 12, y: ny - 12, width: 24, height: 24)),
-               with: .radialGradient(Gradient(stops: [.init(color: nucleus.color(0.45), location: 0), .init(color: nucleus.color(0.62), location: 0.8), .init(color: nucleus.color(0), location: 1)]),
-                                     center: CGPoint(x: nx - 3, y: ny - 3), startRadius: 0, endRadius: 12))
-        c.fill(Path(ellipseIn: CGRect(x: nx + 2.5 - 3.2, y: ny + 1.5 - 3.2, width: 6.4, height: 6.4)), with: .color(nucleus.color(0.75)))
+        c.draw(img(tex.nucleus(nucleus)), in: CGRect(x: nx - 12, y: ny - 12, width: 24, height: 24))
         // up close the membrane, its inner leaflet and the nuclear envelope become crisp vector lines
-        let screenR = rad * s.Z, crisp = smooth((screenR - 6) / 10)
+        let screenR = rad * s.Z, crisp = smooth((screenR - 2.5) / 8)
         if crisp > 0 {
             let u = 34 / (rad * s.Z)   // local units per screen point
             c.stroke(Path(ellipseIn: CGRect(x: -31.2, y: -31.2, width: 62.4, height: 62.4)), with: .color(nucleus.color((0.26 + 0.4 * g) * crisp)), lineWidth: 0.55 * u)
             c.stroke(Path(ellipseIn: CGRect(x: -28.2, y: -28.2, width: 56.4, height: 56.4)), with: .color(nucleus.color(0.1 * crisp)), lineWidth: 0.5 * u)
             c.stroke(Path(ellipseIn: CGRect(x: nx - 10.4, y: ny - 10.4, width: 20.8, height: 20.8)), with: .color(nucleus.color(0.34 * crisp)), lineWidth: 0.45 * u)
+            let tiltShift = rm ? 0 : (s.tiltX * 0.22 - s.tiltY * 0.18)
             var arc = Path()
-            arc.addArc(center: .zero, radius: 29.3, startAngle: .radians(.pi * 1.08), endAngle: .radians(.pi * 1.6), clockwise: false)
-            c.stroke(arc, with: .color(.white.opacity(0.7 * crisp)), style: StrokeStyle(lineWidth: 0.7 * u, lineCap: .round))
+            arc.addArc(center: .zero, radius: 29.3, startAngle: .radians(.pi * 1.08 + tiltShift), endAngle: .radians(.pi * 1.6 + tiltShift), clockwise: false)
+            c.stroke(arc, with: .color(.white.opacity(0.75 * crisp)), style: StrokeStyle(lineWidth: 0.75 * u, lineCap: .round))
         }
     }
 
@@ -2010,13 +2598,15 @@ struct TouchLayer: UIViewRepresentable {
             guard window != nil else { return }
             if popNavigation == nil { popNavigation = enclosingNavigation() }
             guard let navigation = popNavigation else { return }
-            if contentPopGesture == nil {
-                guard let gesture = navigation.interactiveContentPopGestureRecognizer
-                else { return }
-                contentPopGesture = gesture
-                contentPopWasEnabled = gesture.isEnabled
+            if #available(iOS 26, *) {
+                if contentPopGesture == nil {
+                    guard let gesture = navigation.interactiveContentPopGestureRecognizer
+                    else { return }
+                    contentPopGesture = gesture
+                    contentPopWasEnabled = gesture.isEnabled
+                }
+                contentPopGesture?.isEnabled = false
             }
-            contentPopGesture?.isEnabled = false
         }
 
         private func releasePopGuard() {
@@ -2140,7 +2730,7 @@ struct WikiGraphCanvas: View {
 
     var body: some View {
         GeometryReader { geo in
-            TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: !isActive)) { tl in
+            TimelineView(.animation(minimumInterval: nil, paused: !isActive)) { tl in
                 let _ = sim.prepare(size: geo.size, dark: scheme == .dark, now: tl.date)
                 let _ = updateLabelRect()
                 ZStack(alignment: .topLeading) {
@@ -2167,9 +2757,12 @@ struct WikiGraphCanvas: View {
         .onAppear {
             sim.reduceMotion = reduceMotion
             sim.onOpen = onOpen
+            updateMotion()
         }
-        .onDisappear { sim.onOpen = nil }
-        .onChange(of: reduceMotion) { _, v in sim.reduceMotion = v }
+        .onDisappear { sim.onOpen = nil; WikiGraphMotion.shared.stop() }
+        .onChange(of: reduceMotion) { _, v in sim.reduceMotion = v; updateMotion() }
+        .onChange(of: isActive) { _, _ in updateMotion() }
+        .onChange(of: scheme) { _, _ in updateMotion() }
         .accessibilityElement()
         .accessibilityLabel("关系图谱，\(sim.noteCount) 篇笔记")
         .accessibilityValue(
@@ -2182,38 +2775,48 @@ struct WikiGraphCanvas: View {
         .accessibilityAddTraits(.allowsDirectInteraction)
     }
 
-    /// 选中节点的标签：纸卡 + 1 物理像素发丝线，贴节点走。
+    /// 选中节点的标签：毛玻璃质感胶囊 + 主题色点 + 1 物理像素发丝线。
     private func selectedLabel(_ i: Int) -> some View {
-        Text(sim.displayName(i))
-            .font(WikiStyle.font(11, weight: .medium))
-            .foregroundStyle(WikiStyle.ink(scheme))
-            .lineLimit(1)
-            .truncationMode(.middle)
-            // Explicit width: a lone maxWidth in the ZStack eats all 240pt,
-            // which stretched a five-letter title across the screen.
-            .frame(width: sim.labelCardTextWidth, alignment: .leading)
-            .padding(.horizontal, 9)
-            .padding(.vertical, 5)
-            .background(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(WikiStyle.card(scheme))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(
-                        scheme == .dark
-                            ? Color.white.opacity(0.16)
-                            : WikiStyle.cardBorder(scheme),
-                        lineWidth: 1 / UIScreen.main.scale
-                    )
-            )
-            .shadow(
-                color: .black.opacity(scheme == .dark ? 0.35 : 0.07),
-                radius: 5,
-                x: 0,
-                y: 2
-            )
-            .allowsHitTesting(false)
+        HStack(spacing: 5) {
+            Circle()
+                .fill(sim.nodeColor(i).color())
+                .frame(width: 6, height: 6)
+            Text(sim.displayName(i))
+                .font(WikiStyle.font(11, weight: .medium))
+                .foregroundStyle(WikiStyle.ink(scheme))
+                .lineLimit(1)
+                .truncationMode(.middle)
+                // Explicit width: a lone maxWidth in the ZStack eats all 240pt,
+                // which stretched a five-letter title across the screen.
+                .frame(width: sim.labelCardTextWidth, alignment: .leading)
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 5)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(.ultraThinMaterial)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(
+                    scheme == .dark
+                        ? Color.white.opacity(0.22)
+                        : WikiStyle.cardBorder(scheme),
+                    lineWidth: 1 / UIScreen.main.scale
+                )
+        )
+        .shadow(
+            color: .black.opacity(scheme == .dark ? 0.42 : 0.09),
+            radius: 7,
+            x: 0,
+            y: 3
+        )
+        .allowsHitTesting(false)
+    }
+
+    /// Tilt runs while the graph is active on screen with Reduce Motion off (both light and dark modes).
+    private func updateMotion() {
+        if isActive && !reduceMotion { WikiGraphMotion.shared.start(sim) } else { WikiGraphMotion.shared.stop() }
     }
 
     /// Keep the touch layer's tap target in sync with the drawn card.
@@ -2223,20 +2826,29 @@ struct WikiGraphCanvas: View {
             sim.labelCardTextWidth = 0
             return
         }
-        let text = sim.displayName(sel) as NSString
-        let base = UIFont(name: "AnthropicSansMobileVariable-TextRegular", size: 11)
-            ?? UIFont.systemFont(ofSize: 11, weight: .medium)
-        let font = UIFontMetrics(forTextStyle: .body).scaledFont(for: base)
-        // 4pt of slack: SwiftUI renders the medium weight a hair wider than
-        // this regular-weight measurement, and an exact frame would truncate
-        // a short title that should have fit.
-        let width = min(text.size(withAttributes: [.font: font]).width + 4, 240)
+        let title = sim.displayName(sel)
+        let width: CGFloat
+        let lineH: CGFloat
+        if sim.cachedSelIndex == sel && sim.cachedSelTitle == title {
+            width = sim.labelCardTextWidth
+            lineH = sim.cachedSelLineH
+        } else {
+            let base = UIFont(name: "AnthropicSansMobileVariable-TextRegular", size: 11)
+                ?? UIFont.systemFont(ofSize: 11, weight: .medium)
+            let font = UIFontMetrics(forTextStyle: .body).scaledFont(for: base)
+            // 4pt of slack: SwiftUI renders the medium weight a hair wider than
+            // this regular-weight measurement, and an exact frame would truncate
+            // a short title that should have fit.
+            width = min((title as NSString).size(withAttributes: [.font: font]).width + 4, 240)
+            lineH = font.lineHeight
+            sim.cachedSelIndex = sel; sim.cachedSelTitle = title; sim.cachedSelLineH = lineH
+        }
         sim.labelCardTextWidth = width
         sim.labelRect = CGRect(
             x: CGFloat(sim.originX + sim.x[sel] * sim.Z + 6),
             y: CGFloat(sim.originY + sim.y[sel] * sim.Z + 8),
-            width: width + 26,
-            height: font.lineHeight + 16
+            width: width + 37,
+            height: lineH + 16
         )
     }
 }
@@ -2250,3 +2862,34 @@ extension WikiGraphSim {
     }
 }
 
+// MARK: - Tilt (light-mode parallax)
+
+/// Device tilt for the light-mode parallax: CoreMotion device-motion gravity at 30 Hz, low-passed, measured against a
+/// baseline that re-centres slowly (~8 s), so any comfortable holding angle reads as neutral and only changes of tilt
+/// shift the layers. Runs only while the graph is on screen, in light mode, with Reduce Motion off.
+final class WikiGraphMotion {
+    static let shared = WikiGraphMotion()
+    private let manager = CMMotionManager()
+    private var hasBase = false, baseX = 0.0, baseY = 0.0, lpX = 0.0, lpY = 0.0
+    private weak var sim: WikiGraphSim?
+
+    func start(_ sim: WikiGraphSim) {
+        self.sim = sim
+        guard manager.isDeviceMotionAvailable, !manager.isDeviceMotionActive else { return }
+        manager.deviceMotionUpdateInterval = 1.0 / 30.0
+        hasBase = false
+        manager.startDeviceMotionUpdates(to: .main) { [weak self] motion, _ in
+            guard let self, let g = motion?.gravity, let sim = self.sim else { return }
+            if !self.hasBase { self.hasBase = true; self.baseX = g.x; self.baseY = g.y; self.lpX = g.x; self.lpY = g.y }
+            self.lpX += (g.x - self.lpX) * 0.25; self.lpY += (g.y - self.lpY) * 0.25
+            self.baseX += (self.lpX - self.baseX) * 0.004; self.baseY += (self.lpY - self.baseY) * 0.004
+            sim.tiltTargetX = max(-1, min(1, (self.lpX - self.baseX) / 0.22))
+            sim.tiltTargetY = max(-1, min(1, -(self.lpY - self.baseY) / 0.22))
+        }
+    }
+
+    func stop() {
+        if manager.isDeviceMotionActive { manager.stopDeviceMotionUpdates() }
+        sim?.tiltTargetX = 0; sim?.tiltTargetY = 0
+    }
+}

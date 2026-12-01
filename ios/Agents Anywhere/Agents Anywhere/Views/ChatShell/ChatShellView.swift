@@ -9,7 +9,16 @@ struct ChatShellView: View {
     /// while the list or a pushed page covers it.
     @Environment(\.shellTabVisible) private var shellTabVisible
 
-    @State private var sidebar = ChatSidebarState()
+    /// Drawer state lives in an observable box: a `@State` struct re-ran
+    /// this whole body (and re-pushed the tab pages' hosting root) on every
+    /// drawer open/close (b1889: shellBody 1–2, hostSet 1–2 per motion,
+    /// `shell.body.cause sidebar`). Only the drawer's binding and the
+    /// visibility leaf read it now.
+    @State private var sidebarBox = ChatSidebarBox()
+    private var sidebar: ChatSidebarState {
+        get { sidebarBox.state }
+        nonmutating set { sidebarBox.state = newValue }
+    }
     @State private var newSessionPresentationID = UUID()
     @State private var panes = ShellPanesModel()
     /// The live tab. Kept out of `panes` so a bar tap does not invalidate
@@ -55,7 +64,9 @@ struct ChatShellView: View {
             ("me", appState.me?.userId.hashValue ?? 0),
             ("error", appState.sessionActionError?.hashValue ?? 0),
             ("retry", appState.isRetryingServerConnection ? 1 : 0),
-            ("sidebar", (sidebar.isOpen ? 1 : 0) | (sidebar.obscuresDetail ? 2 : 0)),
+            ("library", appState.activeDashboardLibrary.map { ObjectIdentifier($0).hashValue } ?? 0),
+            ("newKey", appState.nativeChatServices.map { String(describing: $0.newSession.refreshKey).hashValue } ?? 0),
+            ("tabVisible", shellTabVisible ? 1 : 0),
             ("scene", scenePhase.hashValue),
             ("size", horizontalSizeClass.hashValue),
             ("pairing", showsPairing ? 1 : 0),
@@ -167,7 +178,7 @@ struct ChatShellView: View {
             ShellSessionVisibilitySync(
                 selection: tabSelection,
                 panes: panes,
-                obscured: sidebar.obscuresDetail,
+                sidebar: sidebarBox,
                 sceneActive: scenePhase == .active,
                 tabShellActive: tabShellActive,
                 legacySessionID: selectedSessionId,
@@ -799,6 +810,13 @@ struct ChatShellPlaceholderPage: View {
 }
 
 
+/// Drawer open/layout state, observed only by the drawer binding and the
+/// visibility leaf so a drawer motion does not re-run `ChatShellView.body`.
+@MainActor @Observable
+final class ChatSidebarBox {
+    var state = ChatSidebarState()
+}
+
 /// The live bottom-bar tab, observed only by leaf views.
 @MainActor @Observable
 final class ShellTabSelection {
@@ -825,7 +843,7 @@ extension ShellPanesModel {
 private struct ShellSessionVisibilitySync: View {
     let selection: ShellTabSelection
     let panes: ShellPanesModel
-    let obscured: Bool
+    let sidebar: ChatSidebarBox
     let sceneActive: Bool
     let tabShellActive: Bool
     let legacySessionID: V2SessionID?
@@ -835,6 +853,7 @@ private struct ShellSessionVisibilitySync: View {
 
     var body: some View {
         let tab = selection.tab
+        let obscured = sidebar.state.obscuresDetail
         let live = panes.withTab(tab)
         let watched = tabShellActive ? live.visibleSessionId(obscured: false) : legacySessionID
         let visible: V2SessionID? = {

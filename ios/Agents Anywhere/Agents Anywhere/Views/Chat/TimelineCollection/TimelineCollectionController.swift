@@ -4003,9 +4003,10 @@ extension TimelineCollectionController: UICollectionViewDelegate {
 
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
         guard !navigationSuspended else { return }
-#if AA_TIMELINE_PROBE
+        // Every build (tab-shell A/B, 2026-12-01): the frame window is a
+        // display link plus counters; the stack sampler inside it stays
+        // probe-only (`TabSwitchProbe` guards it).
         TabSwitchProbe.shared.beginScroll(tab: "timeline")
-#endif
         // The reader's finger owns the position, even mid-opening. Each new
         // gesture restores one shot of the near-top trigger and counts as a
         // reader-intent change; the policy owns both so deleting either guard

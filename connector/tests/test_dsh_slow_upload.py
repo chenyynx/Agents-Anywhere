@@ -36,14 +36,17 @@ def test_slow_snapshot_upload_keeps_ack_pending_until_cloud_acceptance(reject):
             nonlocal timer
             if timer is not None:
                 timer.cancel()
-            timer = asyncio.get_running_loop().call_later(0.15, expire)
+            # The simulated ACK window has to survive CI scheduler jitter:
+            # a tight 150 ms window made this test fail on hosted runners
+            # while the upload logic was behaving correctly.
+            timer = asyncio.get_running_loop().call_later(0.6, expire)
 
         class SlowUplink(httpx.AsyncBaseTransport):
             async def handle_async_request(self, request):
                 chunks = []
                 async for chunk in request.stream:
-                    # 64 KiB takes 40 ms: total upload exceeds the 150 ms ACK window.
-                    await asyncio.sleep(0.04 * max(1, len(chunk) / 65_536))
+                    # 64 KiB takes 150 ms: total upload exceeds the 600 ms ACK window.
+                    await asyncio.sleep(0.15 * max(1, len(chunk) / 65_536))
                     chunks.append(chunk)
                 bodies.append(json.loads(b"".join(chunks)))
                 uploaded.set()
@@ -84,7 +87,7 @@ def test_slow_snapshot_upload_keeps_ack_pending_until_cloud_acceptance(reject):
             ]})
             renew()
             try:
-                await asyncio.wait_for(uploaded.wait(), 2)
+                await asyncio.wait_for(uploaded.wait(), 6)
                 assert not expired and len(progress) >= 3
                 assert not acks and not checkpoints
                 assert bodies[0]["notifications"][1]["params"]["items"][0]["content"] == content
@@ -95,7 +98,7 @@ def test_slow_snapshot_upload_keeps_ack_pending_until_cloud_acceptance(reject):
                         await relay_task
                     assert not acks and not checkpoints
                 else:
-                    await asyncio.wait_for(acked.wait(), 1)
+                    await asyncio.wait_for(acked.wait(), 3)
                     assert len(acks) == 1
                     assert checkpoints[host.instance_sync_key("dsh/sync/checkpoints/native")] == checkpoint
             finally:

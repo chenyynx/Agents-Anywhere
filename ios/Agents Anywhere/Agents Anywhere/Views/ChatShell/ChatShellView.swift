@@ -201,10 +201,10 @@ struct ChatShellView: View {
 
     private func tabShell(_ layout: ChatSidebarState.Layout) -> some View {
         SidebarDrawer(
-            isOpen: sidebarBinding(for: layout),
+            isOpen: Bindable(sidebarBox).drawerIsOpen,
             presentation: .drawer,
             configuration: .chat,
-            initiallyOpen: { [sidebarBox] in sidebarBox.untrackedState.isOpen(in: layout) }
+            initiallyOpen: { [sidebarBox] in sidebarBox.untrackedState.isOpen(in: .drawer) }
         ) { _ in
             ChatSidebarHeaderView()
         } sidebar: { safeAreaInsets in
@@ -827,6 +827,21 @@ final class ChatSidebarBox {
     /// value, the body-cause probe).
     @ObservationIgnored private(set) var untrackedState = ChatSidebarState()
     var untrackedIsOpen: Bool { untrackedState.isOpen }
+
+    /// The tab shell's drawer flag (the tab shell is always the compact
+    /// drawer layout). Bound by key path, not by `Binding(get:set:)`: a
+    /// closure binding is compared by reading its value while the shell body
+    /// updates, which subscribed `ChatShellView.body` — and through it the
+    /// tab pages' hosting root — to every drawer commit (b1895:
+    /// `shell.body.cause sidebar`, shellBody=tabsBody=hostSet=1 on 21 of 27
+    /// drawer motions). A key-path binding compares by location.
+    var drawerIsOpen: Bool {
+        get { state.isOpen(in: .drawer) }
+        set {
+            state.setLayout(.drawer)
+            state.isOpen = newValue
+        }
+    }
 }
 
 /// The live bottom-bar tab, observed only by leaf views.

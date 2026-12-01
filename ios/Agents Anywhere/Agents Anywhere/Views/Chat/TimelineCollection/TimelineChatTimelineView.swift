@@ -64,6 +64,8 @@ struct TimelineChatTimelineView: View {
     /// showing the session; a second pane (or a rebuilt page) still has to
     /// land somewhere instead of leaving the new collection at offset zero.
     @State private var didPlaceOpening = false
+    /// Which read input moved between two body passes (diagnostics only).
+    @State private var bodyCauseProbe = TimelineBodyCauseProbe()
 
     init(model: SessionChatModel,
          onAttachment: @escaping (V2AttachmentContent, UIImage?) -> Void,
@@ -196,6 +198,27 @@ struct TimelineChatTimelineView: View {
         let _ = model.session.localOlderAvailable
         let _ = model.session.isLoadingHistory
         let _ = model.session.metadata?.cwd
+        let _ = bodyCauseProbe.note(sessionID: model.session.id, visible: shellTabVisible, inputs: [
+            ("flush", model.timeline.flushRevision),
+            ("pending", model.timeline.pendingMessages.count),
+            ("notices", model.session.notices.notices.count),
+            ("queue", model.session.sendQueue.items.count),
+            ("response", model.responseRevision),
+            ("window", model.timeline.windowRevision),
+            ("running", model.isRunning ? 1 : 0),
+            ("awaiting", model.isAwaitingReply ? 1 : 0),
+            ("orb", model.orbActivity.hashValue),
+            ("phase", phase.rawValue),
+            ("state", model.session.runtime.state.hashValue),
+            ("history", (model.session.hasNewerItems ? 1 : 0) | (model.session.hasOlderItems ? 2 : 0)
+                | (model.session.localOlderAvailable ? 4 : 0) | (model.session.isLoadingHistory ? 8 : 0)),
+            ("visible", shellTabVisible ? 1 : 0),
+            ("gate", shellTabTransitioning ? 1 : 0),
+            ("drawer", (sidebarIsTransitioning ? 1 : 0) | (sidebarObscuresDetail ? 2 : 0)),
+            ("scene", scenePhase.hashValue),
+            ("inset", Int(safeAreaInsets.bottom * 10) &+ Int(safeAreaInsets.top * 10) &* 31),
+            ("type", Int(typography.body * 100)),
+        ])
 
         TimelineCollectionView(
             content: bridge.adapter,
@@ -1104,5 +1127,52 @@ final class TimelineChatBridge: ObservableObject {
 
     private var hasInteractions: Bool {
         model.session.notices.notices.contains { $0.isVisible && $0.notice.type == "interaction" }
+    }
+}
+
+
+/// Names the input that re-ran `TimelineChatTimelineView.body`.
+///
+/// b1887: a running session re-evaluated the body 37–66 times per 0.7 s
+/// while nothing was being touched (an idle session: 0). Each pass is a
+/// `TimelineCollectionView` update. This compares every input the body reads
+/// with the previous pass and writes one `timeline.body.cause` line a second
+/// with per-input counts; `none` means no read input changed (the parent
+/// re-ran us, or a read the list does not cover).
+@MainActor
+final class TimelineBodyCauseProbe {
+    private var last: [String: Int] = [:]
+    private var counts: [String: Int] = [:]
+    private var passes = 0
+    private var windowStart: CFTimeInterval = 0
+
+    func note(sessionID: V2SessionID, visible: Bool, inputs: [(String, Int)]) {
+        let now = CACurrentMediaTime()
+        if windowStart == 0 { windowStart = now }
+        passes += 1
+        var moved = false
+        for (name, value) in inputs {
+            if let previous = last[name], previous != value {
+                counts[name, default: 0] += 1
+                moved = true
+            }
+            last[name] = value
+        }
+        if !moved { counts["none", default: 0] += 1 }
+        guard now - windowStart >= 1 else { return }
+        if passes >= 5 {
+            var detail = counts.mapValues(String.init)
+            detail["passes"] = String(passes)
+            detail["visible"] = visible ? "1" : "0"
+            detail["ms"] = String(Int((now - windowStart) * 1000))
+            ClientDiagnosticsLog.shared.record(
+                kind: "timeline.body.cause",
+                sessionID: sessionID,
+                detail: detail,
+                dedupe: false)
+        }
+        counts.removeAll(keepingCapacity: true)
+        passes = 0
+        windowStart = now
     }
 }

@@ -75,6 +75,24 @@ nonisolated struct ShellPanesModel: Codable, Equatable, Sendable {
     var chatDevice: V2ConnectorID?
     /// The last conversation opened. The `chat` start page reopens it.
     var lastSessionID: V2SessionID?
+    /// Bumped by every navigation intent that lands on the Chat tab.
+    ///
+    /// The bar's own taps no longer write `selectedTab` here: writing this
+    /// struct re-runs `ChatShellView.body`, which re-pushed the pages'
+    /// hosting root three times per switch (b1887: shellBody=3, hostSet=3).
+    /// The live tab is `ShellTabSelection`; this counter is how an intent
+    /// ("open this session", "show the list") tells it to move to Chat even
+    /// when the stored `selectedTab` already reads `.chat`. Not persisted.
+    var chatRequest = 0
+
+    private enum CodingKeys: String, CodingKey {
+        case selectedTab, chatMode, listPath, chatDevice, lastSessionID
+    }
+
+    mutating func requestChat() {
+        selectedTab = .chat
+        chatRequest &+= 1
+    }
 
     /// The session whose timeline is actually on screen.
     ///
@@ -100,7 +118,7 @@ nonisolated struct ShellPanesModel: Codable, Equatable, Sendable {
     /// Sidebar session rows replace the conversation and clear the list
     /// stack, so the reader lands on the conversation (no push).
     mutating func openChatSession(_ id: V2SessionID) {
-        selectedTab = .chat
+        requestChat()
         chatMode = .conversation(.session(id))
         listPath = []
         lastSessionID = id
@@ -108,7 +126,7 @@ nonisolated struct ShellPanesModel: Codable, Equatable, Sendable {
 
     /// Sidebar/global compose replaces the conversation.
     mutating func startNewChat(workspace: String? = nil) {
-        selectedTab = .chat
+        requestChat()
         chatMode = .conversation(.newSession(workspace: workspace))
         listPath = []
     }
@@ -116,14 +134,14 @@ nonisolated struct ShellPanesModel: Codable, Equatable, Sendable {
     /// "查看全部": switch to the list mode. The list root appears in place;
     /// only the drawer's close animates.
     mutating func showList(device: V2ConnectorID? = nil) {
-        selectedTab = .chat
+        requestChat()
         if let device { chatDevice = device }
         chatMode = .list
         listPath = []
     }
 
     mutating func openDevice(_ id: V2ConnectorID) {
-        selectedTab = .chat
+        requestChat()
         chatDevice = id
         chatMode = .list
         listPath = []
@@ -131,7 +149,7 @@ nonisolated struct ShellPanesModel: Codable, Equatable, Sendable {
 
     /// A list row's session: always a push above the list.
     mutating func pushChatSession(_ id: V2SessionID) {
-        selectedTab = .chat
+        requestChat()
         if case .list = chatMode {
             listPath.append(.session(id))
         } else {
@@ -143,7 +161,7 @@ nonisolated struct ShellPanesModel: Codable, Equatable, Sendable {
 
     /// A list row's compose page: always a push above the list.
     mutating func pushNewChat(workspace: String? = nil) {
-        selectedTab = .chat
+        requestChat()
         if case .list = chatMode {
             listPath.append(.newSession(workspace: workspace))
         } else {
@@ -166,7 +184,7 @@ nonisolated struct ShellPanesModel: Codable, Equatable, Sendable {
 
     /// Applies the user's launch preference. `auto` keeps the restored state.
     mutating func applyStartPage(_ page: ShellStartPage) {
-        selectedTab = .chat
+        requestChat()
         switch page {
         case .auto:
             return

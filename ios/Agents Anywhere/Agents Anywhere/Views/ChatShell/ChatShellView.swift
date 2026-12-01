@@ -12,6 +12,10 @@ struct ChatShellView: View {
     @State private var sidebar = ChatSidebarState()
     @State private var newSessionPresentationID = UUID()
     @State private var panes = ShellPanesModel()
+    /// The live tab. Kept out of `panes` so a bar tap does not invalidate
+    /// this body (see `ShellPanesModel.chatRequest`). Only leaf views read
+    /// `tabSelection.tab`; this body only hands the reference down.
+    @State private var tabSelection = ShellTabSelection()
     @State private var panesScope: V2ClientScope?
     /// The scope whose launch preference was already applied; a size-class
     /// re-entry with the same scope must not re-apply it.
@@ -99,16 +103,9 @@ struct ChatShellView: View {
             chatPane.retain(liveChatSessionIDs(next))
             persistPanes(next)
         }
-        // The pages read `panes.selectedTab` directly — the b1660 write probe
-        // showed one write per switch, so nothing needs debouncing — and this
-        // line records the same edge the pages saw, to time it against the
-        // tap. b1660's 220 ms settle window plus the runloop's delivery put
-        // the old commit 400–530 ms after the tap.
-        .onChange(of: panes.selectedTab, initial: true) { _, next in
-            ClientDiagnosticsLog.shared.record(
-                kind: "shell.tabs.active",
-                detail: ["tab": next.rawValue],
-                dedupe: false)
+        // Every navigation intent that lands on Chat bumps `chatRequest`.
+        .onChange(of: panes.chatRequest) { _, _ in
+            if tabSelection.tab != .chat { tabSelection.tab = .chat }
         }
         .task(id: NewSessionLoadKey(target: appState.nativeChatServices?.newSession.refreshKey,
             presentationID: newSessionPresentationID)) {
@@ -143,11 +140,19 @@ struct ChatShellView: View {
                     PairDeviceSheet()
                 }
         }
-        .onChange(of: visibleSessionID, initial: true) { _, id in
-            appState.setVisibleSession(id)
-        }
-        .onChange(of: watchedSessionID, initial: true) { _, id in
-            appState.setWatchedSession(id)
+        // The visible/watched session depends on the live tab; a leaf reads
+        // it so a tab tap re-runs the leaf, not this body.
+        .background {
+            ShellSessionVisibilitySync(
+                selection: tabSelection,
+                panes: panes,
+                obscured: sidebar.obscuresDetail,
+                sceneActive: scenePhase == .active,
+                tabShellActive: tabShellActive,
+                legacySessionID: selectedSessionId,
+                onVisible: { appState.setVisibleSession($0) },
+                onWatched: { appState.setWatchedSession($0) },
+                onTabChanged: tabDidChange)
         }
         .onDisappear {
             appState.setVisibleSession(nil)
@@ -169,6 +174,7 @@ struct ChatShellView: View {
         } content: { _ in
             ShellTabsView(
                 panes: $panes,
+                selection: tabSelection,
                 chatRoot: chatTabRoot,
                 onMenu: toggleSidebar
             )
@@ -450,21 +456,6 @@ struct ChatShellView: View {
         return ChatSidebarAccount(me: me, avatarSource: appState.accountAvatarSource)
     }
 
-    private var visibleSessionID: V2SessionID? {
-        guard scenePhase == .active else { return nil }
-        if tabShellActive {
-            return panes.visibleSessionId(obscured: sidebar.obscuresDetail)
-        }
-        return sidebar.obscuresDetail ? nil : selectedSessionId
-    }
-
-    /// Same page as `visibleSessionID`, but independent of the scene phase:
-    /// the background keep-alive must still know which session the reader
-    /// left open (including a session above the list root).
-    private var watchedSessionID: V2SessionID? {
-        tabShellActive ? panes.visibleSessionId(obscured: false) : selectedSessionId
-    }
-
     // MARK: - Pane state
 
     private func loadPanes(_ scope: V2ClientScope?) {
@@ -477,6 +468,11 @@ struct ChatShellView: View {
             loaded.applyStartPage(ShellStartPage.current())
             startPageScope = scope
         }
+        // `panes.selectedTab` stays `.chat` from here on: the live tab is
+        // `tabSelection`, and `panes.visibleSessionId` then always answers
+        // "the Chat tab's session" (the leaf applies the live tab).
+        if tabSelection.tab != loaded.selectedTab { tabSelection.tab = loaded.selectedTab }
+        loaded.selectedTab = .chat
         panes = loaded
         panesScope = scope
     }
@@ -497,8 +493,8 @@ struct ChatShellView: View {
         case let .session(id):
             if panes.visibleSessionId(obscured: false) != id {
                 panes.openChatSession(id)
-            } else if panes.selectedTab != .chat {
-                panes.selectedTab = .chat
+            } else if tabSelection.tab != .chat {
+                panes.requestChat()
             }
         case let .device(id):
             if panes.chatDevice != id || !panes.isListMode {
@@ -509,7 +505,17 @@ struct ChatShellView: View {
 
     private func persistPanes(_ next: ShellPanesModel) {
         guard tabShellActive, let scope = panesScope else { return }
-        appState.saveShellPanes(next, in: scope)
+        var saved = next
+        saved.selectedTab = tabSelection.tab
+        appState.saveShellPanes(saved, in: scope)
+    }
+
+    /// A tab change from the bar or an intent. Persists and logs without
+    /// writing `panes` (a write would re-run this body).
+    private func tabDidChange(_ tab: ShellTab) {
+        guard tabShellActive else { return }
+        persistPanes(panes)
+        recordPanes(panes, reason: "change")
     }
 
     /// The pages that may keep a live pane: the Chat tab root and the Device
@@ -540,13 +546,13 @@ struct ChatShellView: View {
         ClientDiagnosticsLog.shared.record(
             kind: "shell.tabs.state",
             detail: ["reason": reason,
-                     "tab": next.selectedTab.rawValue,
+                     "tab": tabSelection.tab.rawValue,
                      "device": next.chatDevice ?? "auto",
                      "mode": mode,
                      "root": root,
                      "path": path,
                      "last": next.lastSessionID ?? "",
-                     "visible": next.visibleSessionId(obscured: false) ?? ""],
+                     "visible": next.withTab(tabSelection.tab).visibleSessionId(obscured: false) ?? ""],
             dedupe: true)
     }
 
@@ -769,4 +775,64 @@ struct ChatShellPlaceholderPage: View {
     ChatShellView()
         .environment(AppState())
         .preferredColorScheme(.dark)
+}
+
+
+/// The live bottom-bar tab, observed only by leaf views.
+@MainActor @Observable
+final class ShellTabSelection {
+    var tab: ShellTab = .chat {
+        didSet { untrackedTab = tab }
+    }
+    /// The same value, readable without registering a dependency (the host
+    /// seats its bar from it once).
+    @ObservationIgnored private var untrackedTab: ShellTab = .chat
+    var initialTabUntracked: ShellTab { untrackedTab }
+}
+
+extension ShellPanesModel {
+    func withTab(_ tab: ShellTab) -> ShellPanesModel {
+        var copy = self
+        copy.selectedTab = tab
+        return copy
+    }
+}
+
+/// Zero-size leaf owning the visible/watched session sync and the
+/// `shell.tabs.active` line. It is the only view in the shell's own body that
+/// reads `ShellTabSelection.tab`, so a tab tap re-runs it and nothing above.
+private struct ShellSessionVisibilitySync: View {
+    let selection: ShellTabSelection
+    let panes: ShellPanesModel
+    let obscured: Bool
+    let sceneActive: Bool
+    let tabShellActive: Bool
+    let legacySessionID: V2SessionID?
+    let onVisible: (V2SessionID?) -> Void
+    let onWatched: (V2SessionID?) -> Void
+    let onTabChanged: (ShellTab) -> Void
+
+    var body: some View {
+        let tab = selection.tab
+        let live = panes.withTab(tab)
+        let watched = tabShellActive ? live.visibleSessionId(obscured: false) : legacySessionID
+        let visible: V2SessionID? = {
+            guard sceneActive else { return nil }
+            if tabShellActive { return live.visibleSessionId(obscured: obscured) }
+            return obscured ? nil : legacySessionID
+        }()
+        Color.clear
+            .frame(width: 0, height: 0)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+            .onChange(of: tab, initial: true) { old, next in
+                ClientDiagnosticsLog.shared.record(
+                    kind: "shell.tabs.active",
+                    detail: ["tab": next.rawValue],
+                    dedupe: false)
+                if old != next { onTabChanged(next) }
+            }
+            .onChange(of: visible, initial: true) { _, id in onVisible(id) }
+            .onChange(of: watched, initial: true) { _, id in onWatched(id) }
+    }
 }

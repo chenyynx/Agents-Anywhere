@@ -75,6 +75,25 @@ import Testing
         #expect(panes.visibleSessionId(obscured: false) == nil)
     }
 
+    @Test func everyChatIntentBumpsTheChatRequestAndItIsNotPersisted() throws {
+        var panes = ShellPanesModel()
+        let start = panes.chatRequest
+        panes.openChatSession("a")
+        panes.startNewChat()
+        panes.showList()
+        panes.openDevice("d")
+        panes.pushChatSession("b")
+        panes.pushNewChat()
+        panes.requestChat()
+        #expect(panes.chatRequest == start + 7)
+        let data = try JSONEncoder().encode(panes)
+        let json = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        #expect(json["chatRequest"] == nil)
+        let decoded = try JSONDecoder().decode(ShellPanesModel.self, from: data)
+        #expect(decoded.chatRequest == 0)
+        #expect(decoded.listPath == panes.listPath)
+    }
+
     @Test func viewAllSwitchesToTheListAndRowsPushAboveIt() {
         var panes = ShellPanesModel()
         panes.openChatSession("root-session")

@@ -21,6 +21,10 @@ import UIKit
 /// stays the system's; only page hosting moved out of the controller.
 struct ShellTabsView<ChatRoot: View>: View {
     @Binding var panes: ShellPanesModel
+    /// The live tab. This body never reads `selection.tab`: the page slots,
+    /// the bar sync and the transition bracket are leaves that do, so a tap
+    /// re-runs them and never re-pushes the hosting root.
+    let selection: ShellTabSelection
     let chatRoot: ChatRoot
     let onMenu: () -> Void
     @Environment(\.colorScheme) private var colorScheme
@@ -49,6 +53,9 @@ struct ShellTabsView<ChatRoot: View>: View {
     /// rasterise it again (see the type comment). This keeps the launch path
     /// lazy: only the restored tab builds at startup.
     @State private var visited: Set<ShellTab> = [.chat]
+    /// Lets the selection leaf move the bar on a programmatic tab change
+    /// without this body reading the selection.
+    @State private var barHandle = ShellTabBarHandle()
 
     /// The legacy detail wrapper tinted the whole page with the primary
     /// control ink. The tab shell must do the same inside each tab, or a
@@ -80,18 +87,26 @@ struct ShellTabsView<ChatRoot: View>: View {
         let _ = ShellUpdateCounter.bump(.tabsBody)
         ShellTabsHost(
             content: pages,
-            selection: panes.selectedTab,
+            initialSelection: selection.initialTabUntracked,
+            handle: barHandle,
             onSelect: select
         )
         .background { ShellDrawerEnvironmentMirror(mirror: drawerMirror) }
-        .onChange(of: panes.selectedTab, initial: true) { _, next in
-            // A restored (or programmatic) selection mounts its page too.
-            if !visited.contains(next) { visited.insert(next) }
+        .background {
+            ShellTabSelectionObserver(selection: selection, onChange: tabDidChange)
         }
+    }
+
+    /// Runs inside the selection leaf, once initially and on every change.
+    private func tabDidChange(old: ShellTab, next: ShellTab) {
+        barHandle.setSelection?(next)
+        // A restored (or programmatic) selection mounts its page too.
+        if !visited.contains(next) { visited.insert(next) }
+        guard old != next else { return }
         // Brackets the switch so page work can be deferred while it is in
         // flight, and so a transient selection write can be told apart from a
         // settled tab.
-        .onChange(of: panes.selectedTab) { old, next in
+        do {
             TabSwitchProbe.shared.mark("onchange", extra: ["from": old.rawValue])
             ClientDiagnosticsLog.shared.record(
                 kind: "shell.tabs.transition",
@@ -108,7 +123,7 @@ struct ShellTabsView<ChatRoot: View>: View {
                 ClientDiagnosticsLog.shared.record(
                     kind: "shell.tabs.transition",
                     detail: ["phase": "settle",
-                             "to": panes.selectedTab.rawValue],
+                             "to": selection.tab.rawValue],
                     dedupe: false)
             }
         }
@@ -116,15 +131,10 @@ struct ShellTabsView<ChatRoot: View>: View {
 
     /// One persistent page. Only the selected one is visible; the others stay
     /// mounted at zero opacity (never removed, which is the whole point).
-    @ViewBuilder private func page(_ tab: ShellTab) -> some View {
-        let visible = panes.selectedTab == tab
-        pageContent(tab)
-            .environment(\.composerFocusEnabled, visible)
-            .environment(\.shellTabVisible, visible)
-            .opacity(visible ? 1 : 0)
-            .allowsHitTesting(visible)
-            .accessibilityHidden(!visible)
-            .zIndex(visible ? 1 : 0)
+    private func page(_ tab: ShellTab) -> some View {
+        ShellPageSlot(tab: tab, selection: selection) {
+            pageContent(tab)
+        }
     }
 
     @ViewBuilder private func pageContent(_ tab: ShellTab) -> some View {
@@ -167,7 +177,7 @@ struct ShellTabsView<ChatRoot: View>: View {
     /// owned one is gone — so the write is a plain state change; the probe
     /// still brackets it so `shell.tabs.frame` keeps measuring the switch.
     private func select(_ next: ShellTab) {
-        guard next != panes.selectedTab else { return }
+        guard next != selection.tab else { return }
         ClientDiagnosticsLog.shared.record(
             kind: "shell.tabs.write",
             detail: ["to": next.rawValue],
@@ -176,7 +186,7 @@ struct ShellTabsView<ChatRoot: View>: View {
         if !visited.contains(next) { visited.insert(next) }
         UIView.performWithoutAnimation {
             withTransaction(Transaction(animation: nil)) {
-                panes.selectedTab = next
+                selection.tab = next
             }
         }
         TabSwitchProbe.shared.mark("written")
@@ -211,8 +221,18 @@ private struct ShellDrawerEnvironmentMirror: View {
             .onChange(of: obscuresDetail, initial: true) { _, value in
                 if mirror.obscuresDetail != value { mirror.obscuresDetail = value }
             }
-            .onChange(of: isTransitioning, initial: true) { _, value in
+            .onChange(of: isTransitioning, initial: true) { old, value in
                 if mirror.isTransitioning != value { mirror.isTransitioning = value }
+                // The drawer had no frame measurement (b1887 log: three
+                // drawer session switches, nothing recorded). One
+                // `drawer.frame` window per drawer motion, same fields as
+                // `shell.tabs.frame`; tab=open|close is the direction the
+                // motion started from.
+                if value, !old {
+                    TabSwitchProbe.shared.begin(
+                        tab: obscuresDetail ? "close" : "open",
+                        kind: "drawer.frame")
+                }
             }
     }
 }
@@ -231,4 +251,48 @@ private struct ShellDrawerEnvironmentReapply<Content: View>: View {
             .environment(\.sidebarDrawerObscuresDetail, mirror.obscuresDetail)
             .environment(\.sidebarDrawerIsTransitioning, mirror.isTransitioning)
     }
+}
+
+
+/// One persistent page's visibility. Reads the live tab itself, so a switch
+/// re-runs the four slots (opacity and two environment keys) inside the
+/// hosted tree instead of the shell re-pushing the whole root.
+private struct ShellPageSlot<Content: View>: View {
+    let tab: ShellTab
+    let selection: ShellTabSelection
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        let visible = selection.tab == tab
+        content
+            .environment(\.composerFocusEnabled, visible)
+            .environment(\.shellTabVisible, visible)
+            .opacity(visible ? 1 : 0)
+            .allowsHitTesting(visible)
+            .accessibilityHidden(!visible)
+            .zIndex(visible ? 1 : 0)
+    }
+}
+
+/// Zero-size leaf that turns selection changes into the shell's side effects.
+private struct ShellTabSelectionObserver: View {
+    let selection: ShellTabSelection
+    let onChange: (ShellTab, ShellTab) -> Void
+
+    var body: some View {
+        Color.clear
+            .frame(width: 0, height: 0)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+            .onChange(of: selection.tab, initial: true) { old, next in
+                onChange(old, next)
+            }
+    }
+}
+
+/// The bar's setter, filled in by the host controller. Not observable: the
+/// shell writes through it, nobody reads it in a body.
+@MainActor
+final class ShellTabBarHandle {
+    var setSelection: ((ShellTab) -> Void)?
 }

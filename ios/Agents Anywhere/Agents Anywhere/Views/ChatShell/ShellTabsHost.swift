@@ -14,13 +14,18 @@ import UIKit
 /// the home indicator exactly like before the persistent-page rewrite.
 struct ShellTabsHost<Content: View>: UIViewControllerRepresentable {
     let content: Content
-    let selection: ShellTab
+    /// Only read once, to seat the bar. Later changes arrive through
+    /// `handle` from the selection leaf, so this representable never depends
+    /// on the live tab and a switch never calls `updateUIViewController`.
+    let initialSelection: ShellTab
+    let handle: ShellTabBarHandle
     let onSelect: (ShellTab) -> Void
 
     func makeUIViewController(context: Context) -> ShellTabsHostController<Content> {
         let controller = ShellTabsHostController(content: content)
         controller.onSelect = onSelect
-        controller.setSelection(selection)
+        controller.setSelection(initialSelection)
+        handle.setSelection = { [weak controller] tab in controller?.setSelection(tab) }
         return controller
     }
 
@@ -28,7 +33,6 @@ struct ShellTabsHost<Content: View>: UIViewControllerRepresentable {
                                 context: Context) {
         controller.onSelect = onSelect
         controller.setContent(content)
-        controller.setSelection(selection)
     }
 }
 

@@ -54,35 +54,46 @@ struct ChatShellView: View {
     var body: some View {
         let bodyStartedAt = CACurrentMediaTime()
         let _ = ShellUpdateCounter.bump(.shellBody)
-        let _ = shellCauseProbe.note(sessionID: nil, visible: true, inputs: { [
-            ("panes", panes.chatRequest &+ panes.listPath.count &* 31
-                &+ String(describing: panes.chatMode).hashValue &+ (panes.chatDevice?.hashValue ?? 0)),
-            ("selection", String(describing: appState.chatSelection).hashValue),
-            ("sessions", appState.sessions.count),
-            ("connectors", appState.connectors.count),
-            ("services", appState.nativeChatServices.map { ObjectIdentifier($0).hashValue } ?? 0),
-            ("me", appState.me?.userId.hashValue ?? 0),
-            ("error", appState.sessionActionError?.hashValue ?? 0),
-            ("retry", appState.isRetryingServerConnection ? 1 : 0),
-            ("library", appState.activeDashboardLibrary.map { ObjectIdentifier($0).hashValue } ?? 0),
-            ("newKey", appState.nativeChatServices.map { String(describing: $0.newSession.refreshKey).hashValue } ?? 0),
-            ("tabVisible", shellTabVisible ? 1 : 0),
-            ("loading", (appState.isDashboardLoading ? 1 : 0) | (appState.hasLoadedConnectors ? 2 : 0)
-                | (appState.hasLoadedSessions ? 4 : 0)),
-            ("live", appState.activeDashboardLibrary?.isLive == true ? 1 : 0),
-            ("avatar", appState.accountAvatarSource == nil ? 0 : 1),
-            ("scene", scenePhase.hashValue),
-            ("size", horizontalSizeClass.hashValue),
-            ("pairing", showsPairing ? 1 : 0),
-            ("newSession", newSessionPresentationID.hashValue),
-            ("scope", panesScope.map { String(describing: $0).hashValue } ?? 0),
-            ("sidebar", sidebarBox.untrackedIsOpen ? 1 : 0),
-            ("sessionsHash", appState.sessions.reduce(0) { $0 &* 31 &+ $1.hashValue }),
-            ("connectorsHash", appState.connectors.reduce(0) { $0 &* 31 &+ $1.hashValue }),
-        ] })
+        let _ = shellCauseProbe.note(sessionID: nil, visible: true, inputs: shellCauseInputs)
         let content = shellBody()
         let _ = noteBodyBuild(startedAt: bodyStartedAt)
         content
+    }
+
+    /// The body-cause probe's inputs, read untracked by the probe. Built
+    /// as separate statements: one array literal of this size times out the
+    /// type checker.
+    private func shellCauseInputs() -> [(String, Int)] {
+        var inputs: [(String, Int)] = []
+        inputs.append(("panes", panes.chatRequest &+ panes.listPath.count &* 31
+                    &+ String(describing: panes.chatMode).hashValue &+ (panes.chatDevice?.hashValue ?? 0)))
+        inputs.append(("selection", String(describing: appState.chatSelection).hashValue))
+        inputs.append(("sessions", appState.sessions.count))
+        inputs.append(("connectors", appState.connectors.count))
+        inputs.append(("services", appState.nativeChatServices.map { ObjectIdentifier($0).hashValue } ?? 0))
+        inputs.append(("me", appState.me?.userId.hashValue ?? 0))
+        inputs.append(("error", appState.sessionActionError?.hashValue ?? 0))
+        inputs.append(("retry", appState.isRetryingServerConnection ? 1 : 0))
+        inputs.append(("library", appState.activeDashboardLibrary.map { ObjectIdentifier($0).hashValue } ?? 0))
+        inputs.append(("newKey", appState.nativeChatServices.map { String(describing: $0.newSession.refreshKey).hashValue } ?? 0))
+        inputs.append(("tabVisible", shellTabVisible ? 1 : 0))
+        inputs.append(("loading", (appState.isDashboardLoading ? 1 : 0) | (appState.hasLoadedConnectors ? 2 : 0)
+                    | (appState.hasLoadedSessions ? 4 : 0)))
+        inputs.append(("live", appState.activeDashboardLibrary?.isLive == true ? 1 : 0))
+        inputs.append(("avatar", appState.accountAvatarSource == nil ? 0 : 1))
+        inputs.append(("scene", scenePhase.hashValue))
+        inputs.append(("size", horizontalSizeClass.hashValue))
+        inputs.append(("pairing", showsPairing ? 1 : 0))
+        inputs.append(("newSession", newSessionPresentationID.hashValue))
+        inputs.append(("scope", panesScope.map { String(describing: $0).hashValue } ?? 0))
+        inputs.append(("sidebar", sidebarBox.untrackedIsOpen ? 1 : 0))
+        var sessionsHash = 0
+        for session in appState.sessions { sessionsHash = sessionsHash &* 31 &+ session.hashValue }
+        inputs.append(("sessionsHash", sessionsHash))
+        var connectorsHash = 0
+        for connector in appState.connectors { connectorsHash = connectorsHash &* 31 &+ connector.hashValue }
+        inputs.append(("connectorsHash", connectorsHash))
+        return inputs
     }
 
     /// Times the shell's view-tree construction. Every `panes` write

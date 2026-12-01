@@ -214,7 +214,7 @@ struct TimelineChatTimelineView: View, Equatable {
         let _ = model.session.localOlderAvailable
         let _ = model.session.isLoadingHistory
         let _ = model.session.metadata?.cwd
-        let _ = bodyCauseProbe.note(sessionID: model.session.id, visible: shellTabVisible, inputs: { [ 
+        let _ = bodyCauseProbe.note(sessionID: model.session.id, visible: shellTabVisible, inputs: { () -> [(String, Int)] in [ 
             ("flush", model.timeline.flushRevision),
             ("pending", model.timeline.pendingMessages.count),
             ("notices", model.session.notices.notices.count),

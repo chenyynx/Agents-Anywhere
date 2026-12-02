@@ -76,14 +76,14 @@ def _authorize(
     }
     response = client.get("/api/v2/oauth/authorize", params=params)
     assert response.status_code == 200
-    if "登录以授权" in response.text:
+    if "先登录 Agents Anywhere" in response.text:
         tx = re.search(r'name="tx" value="([^"]+)"', response.text).group(1)
         response = client.post(
             "/api/v2/oauth/authorize/login",
             data={"tx": tx, "email": "owner@example.com", "password": "secret"},
         )
         assert response.status_code == 200
-    assert "请求访问你的 Wiki" in response.text
+    assert "共享哪些库" in response.text
     tx = re.search(r'name="tx" value="([^"]+)"', response.text).group(1)
 
     form: dict[str, object] = {"tx": tx, "decision": "allow", "vault_ids": vault_ids or []}

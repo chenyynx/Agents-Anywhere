@@ -37,6 +37,10 @@ from agent_server.infra.db import (
     connectors as connectors_t,
     device_runtimes as device_runtimes_t,
     fs_preview_tokens as fs_preview_tokens_t,
+    mcp_audit as mcp_audit_t,
+    mcp_grants as mcp_grants_t,
+    mcp_resources as mcp_resources_t,
+    mcp_tokens as mcp_tokens_t,
     mobile_login_tokens as mobile_login_tokens_t,
     oauth_accounts as oauth_accounts_t,
     oauth_authorization_codes as oauth_authorization_codes_t,
@@ -49,6 +53,7 @@ from agent_server.infra.db import (
     usage_events as usage_events_t,
     usage_inventory_snapshots as usage_inventory_snapshots_t,
     users as users_t,
+    wiki_vaults as wiki_vaults_t,
 )
 from agent_server.infra.files import FileStorage, build_file_storage
 from agent_server.core.models import (

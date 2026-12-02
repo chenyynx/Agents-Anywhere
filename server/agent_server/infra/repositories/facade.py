@@ -12,6 +12,7 @@ from agent_server.infra.repositories.device_runtimes import DeviceRuntimeReposit
 from agent_server.infra.repositories.instance_settings_facade import (
     InstanceSettingsRepositoryMixin,
 )
+from agent_server.infra.repositories.mcp import MCPRepositoryMixin
 from agent_server.infra.repositories.oauth import OAuthRepositoryMixin
 from agent_server.infra.repositories.projects import ProjectRepositoryMixin
 from agent_server.infra.repositories.protocol_catalogs import (
@@ -33,6 +34,7 @@ class Store(
     ProtocolCatalogRepositoryMixin,
     UserRepositoryMixin,
     OAuthRepositoryMixin,
+    MCPRepositoryMixin,
     InstanceSettingsRepositoryMixin,
     ConnectorRepositoryMixin,
     ProjectRepositoryMixin,

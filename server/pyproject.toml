@@ -13,6 +13,7 @@ dependencies = [
     "httpx-s3-client",
     "jsonschema>=4.26.0",
     "loguru>=0.7.3",
+    "mcp>=2.3.0",
     "python-multipart>=0.0.20",
     # fakeredis 2.40.0 (latest) walks redis-py wrapper closures; redis 8.2.0
     # turned that method into a C method_descriptor and the walk raises

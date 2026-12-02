@@ -76,6 +76,20 @@ async def wiki_watch_ws(
         await websocket.close(code=1008, reason="invalid root")
         return
 
+    # Opening the Wiki tab is also how a vault becomes known to the server.
+    # MCP clients cannot choose a vault that the user has never opened, and a
+    # re-open only refreshes `last_seen_at`.
+    try:
+        display_name = root.rstrip("/\\").rsplit("/", 1)[-1].rsplit("\\", 1)[-1] or "Wiki"
+        await db.upsert_wiki_vault(
+            user_id=ticket.user_id,
+            connector_id=connector_id,
+            root=root,
+            name=display_name,
+        )
+    except Exception:  # noqa: BLE001 - a registry write must not break the feed
+        pass
+
     await websocket.accept()
     await websocket.app.state.usage_recorder.touch_user(ticket.user_id)
     key, queue = await broker.attach(

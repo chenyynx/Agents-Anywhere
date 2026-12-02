@@ -66,6 +66,19 @@ final class TimelineCollectionController: UIViewController {
     /// still identifies the reader's place (b953 t=15.49: the row id left
     /// the window and the compensation was skipped).
     private var historyAnchorOrderSeq: Int?
+    /// b1927: the first anchorable item below the history anchor and its
+    /// distance from the anchor's top, captured on the pre-apply layout. A
+    /// prepend that extends a step run renames the group (`steps:<first>`), so
+    /// the anchor item disappears; the item below keeps its id, and placing
+    /// it at `into - delta` keeps what the reader sees still (b1926 log:
+    /// 8 lost-row rebinds, each off by the old group's height).
+    private var historyAnchorSuccessor: (id: String, delta: CGFloat)?
+    /// b1927: a near-top auto-load that was due while a page was still
+    /// paging/settling. Nothing re-published the viewport after the settle,
+    /// so the shot was lost and the reader had to pull (b1926 report 03:48).
+    private var olderAutoLoadDeferred = false
+    private var olderAutoLoadRetryTask: Task<Void, Never>?
+    private var blankCheckScheduled = false
     /// Content offset when the page's anchor was taken; the apply re-pins
     /// only when the reader actually moved since then.
     private var historyBeginOffsetY: CGFloat?
@@ -1197,6 +1210,7 @@ final class TimelineCollectionController: UIViewController {
             historyAnchorItemID = live.id
             historyAnchorOffsetIntoRow = liveInto
             historyBeginOffsetY = collectionView.contentOffset.y
+            captureHistoryAnchorSuccessor()
             probeHistory("apply repin item=\(live.id) into=\(liveInto) "
                 + "off=\(collectionView.contentOffset.y)")
             if let rowID = content.rowIDs(in: liveItem).first {
@@ -2562,6 +2576,50 @@ final class TimelineCollectionController: UIViewController {
                      "offsetAfter": String(format: "%.2f", collectionView.contentOffset.y),
                      "contentDelta": String(format: "%.2f", layout.contentHeight - heightBefore)],
             dedupe: false)
+        scheduleBlankViewportCheck("land." + reason)
+    }
+
+    /// b1927: a viewport inside the content with no visible cell is the blank
+    /// page of the b1926 report (03:45, cached session, only the return
+    /// control on screen). Log the geometry, try a layout pass, and fall back
+    /// to the newest rows rather than leave the reader on an empty page.
+    func scheduleBlankViewportCheck(_ source: String) {
+        guard !blankCheckScheduled else { return }
+        blankCheckScheduled = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+            guard let self else { return }
+            self.blankCheckScheduled = false
+            self.checkBlankViewport(source)
+        }
+    }
+
+    private func checkBlankViewport(_ source: String) {
+        guard isViewLoaded, let collectionView, collectionView.window != nil,
+              !navigationSuspended, !isPerformingSnapshot, !isHistoryPrependActive,
+              !phase.userIsScrolling, phase.phase != .animating,
+              currentItems.count > 1,
+              layout.contentHeight > collectionView.bounds.height,
+              collectionView.indexPathsForVisibleItems.isEmpty else { return }
+        var detail: [String: String] = [
+            "source": source,
+            "off": String(Int(collectionView.contentOffset.y.rounded())),
+            "contentH": String(Int(layout.contentHeight.rounded())),
+            "csH": String(Int(collectionView.contentSize.height.rounded())),
+            "boundsH": String(Int(collectionView.bounds.height.rounded())),
+            "insetTop": String(Int(collectionView.adjustedContentInset.top.rounded())),
+            "items": String(currentItems.count),
+        ]
+        collectionView.collectionViewLayout.invalidateLayout()
+        collectionView.layoutIfNeeded()
+        if !collectionView.indexPathsForVisibleItems.isEmpty {
+            detail["recovered"] = "layout"
+        } else {
+            detail["recovered"] = "bottom"
+            requestBottom(animated: false, forced: true, source: "blank-recover")
+        }
+        ClientDiagnosticsLog.shared.record(
+            kind: "timeline.viewport.blank", sessionID: diagnosticSessionID,
+            detail: detail, severity: "warn", dedupe: false)
     }
 
     /// Applies the reports parked while a programmatic return owned the
@@ -3076,6 +3134,7 @@ final class TimelineCollectionController: UIViewController {
         historyPaging = true
         historyPageArriving = false
         historyAnchorItemID = nil
+        historyAnchorSuccessor = nil
         historyAnchorRowID = anchorRowID
         historyAnchorOrderSeq = anchorRowID.flatMap { content?.orderSeq(forRowID: $0) }
         historyAnchorOffsetIntoRow = 0
@@ -3108,6 +3167,7 @@ final class TimelineCollectionController: UIViewController {
             }
             historyAnchorOffsetIntoRow = into
             historyBeginOffsetY = collectionView.contentOffset.y
+            captureHistoryAnchorSuccessor()
             anchorDriver?.beginHistoryPaging(anchorID: item.itemID, offsetIntoRow: into)
             let attributes = layout.attributes(for: item.itemID)
             probeHistory("begin reqRow=\(rowID ?? "-") item=\(item.itemID) "
@@ -3205,6 +3265,22 @@ final class TimelineCollectionController: UIViewController {
     /// viewport top, which at least keeps further corrections anchored.
     private func rebindHistoryAnchor(reason: String, lostRowID: String) {
         guard let content else { return }
+        if let successor = historyAnchorSuccessor,
+           layout.attributes(for: successor.id) != nil,
+           let item = currentItems.first(where: { $0.itemID == successor.id }) {
+            let old = historyAnchorItemID ?? "-"
+            let into = historyAnchorOffsetIntoRow - successor.delta
+            historyAnchorSuccessor = nil
+            historyAnchorItemID = item.itemID
+            historyAnchorRowID = content.rowIDs(in: item).first
+            historyAnchorOrderSeq = historyAnchorRowID.flatMap { content.orderSeq(forRowID: $0) }
+            historyAnchorOffsetIntoRow = into
+            anchorDriver?.beginHistoryPaging(anchorID: item.itemID, offsetIntoRow: into)
+            probeHistory("reanchor successor(\(reason)) row=\(lostRowID) old=\(old) "
+                + "new=\(item.itemID) delta=\(successor.delta) into=\(into) "
+                + "contentH=\(layout.contentHeight)")
+            return
+        }
         if let target = historyAnchorOrderSeq,
            let item = nearestAnchorableItem(orderSeqAtLeast: target) {
             let old = historyAnchorItemID ?? "-"
@@ -3236,6 +3312,18 @@ final class TimelineCollectionController: UIViewController {
             + "seq=\(historyAnchorOrderSeq.map(String.init) ?? "nil") old=\(old) "
             + "new=\(fallbackItem.itemID) into=\(fallback.offsetIntoRow) "
             + "contentH=\(layout.contentHeight)")
+    }
+
+    private func captureHistoryAnchorSuccessor() {
+        historyAnchorSuccessor = nil
+        guard let id = historyAnchorItemID,
+              let anchorAttributes = layout.attributes(for: id),
+              let index = currentItems.firstIndex(where: { $0.itemID == id }) else { return }
+        for next in currentItems[(index + 1)...] where TimelineHistoryAnchorRows.isAnchorable(next) {
+            guard let attributes = layout.attributes(for: next.itemID) else { continue }
+            historyAnchorSuccessor = (next.itemID, attributes.frame.minY - anchorAttributes.frame.minY)
+            return
+        }
     }
 
     /// The first anchorable item holding a row with `orderSeq >= target`.
@@ -3371,6 +3459,8 @@ final class TimelineCollectionController: UIViewController {
         historyAnchorRowID = nil
         historyAnchorOrderSeq = nil
         historyAnchorOffsetIntoRow = 0
+        historyAnchorSuccessor = nil
+        scheduleBlankViewportCheck("historySettle")
     }
 
     /// The adapter's prepend snapshot is the one that carries the page. The
@@ -3408,12 +3498,52 @@ final class TimelineCollectionController: UIViewController {
         // the prompt/pull own that case instead of auto-loading every page.
         let contentIsTaller = viewport.contentHeight > viewport.visibleHeight + 1
         guard contentIsTaller else { return }
-        guard !navigationSuspended, canLoadOlder, !isHistoryPrependActive else { return }
-        guard pagingPolicy.mayAutoLoadOlder(contentIsTallerThanViewport: true) else { return }
+        guard !navigationSuspended, canLoadOlder else { return }
+        if isHistoryPrependActive {
+            deferOlderAutoLoad(reason: historyPaging ? "paging"
+                : historyAnchorSettling ? "settling" : "insertion")
+            return
+        }
+        guard pagingPolicy.mayAutoLoadOlder(contentIsTallerThanViewport: true) else {
+            ClientDiagnosticsLog.shared.record(
+                kind: "timeline.history.autoOlder", sessionID: diagnosticSessionID,
+                detail: ["action": "skip", "reason": "disarmed"])
+            return
+        }
         pagingPolicy.didAutoLoadOlder()
+        olderAutoLoadDeferred = false
+        olderAutoLoadRetryTask?.cancel()
+        olderAutoLoadRetryTask = nil
+        ClientDiagnosticsLog.shared.record(
+            kind: "timeline.history.autoOlder", sessionID: diagnosticSessionID,
+            detail: ["action": "fire",
+                     "top": String(Int((viewport.offsetY + viewport.topInset).rounded())),
+                     "contentH": String(Int(viewport.contentHeight.rounded()))],
+            dedupe: false)
         probeHistory("auto-older fire top=\(viewport.offsetY + viewport.topInset) "
             + "contentH=\(viewport.contentHeight) visH=\(viewport.visibleHeight)")
         onNeedsOlder?()
+    }
+
+    /// Retries a near-top shot that was due while a page still owned the
+    /// position. The latch is still armed (it is consumed only on fire), so
+    /// the retry fires as soon as the page settles, or ends quietly once the
+    /// viewport has left the top band.
+    private func deferOlderAutoLoad(reason: String) {
+        if !olderAutoLoadDeferred {
+            ClientDiagnosticsLog.shared.record(
+                kind: "timeline.history.autoOlder", sessionID: diagnosticSessionID,
+                detail: ["action": "defer", "reason": reason], dedupe: false)
+        }
+        olderAutoLoadDeferred = true
+        olderAutoLoadRetryTask?.cancel()
+        olderAutoLoadRetryTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(250))
+            guard !Task.isCancelled, let self, self.olderAutoLoadDeferred,
+                  self.isViewLoaded else { return }
+            self.olderAutoLoadDeferred = false
+            self.maybeAutoLoadOlder(self.viewport)
+        }
     }
 
     private func maybeAutoLoadLatest(_ viewport: TimelineViewport) {
@@ -4011,6 +4141,7 @@ final class TimelineCollectionController: UIViewController {
             // The driver's navigationSuspendedChanged(false) performs the
             // placement itself.
             publishViewport()
+            scheduleBlankViewportCheck("resume")
             if suspendedOpeningRequest {
                 suspendedOpeningRequest = false
                 suspendedBottomRequest = nil
@@ -4399,6 +4530,7 @@ extension TimelineCollectionController: UICollectionViewDelegate {
     func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
         applyPendingIfNeeded()
         guard !navigationSuspended else { return }
+        scheduleBlankViewportCheck("endDecel")
 #if AA_TIMELINE_PROBE
         let probeStart = CACurrentMediaTime()
         TimelineProbeStore.shared.enterSection("endDecel")

@@ -88,3 +88,13 @@ Agents Anywhere 是一个跨设备的 Agent 工作台。工作设备上的 **Con
   - 证据：无日志项（纯视觉，用户录屏描述）。
   - 根因（代码推断）：时间线 collection view 比页面 chrome 晚一帧挂载，旧页面延后释放，导航栏靠后续布局才推断到新的 top-edge 滚动视图。
   - 修复：a5a5298a0。collection view 在首次出现/布局时主动 `setContentScrollView(_:for: .top)`，新页面接管、旧页面让出。开关 `TimelineTopEdgeBlurEarly.enabled`。
+- **回顶/翻到分页边界时不转圈、不自动加载，要手拉**（未确认，待真机验证；2026-12-03）
+  - 证据：b1926 日志 2026-12-03 03:45，uuIzeg/wk69mw 多次 `settle end off=-113`（用户点状态栏回顶）后没有新的 `begin`；加载行非加载时高度 0（`row.overlap lower=prompt:older lowerH=0`），所以没转圈＝没发请求。
+  - 根因（代码推断）：`maybeAutoLoadOlder` 在 `isHistoryPrependActive`（上一页 paging/settling/插入未结清）时直接 return；settle 结束后视口不动就没有新的 publish，这一枪丢了。
+  - 修复：b1927。改为延后重试（250ms，直到前一页结清或视口离开顶部带）；新诊断 `timeline.history.autoOlder action=fire/defer/skip`。
+- **分页后锚点丢失（`reanchor order(lost-row)`），偏移差一个步骤组高度**（未确认；2026-12-03）
+  - 根因：步骤组 id 是 `steps:<首步>`，向上翻页把更早的步骤并进同一组会改名，锚点项消失；按 orderSeq 兜底选到下一项但沿用旧 into。
+  - 修复：b1927。锚定时记下下一个可锚项及其相对距离，丢锚时用它并扣掉距离（`reanchor successor(...)`）。根治见 P3（组 id 稳定）。
+- **缓存会话打开后整页空白，只剩"回到底部"按钮**（未确认；2026-12-03）
+  - 证据：b1926 03:45 ru1djA（缓存 1388 行）`settle.offset phase=land reason=firstPaint offsetAfter=5571`，之后无事件。根因未定。
+  - 处理：b1927 加守卫 `timeline.viewport.blank`：落地/恢复/settle 结束/减速停止后 0.3s，视口在内容内却无可见 cell 时记录几何、先重排布局，仍空则回到底部（recovered=layout/bottom）。拿到日志后再定根因。

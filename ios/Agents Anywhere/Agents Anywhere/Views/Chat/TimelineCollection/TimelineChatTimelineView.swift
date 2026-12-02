@@ -754,6 +754,7 @@ final class TimelineChatBridge: ObservableObject {
                         detail: ["pane": self.paneRole.rawValue,
                                  "item": anchor.itemID,
                                  "attempts": String(attempt)])
+                    self.controller?.scheduleBlankViewportCheck("restore")
                     return
                 }
                 // The anchor cannot land (row gone with the window, or the

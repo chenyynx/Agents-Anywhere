@@ -76,14 +76,13 @@ def _authorize(
     }
     response = client.get("/api/v2/oauth/authorize", params=params)
     assert response.status_code == 200
-    assert "登录以授权" in response.text
-    tx = re.search(r'name="tx" value="([^"]+)"', response.text).group(1)
-
-    response = client.post(
-        "/api/v2/oauth/authorize/login",
-        data={"tx": tx, "email": "owner@example.com", "password": "secret"},
-    )
-    assert response.status_code == 200
+    if "登录以授权" in response.text:
+        tx = re.search(r'name="tx" value="([^"]+)"', response.text).group(1)
+        response = client.post(
+            "/api/v2/oauth/authorize/login",
+            data={"tx": tx, "email": "owner@example.com", "password": "secret"},
+        )
+        assert response.status_code == 200
     assert "请求访问你的 Wiki" in response.text
     tx = re.search(r'name="tx" value="([^"]+)"', response.text).group(1)
 
@@ -341,6 +340,38 @@ def test_pre_registered_client_with_secret(api):
         },
     )
     assert exchanged.status_code == 200, exchanged.text
+
+
+def test_repeated_consent_reuses_the_grant(api):
+    client, headers, vault = api
+    client_id = _register_client(client)
+    first = _authorize(client, client_id, vault_ids=[vault["id"]])
+    _exchange(client, client_id, first)
+    second = _authorize(client, client_id, vault_ids=[vault["id"]])
+    _exchange(client, client_id, second)
+    grants = client.get("/api/v2/mcp/grants", headers=headers)
+    assert grants.status_code == 200
+    matching = [item for item in grants.json() if item["clientId"] == client_id]
+    assert len(matching) == 1
+
+
+def test_consent_page_guards_double_submit(api):
+    client, _headers, vault = api
+    client_id = _register_client(client)
+    params = {
+        "response_type": "code",
+        "client_id": client_id,
+        "redirect_uri": REDIRECT_URI,
+        "code_challenge": _pkce()[1],
+        "code_challenge_method": "S256",
+        "scope": "wiki:read",
+        "state": "s",
+        "resource": "http://testserver/api/v2/mcp/wiki",
+    }
+    page = client.get("/api/v2/oauth/authorize", params=params)
+    assert page.status_code == 200
+    assert "data-busy-label" in page.text
+    assert "script-src 'nonce-" in page.headers["content-security-policy"]
 
 
 def test_legacy_2025_session_and_tools_list(api):

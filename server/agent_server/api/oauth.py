@@ -383,13 +383,21 @@ async def oauth_token(
         vault_ids = selector.get("vault_ids") if isinstance(selector, dict) else None
         if not isinstance(vault_ids, list) or not vault_ids:
             raise HTTPException(status_code=400, detail="no vault selected")
-        grant = await db.create_mcp_grant(
+        grant = await db.find_matching_mcp_grant(
             user_id=user.userId,
             client_id=client_id,
             resource_key=WIKI_RESOURCE_KEY,
             scopes=scopes,
             selector={"vault_ids": vault_ids},
         )
+        if grant is None:
+            grant = await db.create_mcp_grant(
+                user_id=user.userId,
+                client_id=client_id,
+                resource_key=WIKI_RESOURCE_KEY,
+                scopes=scopes,
+                selector={"vault_ids": vault_ids},
+            )
         _, access, refresh = await db.issue_mcp_tokens(
             grant=grant,
             access_ttl_seconds=MCP_ACCESS_TTL_SECONDS,

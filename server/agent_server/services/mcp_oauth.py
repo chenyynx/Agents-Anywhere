@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import html
 import ipaddress
+import secrets
 import socket
 from dataclasses import dataclass
 from typing import Any
@@ -368,17 +369,40 @@ button.secondary:active{opacity:.88}
 """
 
 
+_SUBMIT_GUARD = """
+(function () {
+  document.addEventListener('submit', function (event) {
+    var form = event.target;
+    if (!form || form.tagName !== 'FORM') return;
+    if (form.dataset.busy === '1') { event.preventDefault(); return; }
+    form.dataset.busy = '1';
+    var submitter = event.submitter;
+    if (submitter && submitter.classList.contains('primary')) {
+      submitter.textContent = form.dataset.busyLabel || '正在处理…';
+      submitter.style.opacity = '.7';
+    }
+    setTimeout(function () { form.dataset.busy = '0'; }, 4000);
+  }, true);
+})();
+"""
+
+
 def _page(title: str, body: str) -> HTMLResponse:
+    nonce = secrets.token_urlsafe(16)
     document = f"""<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="color-scheme" content="light">
 <title>{html.escape(title)}</title><style>{_PAGE_STYLE}</style></head>
-<body><main class="page">{body}</main></body></html>"""
+<body><main class="page">{body}</main>
+<script nonce="{nonce}">{_SUBMIT_GUARD}</script></body></html>"""
     return HTMLResponse(
         document,
         headers={
-            "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'",
+            "Content-Security-Policy": (
+                "default-src 'none'; style-src 'unsafe-inline'; "
+                f"script-src 'nonce-{nonce}'; form-action 'self'"
+            ),
             "X-Frame-Options": "DENY",
             "Referrer-Policy": "no-referrer",
             "Cache-Control": "no-store",
@@ -413,7 +437,7 @@ def render_login_page(
   <h1>登录以授权<br>{html.escape(client_name)}</h1>
   <p class="lede">{html.escape(client_name)} 请求访问你的 Wiki。使用你的 Agents Anywhere 账号登录，登录状态只用于这次授权。</p>
   {error_html}
-  <form method="post" action="/api/v2/oauth/authorize/login">
+  <form method="post" action="/api/v2/oauth/authorize/login" data-busy-label="正在登录…">
     <input type="hidden" name="tx" value="{html.escape(tx)}">
     <div class="field">
       <label for="email">邮箱</label>
@@ -486,7 +510,7 @@ def render_consent_page(
   <p class="eyebrow">授权请求</p>
   <h1>{html.escape(client.name)}<br>请求访问你的 Wiki</h1>
   <p class="lede">确认它可以查看哪些库、执行哪些操作。授权随时可以在 AA 里收窄或撤销。</p>
-  <form method="post" action="/api/v2/oauth/authorize/decision">
+  <form method="post" action="/api/v2/oauth/authorize/decision" data-busy-label="正在授权…">
     <input type="hidden" name="tx" value="{html.escape(tx)}">
     <section class="section">
       <p class="section-title">可访问的库</p>

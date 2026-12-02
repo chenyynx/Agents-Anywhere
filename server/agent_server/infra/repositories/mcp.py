@@ -309,6 +309,33 @@ class MCPRepositoryMixin:
             raise KeyError(grant_id)
         return _mcp_grant_from_row(row)
 
+    async def find_matching_mcp_grant(
+        self,
+        *,
+        user_id: str,
+        client_id: str,
+        resource_key: str,
+        scopes: tuple[str, ...],
+        selector: dict[str, Any],
+    ) -> MCPGrant | None:
+        """Reuse an identical live grant instead of multiplying it per click."""
+        wanted_selector = {
+            key: sorted(value) if isinstance(value, list) else value
+            for key, value in selector.items()
+        }
+        for grant in await self.list_mcp_grants(user_id=user_id, client_id=client_id):
+            if grant.revoked_at is not None or grant.resource_key != resource_key:
+                continue
+            if tuple(grant.scopes) != tuple(scopes):
+                continue
+            current_selector = {
+                key: sorted(value) if isinstance(value, list) else value
+                for key, value in grant.selector.items()
+            }
+            if current_selector == wanted_selector:
+                return grant
+        return None
+
     async def list_mcp_grants(
         self, *, user_id: str, client_id: str | None = None
     ) -> list[MCPGrant]:

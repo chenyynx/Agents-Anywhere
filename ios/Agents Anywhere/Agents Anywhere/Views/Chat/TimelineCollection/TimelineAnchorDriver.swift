@@ -623,9 +623,16 @@ final class TimelineAnchorDriver {
     /// A page's first snapshot under a moving drawer: write the end offset
     /// now, without the mover (suspended) or the reducer's event path. The
     /// settle's `placeDirect` re-asserts the same placement.
+    /// Pins a partial first paint (the bottom units built under a moving
+    /// drawer) to the end without reporting the opening arrival. Reporting it
+    /// here made the settle-time landing of the whole window read as content
+    /// growth, and the driver glided through it with the `content` spring
+    /// (b1915: a 24,082 pt and a 57,392 pt spring right after the drawer
+    /// settled). The arrival belongs to the whole window's landing.
     func placeEndImmediately() {
         state.placement = .end
-        placeDirect()
+        guard let target = state.placement.target(in: geometry()) else { return }
+        writeOffset(target)
     }
 
     func requestEnd(animated: Bool) {

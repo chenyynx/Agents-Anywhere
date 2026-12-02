@@ -456,8 +456,8 @@ enum TimelineTurnActions {
             firstRowID = group.rows.first?.id
             lastRowID = group.rows.last?.id
             var maximum = 0
-            for row in group.rows where row.value.updatedSeq > maximum {
-                maximum = row.value.updatedSeq
+            for row in group.rows where row.snapshot.updatedSeq > maximum {
+                maximum = row.snapshot.updatedSeq
             }
             maxUpdatedSeq = maximum
         }
@@ -469,10 +469,10 @@ enum TimelineTurnActions {
         var facts = GroupTurnFacts()
         for row in group.rows {
             if row.structure.startsTurn { facts.startsTurn = true }
-            if facts.declaredTurnID == nil, let turnID = row.value.turnId {
+            if facts.declaredTurnID == nil, let turnID = row.snapshot.turnId {
                 facts.declaredTurnID = turnID
             }
-            let isChild = SubAgentProgress.parentItemID(row.value) != nil
+            let isChild = SubAgentProgress.parentItemID(row.snapshot) != nil
             if !isChild, row.structure.type == .message, row.structure.role == .assistant {
                 facts.replies.append(row)
             }
@@ -482,14 +482,14 @@ enum TimelineTurnActions {
                 facts.hasFooterContentRow = true
             }
             guard !isChild else { continue }
-            if latchedBackgroundIDs.contains(row.id) || isBackgroundHandoffRow(row.value) {
+            if latchedBackgroundIDs.contains(row.id) || isBackgroundHandoffRow(row.snapshot) {
                 continue
             }
-            if row.value.updatedSeq > facts.maxMainSeq {
-                facts.maxMainSeq = row.value.updatedSeq
+            if row.snapshot.updatedSeq > facts.maxMainSeq {
+                facts.maxMainSeq = row.snapshot.updatedSeq
             }
-            if row.value.status.isActive,
-               !TimelineEntryPresentation.isCompactItem(row.value) {
+            if row.snapshot.status.isActive,
+               !TimelineEntryPresentation.isCompactItem(row.snapshot) {
                 facts.hasActive = true
                 if facts.activeRowIDs.count < 3, !facts.activeRowIDs.contains(row.id) {
                     facts.activeRowIDs.append(row.id)
@@ -788,7 +788,7 @@ enum TimelineTurnActions {
         // protecting the old bubble would merge every turn after it.
         let liveRowsAfterBubble = groups[(bubbleIndex + 1)...].contains { group in
             group.rows.contains {
-                isLiveActivityRow($0.value, latchedBackgroundIDs: latchedBackgroundIDs)
+                isLiveActivityRow($0.snapshot, latchedBackgroundIDs: latchedBackgroundIDs)
             }
         }
         return liveRowsAfterBubble ? groups[bubbleIndex].id : nil
@@ -864,7 +864,7 @@ enum TimelineTurnActions {
                                    latchedBackgroundIDs: Set<String> = [],
                                    limit: Int = 3) -> [String] {
         rowsAfterLastUserBubble(groups: groups, latestUserRowID: latestUserRowID)
-            .filter { isLiveActivityRow($0.value, latchedBackgroundIDs: latchedBackgroundIDs) }
+            .filter { isLiveActivityRow($0.snapshot, latchedBackgroundIDs: latchedBackgroundIDs) }
             .prefix(limit)
             .map(\.id)
     }
@@ -882,8 +882,8 @@ enum TimelineTurnActions {
                                       limit: Int = 3) -> [String] {
         rowsAfterLastUserBubble(groups: groups, latestUserRowID: latestUserRowID)
             .filter {
-                $0.value.status.isActive
-                    && !isLiveActivityRow($0.value, latchedBackgroundIDs: latchedBackgroundIDs)
+                $0.snapshot.status.isActive
+                    && !isLiveActivityRow($0.snapshot, latchedBackgroundIDs: latchedBackgroundIDs)
             }
             .prefix(limit)
             .map(\.id)

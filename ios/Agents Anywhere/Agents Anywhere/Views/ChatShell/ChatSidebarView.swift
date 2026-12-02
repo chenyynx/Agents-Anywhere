@@ -730,7 +730,7 @@ private struct ChatSidebarBottomControls: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .sheet(isPresented: $isShowingSettings) {
-            AccountSettingsSheet(appState: appState)
+            AccountSettingsSheetLauncher(appState: appState)
         }
     }
 }
@@ -768,5 +768,19 @@ private struct ChatSidebarAvatar: View {
         let letters = words.prefix(2).compactMap { $0.first }
         if letters.isEmpty { return "?" }
         return String(letters).uppercased()
+    }
+}
+
+
+/// The sheet's content closure is rebuilt with every sidebar body, and
+/// `AccountSettingsSheet.init` allocates its toast store and reads nine
+/// `@AppStorage` keys — that showed up inside the drawer-open frame (b1909,
+/// 210 ms gap). This wrapper is free to construct; the real sheet is only
+/// built when its body runs, i.e. while it is presented.
+private struct AccountSettingsSheetLauncher: View {
+    let appState: AppState
+
+    var body: some View {
+        AccountSettingsSheet(appState: appState)
     }
 }

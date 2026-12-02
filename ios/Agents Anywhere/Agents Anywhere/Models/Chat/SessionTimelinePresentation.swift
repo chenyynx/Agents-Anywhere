@@ -12,6 +12,12 @@ nonisolated enum SessionTimelinePreferences {
 final class ChatTimelineRowModel: Identifiable {
     let id: V2TimelineItemID
     private(set) var value: V2TimelineItem
+    /// The same item as `value`, outside Observation. The collection adapter
+    /// re-plans on `flushRevision` (every `value` write bumps it in the same
+    /// flush), so its whole-window passes need neither a per-row dependency
+    /// nor the observable getter's struct copy: on a ~1,700-row window those
+    /// two made `value.getter` the top frame of a tab switch (b1909).
+    @ObservationIgnored private(set) var snapshot: V2TimelineItem
     private(set) var structure: TimelineRowStructure
     private(set) var text: String
     private(set) var isRevealing = false
@@ -27,7 +33,7 @@ final class ChatTimelineRowModel: Identifiable {
     @ObservationIgnored private var displaysFullText = false
 
     init(_ value: V2TimelineItem, animate: Bool = false) {
-        id = value.id; self.value = value
+        id = value.id; self.value = value; snapshot = value
         structure = TimelineRowStructure(value)
         text = animate ? "" : value.displayText
     }
@@ -36,7 +42,7 @@ final class ChatTimelineRowModel: Identifiable {
     @discardableResult
     func flush(_ next: V2TimelineItem, animate: Bool, now: TimeInterval) -> Bool {
         // Unchanged rows neither recompute their structure nor rescan their text.
-        if hasFlushed && value == next && (animate || displaysFullText) { settle(now: now); return false }
+        if hasFlushed && snapshot == next && (animate || displaysFullText) { settle(now: now); return false }
         hasFlushed = true
 #if AA_TIMELINE_PROBE
         TimelineProbeStore.shared.noteStreamFlush()
@@ -52,7 +58,7 @@ final class ChatTimelineRowModel: Identifiable {
             if received != text { text = received }
             displaysFullText = true
             isRevealing = false
-            if value != next { value = next; entryCache = nil }
+            if snapshot != next { value = next; snapshot = next; entryCache = nil }
             let nextStructure = TimelineRowStructure(next)
             if structure != nextStructure { structure = nextStructure }
             return false
@@ -73,7 +79,7 @@ final class ChatTimelineRowModel: Identifiable {
             if isRevealing { settlesAt = now + ReplyPresentation.revealSeconds + ReplyPresentation.drawSlack }
             text = displayed
         }
-        if value != next { value = next; entryCache = nil }
+        if snapshot != next { value = next; snapshot = next; entryCache = nil }
         let nextStructure = TimelineRowStructure(next)
         if structure != nextStructure { structure = nextStructure }
         if !animate || now >= settlesAt { isRevealing = false }

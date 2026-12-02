@@ -112,8 +112,8 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
             // (turn just started, tool-only so far) are NOT seen text: the
             // reply that fills them arrives while away and must replay.
             for row in model.timeline.rows where StreamingRevealReplayPolicy.hasSeenText(
-                isAssistantText: row.value.isAssistantText,
-                textEmpty: row.value.displayText.isEmpty) {
+                isAssistantText: row.snapshot.isAssistantText,
+                textEmpty: row.snapshot.displayText.isEmpty) {
                 codeKnownRowIDs.insert(row.id)
             }
             // A page that was on screen has been "seen" even if its first
@@ -539,7 +539,7 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
         // scan must not stop at one.
         var compact: V2TimelineItem?
         for row in model.timeline.rows.reversed() {
-            let item = row.value
+            let item = row.snapshot
             // Sub-agent child rows belong to their own transcript; the main
             // page's live state never reads them (pp 2026-11-16).
             if SubAgentProgress.parentItemID(item) != nil { continue }
@@ -834,7 +834,7 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
                 // (pp 2026-11-28). Answer with the drawn-text seed while the
                 // group streams; only a never-displayed row resolves through
                 // this fallback, so the displayed height stays untouched.
-                let isLiveGroup = group.rows.contains { $0.value.isStreamingText }
+                let isLiveGroup = group.rows.contains { $0.snapshot.isStreamingText }
                     || group.rows.contains { codeCompletedStreamingTexts[$0.id] != nil }
                     || group.rows.contains { codePendingReplays[$0.id] != nil }
                 if isLiveGroup,
@@ -854,7 +854,7 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
             // 2026-11-21; log contentH grew in +52 steps). Ask the card for
             // its own arithmetic instead.
             if rows.count == 1, let row = rows.first,
-               let answered = QuestionAnsweredModel(item: row.value) {
+               let answered = QuestionAnsweredModel(item: row.snapshot) {
                 let width = TimelineHeightKey.quantize(lastWidth > 0 ? lastWidth : 361)
                 var hasher = TimelineStableHasher()
                 hasher.combine(contentSignature(for: item).contentRevision)
@@ -892,7 +892,7 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
                 }
                 textRows.append(TimelineHeightEstimate.TextRow(
                     text: oneLine ? "" : row.text,
-                    attachmentCount: oneLine ? 0 : attachments(of: row.value).count))
+                    attachmentCount: oneLine ? 0 : attachments(of: row.snapshot).count))
             }
             return .text(textEstimate(for: item, rows: textRows, minimum: 44))
         }
@@ -1105,7 +1105,7 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
         // with the official line-count estimate, purely as the first-frame
         // seed (P1-5). A row that only finished its TextKit reveal keeps the
         // old contract and answers nil.
-        if group.rows.contains(where: { $0.value.isStreamingText })
+        if group.rows.contains(where: { $0.snapshot.isStreamingText })
             || group.rows.contains(where: { codeCompletedStreamingTexts[$0.id] != nil })
             || group.rows.contains(where: { codePendingReplays[$0.id] != nil }) {
             // A settled message replaying after a return draws the revealed
@@ -1450,7 +1450,7 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
         }
         return StreamingRevealState(
             timeline: timeline, total: total,
-            isTextComplete: !row.value.isStreamingText)
+            isTextComplete: !row.snapshot.isStreamingText)
     }
 
     /// Anchor the reveal cursor on the rendered character total. The official
@@ -1491,7 +1491,7 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
         guard case .group(let id) = item, let group = groupsByID[id],
               let row = group.rows.first else { return nil }
         let isAssistantMessage: Bool
-        if case .message = row.value.content, row.value.role == .assistant {
+        if case .message = row.snapshot.content, row.snapshot.role == .assistant {
             isAssistantMessage = true
         } else {
             isAssistantMessage = false
@@ -1506,19 +1506,19 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
         let admitted = TimelineStreamingEligibility.admits(
             isSingleRowGroup: group.kind == .single && group.rows.count == 1,
             isAssistantMessage: isAssistantMessage,
-            isStreamingText: row.value.isStreamingText,
+            isStreamingText: row.snapshot.isStreamingText,
             isRevealing: row.isRevealing,
             isRevealPending: revealPending(for: row, at: now),
             textIsEmpty: row.text.isEmpty,
             hasInlineNotice: inlineNoticesByRow[row.id] != nil,
-            hasAttachments: !attachments(of: row.value).isEmpty,
+            hasAttachments: !attachments(of: row.snapshot).isEmpty,
             isFallback: streamingFallbacks.contains(row.id),
             holdsEngineThroughDisqualifiers: holdsEngine)
         guard admitted else {
             // Only a row that left streaming (and finished both reveals)
             // discards its incremental state; a temporary notice/attachment
             // keeps it.
-            if !row.value.isStreamingText && !row.isRevealing
+            if !row.snapshot.isStreamingText && !row.isRevealing
                 && !revealPending(for: row, at: now) {
                 streamingDocuments.removeValue(forKey: row.id)
                 streamingBuilders.removeValue(forKey: row.id)
@@ -1601,8 +1601,8 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
     private func sendFlightEchoPendingID(in group: ChatTimelineGroup) -> String? {
         guard let pendingID = model.sendFlight.hiddenPendingID else { return nil }
         let carriesEcho = group.rows.contains { row in
-            row.value.role == .user
-                && row.value.source["clientMessageId"]?.stringValue == pendingID
+            row.snapshot.role == .user
+                && row.snapshot.source["clientMessageId"]?.stringValue == pendingID
         }
         return carriesEcho ? pendingID : nil
     }
@@ -1737,12 +1737,12 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
                         // The live detail follows the tail like the step sheet:
                         // the turn is running and this row belongs to it.
                         let lastUserOrder = chatModel.session.timeline.last {
-                            $0.value.startsVisibleTurn
-                        }?.value.orderSeq
+                            $0.snapshot.startsVisibleTurn
+                        }?.snapshot.orderSeq
                         if let lastUserOrder,
                            let row = chatModel.session.timeline.first(where: { $0.id == request.id }) {
                             request.startsAtBottom = chatModel.isRunning
-                                && row.value.orderSeq > lastUserOrder
+                                && row.snapshot.orderSeq > lastUserOrder
                         }
                         self?.onCodeThinkingDetail?(request)
                     },
@@ -1887,20 +1887,20 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
             // even though its own rows are renderer-owned. Mark reasoning rows
             // renderer-owned too: the Code page never draws them as reveal
             // text, so nothing visible loses its animation.
-            for row in group.rows where row.value.isReasoning
+            for row in group.rows where row.snapshot.isReasoning
                 && !row.rendererOwnedReveal {
                 DispatchQueue.main.async {
                     row.useRendererOwnedReveal()
                 }
             }
-            for row in group.rows where !row.value.isReasoning
+            for row in group.rows where !row.snapshot.isReasoning
                 && rowsByID[row.id] == nil {
                 rowsByID[row.id] = row
             }
         }
         var liveStreaming: Set<String> = []
         for (rowID, row) in rowsByID {
-            if row.value.isStreamingText {
+            if row.snapshot.isStreamingText {
                 liveStreaming.insert(rowID)
                 // A row that streams again must not keep an old completion
                 // snapshot or a pending tail replay; the live publisher is
@@ -1919,7 +1919,7 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
                 // the first flush used to publish that truncated text until
                 // the next frame (P2-10). The official assembler snapshot is
                 // the block's full text (CANONICAL/03-streaming.md §4.2).
-                _ = publisher.receive(fullText: row.value.displayText, at: now)
+                _ = publisher.receive(fullText: row.snapshot.displayText, at: now)
                 codeStreamingPublishers[rowID] = publisher
             } else if let publisher = codeStreamingPublishers[rowID] {
                 // The row settled: publish the completion snapshot, then keep
@@ -1933,7 +1933,7 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
                 // screen. Feed the final text before completing: otherwise the
                 // completion snapshot is a stale prefix, and the replay would
                 // start from text that never reached the screen.
-                _ = completed.receive(fullText: row.value.displayText, at: now)
+                _ = completed.receive(fullText: row.snapshot.displayText, at: now)
                 if let snapshot = completed.complete(at: now), !snapshot.text.isEmpty {
                     codeCompletedStreamingTexts[rowID] = snapshot.text
                     codeCompletedStreamingAt[rowID] = now
@@ -1981,24 +1981,24 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
             } else if let pending = codePendingReplays[rowID] {
                 // The server can still be persisting the settled message;
                 // follow the newest text while the replay is running.
-                let latest = row.value.displayText
+                let latest = row.snapshot.displayText
                 let text = latest.isEmpty ? pending : latest
                 if text != pending { codePendingReplays[rowID] = text }
                 source = text
             } else if StreamingRevealReplayPolicy.shouldReplay(
-                          isAssistantText: row.value.isAssistantText,
+                          isAssistantText: row.snapshot.isAssistantText,
                           hasSampledVisible: hasSampledCodeRevealWhileVisible,
                           isKnownRow: codeKnownRowIDs.contains(rowID),
                           hasCursor: codeRevealCursors[rowID] != nil,
                           isResuming: resuming,
-                          textEmpty: row.value.displayText.isEmpty) {
+                          textEmpty: row.snapshot.displayText.isEmpty) {
                 // This message first appeared while the page was off screen
                 // and is already settled (the turn finished during the
                 // switch). It has no publisher, so the full text becomes the
                 // replay source; without this it would flash whole on return.
                 // A row that was already in the window before the hide is
                 // seen text and must never enter this branch.
-                source = row.value.displayText
+                source = row.snapshot.displayText
                 codePendingReplays[rowID] = source
             } else {
                 continue
@@ -2049,8 +2049,8 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
         // assistant text count — an empty turn placeholder must stay
         // replay-eligible when its reply lands later.
         for row in rowsByID.values where StreamingRevealReplayPolicy.hasSeenText(
-            isAssistantText: row.value.isAssistantText,
-            textEmpty: row.value.displayText.isEmpty) {
+            isAssistantText: row.snapshot.isAssistantText,
+            textEmpty: row.snapshot.displayText.isEmpty) {
             codeKnownRowIDs.insert(row.id)
         }
         if pageRevealVisible {
@@ -2081,7 +2081,7 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
         codeCompletedStreamingTexts = codeCompletedStreamingTexts.filter { rowID, text in
             guard codeCompletedStreamingAt[rowID] != nil,
                   let row = rowsByID[rowID] else { return false }
-            let persisted = row.value.displayText
+            let persisted = row.snapshot.displayText
             if persisted.isEmpty { return true }
             // A row whose reveal is still replaying keeps its snapshot even
             // when the persisted text already covers it: swapping to the full
@@ -2132,14 +2132,14 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
     /// reader instead of one end.
     func orderSeq(forRowID rowID: String) -> Int? {
         if let row = model.timeline.rows.first(where: { $0.id == rowID }) {
-            return row.value.orderSeq
+            return row.snapshot.orderSeq
         }
         // Code groups expose derived row ids (`steps:<span>`), not wire ids.
         // The history anchor can land on one after a live re-pin; resolve it
         // through the built groups so the durable order is still available.
         for group in groupsByID.values {
             if let row = group.rows.first(where: { $0.id == rowID }) {
-                return row.value.orderSeq
+                return row.snapshot.orderSeq
             }
         }
         return nil
@@ -2347,7 +2347,7 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
 #endif
             // Incremental: a stream tick replaces the tail, so the units
             // before the change are reused (see TimelineChatGroupingCache).
-            let timelineRows = model.timeline.rows.map(\.value)
+            let timelineRows = model.timeline.rows.map(\.snapshot)
             chatUnits = chatGroupingCache.units(
                 items: timelineRows,
                 profile: profile,
@@ -2378,22 +2378,32 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
                 || diagnosticsNow - lastDiagnosticsAt >= 1 {
                 lastDiagnosticsStructureKey = diagnosticsKey
                 lastDiagnosticsAt = diagnosticsNow
-                TimelineDiagnostics.validateUnits(
-                    sessionID: model.session.id,
-                    rows: timelineRows,
-                    units: chatUnits)
-                let grouping = TimelineDiagnostics.groupingSummary(
-                    rows: timelineRows, units: chatUnits)
-                let groupingSignature = grouping.keys.sorted()
-                    .map { "\($0)=\(grouping[$0] ?? "")" }
-                    .joined(separator: "&")
-                if groupingSignature != lastGroupingSignature {
-                    lastGroupingSignature = groupingSignature
-                    ClientDiagnosticsLog.shared.record(
-                        kind: "timeline.grouping",
-                        sessionID: model.session.id,
-                        detail: grouping,
-                        dedupe: false)
+                // Both passes sort and filter the whole window (6–10 ms on a
+                // tab switch, b1909). They only feed the diagnostics log, so
+                // they run off the main thread; the signature check hops back.
+                let diagnosticsSessionID = model.session.id
+                let diagnosticsRows = timelineRows
+                let diagnosticsUnits = chatUnits
+                Task.detached(priority: .utility) { [weak self] in
+                    TimelineDiagnostics.validateUnits(
+                        sessionID: diagnosticsSessionID,
+                        rows: diagnosticsRows,
+                        units: diagnosticsUnits)
+                    let grouping = TimelineDiagnostics.groupingSummary(
+                        rows: diagnosticsRows, units: diagnosticsUnits)
+                    let groupingSignature = grouping.keys.sorted()
+                        .map { "\($0)=\(grouping[$0] ?? "")" }
+                        .joined(separator: "&")
+                    await MainActor.run {
+                        guard let self,
+                              groupingSignature != self.lastGroupingSignature else { return }
+                        self.lastGroupingSignature = groupingSignature
+                        ClientDiagnosticsLog.shared.record(
+                            kind: "timeline.grouping",
+                            sessionID: diagnosticsSessionID,
+                            detail: grouping,
+                            dedupe: false)
+                    }
                 }
             }
 #if AA_TIMELINE_PROBE
@@ -2402,13 +2412,13 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
 #endif
             for row in model.timeline.rows {
                 if rowsByID[row.id] == nil { rowsByID[row.id] = row }
-                if row.value.startsVisibleTurn {
-                    chatLastUserOrder = max(chatLastUserOrder, row.value.orderSeq)
+                if row.snapshot.startsVisibleTurn {
+                    chatLastUserOrder = max(chatLastUserOrder, row.snapshot.orderSeq)
                 }
             }
             let turnGroupIDs = TimelineRunningTurnStepGroups.ids(
                 units: chatUnits,
-                orderSeq: { rowsByID[$0]?.value.orderSeq },
+                orderSeq: { rowsByID[$0]?.snapshot.orderSeq },
                 lastUserOrder: chatLastUserOrder)
             chatLiveTurnHasSteps = !turnGroupIDs.isEmpty
             lastUnitIsSteeringRow = {
@@ -2416,7 +2426,7 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
                 if case let .message(_, rowIDs) = last {
                     let rows = rowIDs.compactMap { rowsByID[$0] }
                     return !rows.isEmpty && rows.allSatisfy {
-                        $0.value.role == .user && !$0.value.startsVisibleTurn
+                        $0.snapshot.role == .user && !$0.snapshot.startsVisibleTurn
                     }
                 }
                 return false
@@ -2435,7 +2445,7 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
                                                      standaloneTargets: standaloneTargets)
             for group in codeGroups {
                 guard let explicitID = group.explicitID else { continue }
-                let rows = CodeMessageBuilder.rows(for: group.rows.map(\.value), profile: profile)
+                let rows = CodeMessageBuilder.rows(for: group.rows.map(\.snapshot), profile: profile)
                 guard !rows.isEmpty else { continue }
                 codeRowsByGroupID[explicitID] = rows
             }
@@ -2489,8 +2499,8 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
             // The echo retires the pending row from the presentation on the
             // same transition; its timeline row is the published send frame.
             echoedPendingIDs = Set(model.timeline.rows.compactMap { row -> String? in
-                guard row.value.role == .user else { return nil }
-                return row.value.source["clientMessageId"]?.stringValue
+                guard row.snapshot.role == .user else { return nil }
+                return row.snapshot.source["clientMessageId"]?.stringValue
             }.filter { $0 == latest.id })
         }
         let runtimeIsInFlight = model.session.runtime.state?.status.isTurnInFlight == true
@@ -2606,7 +2616,7 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
                         if let group = build.group {
                             stepGroupsByID[stepGroup.id] = stepGroup
                             if let first = group.rows.first,
-                               first.value.orderSeq > chatLastUserOrder {
+                               first.snapshot.orderSeq > chatLastUserOrder {
                                 lastStepGroupID = stepGroup.id
                             }
                             groups.append(group)
@@ -2628,7 +2638,7 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
                     let rows = rowIDs.compactMap { rowsByID[$0] }
                     guard !rows.isEmpty else { builds.append(build); continue }
                     stepGroupsByID[stepGroup.id] = stepGroup
-                    if let first = rows.first, first.value.orderSeq > chatLastUserOrder {
+                    if let first = rows.first, first.snapshot.orderSeq > chatLastUserOrder {
                         lastStepGroupID = stepGroup.id
                     }
                     let group = ChatTimelineGroup(kind: .tools, rows: rows,
@@ -2638,7 +2648,7 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
                 case let .message(key, rowIDs):
                     let rows = rowIDs.compactMap { rowsByID[$0] }
                     guard !rows.isEmpty else { builds.append(build); continue }
-                    let rowsBuilt = CodeMessageBuilder.rows(for: rows.map(\.value),
+                    let rowsBuilt = CodeMessageBuilder.rows(for: rows.map(\.snapshot),
                                                             profile: profile)
                     guard !rowsBuilt.isEmpty else { builds.append(build); continue }
                     codeRowsByGroupID[key] = rowsBuilt
@@ -2780,8 +2790,8 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
             groups.removeAll { group in
                 guard group.explicitID == nil, group.rows.count == 1,
                       let row = group.rows.first else { return false }
-                return TimelineEntryPresentation.isCompactItem(row.value)
-                    && TimelineEntryPresentation.isActiveCompactItem(row.value)
+                return TimelineEntryPresentation.isCompactItem(row.snapshot)
+                    && TimelineEntryPresentation.isActiveCompactItem(row.snapshot)
             }
         }
 #if AA_TIMELINE_PROBE
@@ -2822,8 +2832,8 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
             pending = []
         } else {
             let echoedClientIDs = Set(model.timeline.rows.compactMap { row -> String? in
-                guard row.value.role == .user else { return nil }
-                return row.value.source["clientMessageId"]?.stringValue
+                guard row.snapshot.role == .user else { return nil }
+                return row.snapshot.source["clientMessageId"]?.stringValue
             })
             pending = pendingRecords.filter { !echoedClientIDs.contains($0.id) }
         }
@@ -2909,7 +2919,7 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
             !$0.isSteer && TimelineTurnActions.opensTurn($0.delivery)
         }?.id
         let latestUserRow = model.timeline.rows.last(where: {
-            $0.value.startsVisibleTurn
+            $0.snapshot.startsVisibleTurn
         })
         let latestUserRowID = latestUserRow?.id
         // A background dispatch can lose its flag on a later publication (a
@@ -2927,8 +2937,8 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
         // commit or the new turn's footer.
         let submittingPendingHasEcho = submittingPendingID.map { id in
             model.timeline.rows.contains { row in
-                row.value.role == .user
-                    && row.value.source["clientMessageId"]?.stringValue == id
+                row.snapshot.role == .user
+                    && row.snapshot.source["clientMessageId"]?.stringValue == id
             }
         } ?? false
         let latestTurnOpen = turnFooterGate.update(
@@ -2945,7 +2955,7 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
             // steer echo's `user` → `steeringUserMessage` revision), not a
             // new turn. Pending records have no position.
             userKeyOrder: submittingPendingID == nil
-                ? latestUserRow?.value.orderSeq
+                ? latestUserRow?.snapshot.orderSeq
                 : nil)
         // The live user turn's bucket keeps the bubble-only split so a
         // queued-send turn-id flap cannot commit a footer mid-turn. Only that
@@ -2978,7 +2988,7 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
         let probeFooterStart = CACurrentMediaTime()
 #endif
         let footerScan = TimelineTurnActions.footerScan(
-            rows: model.timeline.rows.lazy.map(\.value),
+            rows: model.timeline.rows.lazy.map(\.snapshot),
             existing: backgroundDispatchedItemIDs,
             stateSeq: model.session.runtime.state?.updatedSeq ?? 0)
 #if AA_TIMELINE_PROBE
@@ -3024,7 +3034,7 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
                               pendingHasEcho: submittingPendingHasEcho,
                               liveTurnGroupID: liveTurnGroupID,
                               latestUserRowID: latestUserRowID,
-                              latestUserOrder: latestUserRow?.value.orderSeq,
+                              latestUserOrder: latestUserRow?.snapshot.orderSeq,
                               groups: groups,
                               gateLiveUserTurn: turnFooterGate.isLiveUserTurn,
                               latchedBackgroundIDs: backgroundDispatchedItemIDs)
@@ -3446,8 +3456,8 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
                 "echo": {
                     guard let head = model.session.sendQueue.head else { return "none" }
                     let present = model.timeline.rows.contains { row in
-                        row.value.role == .user
-                            && row.value.source["clientMessageId"]?.stringValue == head.id
+                        row.snapshot.role == .user
+                            && row.snapshot.source["clientMessageId"]?.stringValue == head.id
                     }
                     return present ? "1" : "0"
                 }(),
@@ -3641,8 +3651,8 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
         if let row = compactGroupRow(group.id) {
             return TimelineGroupContentSignature(
                 rows: [TimelineRowContentSignature(id: row.id,
-                                                   revision: row.value.revision,
-                                                   updatedSeq: row.value.updatedSeq)],
+                                                   revision: row.snapshot.revision,
+                                                   updatedSeq: row.snapshot.updatedSeq)],
                 inlineNotices: [],
                 attachments: [],
                 turnAction: nil,
@@ -3673,13 +3683,13 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
                     // row is invisible until it settles. Sign it by its
                     // rendered state so a thinking run does not reconfigure
                     // the whole Code row every network frame.
-                    if row.value.isReasoning {
+                    if row.snapshot.isReasoning {
                         return TimelineRowContentSignature(
                             id: row.id,
-                            revision: row.value.status == .done ? 1 : 0,
+                            revision: row.snapshot.status == .done ? 1 : 0,
                             updatedSeq: 0)
                     }
-                    if row.value.isStreamingText,
+                    if row.snapshot.isStreamingText,
                        let publisher = codeStreamingPublishers[row.id] {
                         // The publisher's own counter changes exactly when a
                         // new snapshot is produced; hashing the full text here
@@ -3714,13 +3724,13 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
                         // completed-snapshot marker above.
                         return TimelineRowContentSignature(
                             id: row.id,
-                            revision: Self.publishedTextRevision(row.value.displayText)
+                            revision: Self.publishedTextRevision(row.snapshot.displayText)
                                 &* 1_000_003 &+ (codeRevealRevisions[row.id] ?? 0),
                             updatedSeq: -2)
                     }
                     return TimelineRowContentSignature(id: row.id,
-                                                       revision: row.value.revision,
-                                                       updatedSeq: row.value.updatedSeq)
+                                                       revision: row.snapshot.revision,
+                                                       updatedSeq: row.snapshot.updatedSeq)
             }
             // The interrupted notice is part of this row's drawn height; a
             // synthetic row makes the collection reconfigure when it appears
@@ -3748,8 +3758,8 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
         var inlineNotices: [TimelineInlineNoticeSignature] = []
         var attachmentPreviews: [TimelineAttachmentPreviewSignature] = []
         for row in group.rows {
-            rows.append(TimelineRowContentSignature(id: row.id, revision: row.value.revision,
-                                                   updatedSeq: row.value.updatedSeq))
+            rows.append(TimelineRowContentSignature(id: row.id, revision: row.snapshot.revision,
+                                                   updatedSeq: row.snapshot.updatedSeq))
             if row.isRevealing || rendererRevealOwnership.isActive(row.id) {
                 revealingRowIDs.append(row.id)
             }
@@ -3757,13 +3767,13 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
                 inlineNotices.append(TimelineInlineNoticeSignature(id: notice.id,
                     status: notice.notice.status, revision: notice.notice.revision))
             }
-            let rowAttachments = attachments(of: row.value)
+            let rowAttachments = attachments(of: row.snapshot)
             if !rowAttachments.isEmpty {
                 // Match the row renderer: an optimistic echo without wire
                 // attachments falls back to the local store keyed by
                 // `clientMessageId`. Resolving with nil here would sign a
                 // different file list than the cell draws.
-                let clientID = row.value.source["clientMessageId"]?.stringValue
+                let clientID = row.snapshot.source["clientMessageId"]?.stringValue
                 attachmentPreviews.append(contentsOf:
                     attachmentSignatures(rowAttachments, clientID: clientID))
             }
@@ -3779,8 +3789,8 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
                     replyIDs: $0.replies.map(\.id),
                     changeIDs: $0.changes.map(\.id),
                     startsMidTurn: $0.startsMidTurn,
-                    replyRevisions: $0.replies.map { $0.value.revision },
-                    changeRevisions: $0.changes.map { $0.value.revision })
+                    replyRevisions: $0.replies.map { $0.snapshot.revision },
+                    changeRevisions: $0.changes.map { $0.snapshot.revision })
             },
             turnSuppression: TimelineTurnSuppression(
                 isRunning: model.isRunning,
@@ -3889,7 +3899,7 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
         else { return .think }
         var tail: [CodeWorkingMarkRow] = []
         for row in model.timeline.rows.reversed() {
-            let item = row.value
+            let item = row.snapshot
             // A sub-agent's running tools must not pose the main page's mark.
             if SubAgentProgress.parentItemID(item) != nil { continue }
             if item.startsVisibleTurn { break }
@@ -3992,7 +4002,7 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
     /// `liveWorkingMarkBody` uses (a steering row is inside the turn).
     private func liveThinkingItem() -> V2TimelineItem? {
         for row in model.timeline.rows.reversed() {
-            let item = row.value
+            let item = row.snapshot
             // The sub-agent's own thinking must not surface as the main
             // turn's closed 「思考了 n 秒」 label (pp 2026-11-16).
             if SubAgentProgress.parentItemID(item) != nil { continue }
@@ -4024,7 +4034,7 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
     /// (`connector/connector/runtimes/claude/timeline/markers.py:320-323`).
     private func liveTurnIsCompacting() -> Bool {
         for row in model.timeline.rows.reversed() {
-            let item = row.value
+            let item = row.snapshot
             if SubAgentProgress.parentItemID(item) != nil { continue }
             if item.startsVisibleTurn { break }
             if TimelineEntryPresentation.isCompactItem(item) {
@@ -4079,10 +4089,10 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
         _ group: ChatTimelineGroup
     ) -> [TimelineAttachmentPreviewSignature] {
         var previews: [TimelineAttachmentPreviewSignature] = []
-        for row in group.rows where row.value.role == .user {
-            guard case let .message(content) = row.value.content,
+        for row in group.rows where row.snapshot.role == .user {
+            guard case let .message(content) = row.snapshot.content,
                   !content.attachments.isEmpty else { continue }
-            let clientID = row.value.source["clientMessageId"]?.stringValue
+            let clientID = row.snapshot.source["clientMessageId"]?.stringValue
             previews.append(contentsOf:
                 attachmentSignatures(content.attachments, clientID: clientID))
         }
@@ -4108,7 +4118,7 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
     private func streamingItemIDs() -> Set<String> {
         var ids: Set<String> = []
         for group in groupsByID.values {
-            if group.rows.contains(where: { $0.isRevealing || $0.value.isStreamingText }) {
+            if group.rows.contains(where: { $0.isRevealing || $0.snapshot.isStreamingText }) {
                 ids.insert(TimelineListItem.group(group.id).itemID)
             }
         }
@@ -4289,8 +4299,8 @@ private struct TimelineCollectionTailRow: View {
     /// The rule mirrors `SessionTimelinePresentation.isEchoed`.
     private var visibleQueueItems: [V2QueuedMessage] {
         let echoed = Set(model.timeline.rows.compactMap { row -> String? in
-            guard row.value.role == .user else { return nil }
-            return row.value.source["clientMessageId"]?.stringValue
+            guard row.snapshot.role == .user else { return nil }
+            return row.snapshot.source["clientMessageId"]?.stringValue
         })
         // The drain stages the normal pending bubble for the head (same id).
         // The queue row is only the pre-send shape, so it must stop drawing

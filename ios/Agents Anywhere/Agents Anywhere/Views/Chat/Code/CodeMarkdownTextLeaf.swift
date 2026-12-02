@@ -147,7 +147,8 @@ struct CodeMarkdownTextLeaf: UIViewRepresentable {
         let shareKey = CodeMarkdownDocumentShare.Key(
             revision: metrics.revision, category: category,
             incremental: CodeStreamingIncremental.enabled)
-        if let shared = CodeMarkdownDocumentShare.document(text: text, key: shareKey) {
+        if isFirstDocument,
+           let shared = CodeMarkdownDocumentShare.document(text: text, key: shareKey) {
             coordinator.builder?.reset()
             coordinator.lastBuilderGeneration = -1
             coordinator.generation &+= 1

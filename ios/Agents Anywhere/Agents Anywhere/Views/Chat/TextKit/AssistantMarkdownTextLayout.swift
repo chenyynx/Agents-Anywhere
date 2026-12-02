@@ -61,6 +61,11 @@ enum AssistantMarkdownTextLayout {
         // strings again; each call builds a fresh TextKit stack and ICU break
         // iterator). Memoise by string identity; length + text hash guard a
         // mutable instance that was edited in place.
+        // A UITextView's live text storage keeps its identity, length and text
+        // while a Dynamic Type change swaps its fonts; never memoise it.
+        if attributed is NSTextStorage {
+            return measureHeight(of: attributed, width: width, displayScale: displayScale)
+        }
         let box = TextHeightMemo.box(for: attributed)
         let memoKey = TextHeightMemo.Key(width: width, displayScale: displayScale)
         if let hit = box.heights[memoKey] { return hit }

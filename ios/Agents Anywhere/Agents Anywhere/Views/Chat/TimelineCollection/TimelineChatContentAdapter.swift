@@ -326,6 +326,8 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
     /// The last grouping shape written to diagnostics. A live turn changes it
     /// often; logging only changes keeps the trail useful without flooding it.
     private var lastGroupingSignature: String?
+    private var diagnosticsSequence = 0
+    private var appliedDiagnosticsSequence = 0
     /// Cheap shape key for the grouping diagnostics. A stream tick rewrites
     /// one row's text, so the grouping output is rebuilt every tick while the
     /// rows/units/kind counts stay put. The full-window `validateUnits` sort
@@ -1737,12 +1739,12 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
                         // The live detail follows the tail like the step sheet:
                         // the turn is running and this row belongs to it.
                         let lastUserOrder = chatModel.session.timeline.last {
-                            $0.snapshot.startsVisibleTurn
-                        }?.snapshot.orderSeq
+                            $0.value.startsVisibleTurn
+                        }?.value.orderSeq
                         if let lastUserOrder,
                            let row = chatModel.session.timeline.first(where: { $0.id == request.id }) {
                             request.startsAtBottom = chatModel.isRunning
-                                && row.snapshot.orderSeq > lastUserOrder
+                                && row.value.orderSeq > lastUserOrder
                         }
                         self?.onCodeThinkingDetail?(request)
                     },
@@ -2381,9 +2383,14 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
                 // Both passes sort and filter the whole window (6–10 ms on a
                 // tab switch, b1909). They only feed the diagnostics log, so
                 // they run off the main thread; the signature check hops back.
+                // Detached tasks can finish out of order; the sequence keeps an
+                // older shape from overwriting a newer signature.
                 let diagnosticsSessionID = model.session.id
                 let diagnosticsRows = timelineRows
                 let diagnosticsUnits = chatUnits
+                diagnosticsSequence &+= 1
+                let sequence = diagnosticsSequence
+                if ClientDiagnosticsLog.shared.isEnabled {
                 Task.detached(priority: .utility) { [weak self] in
                     TimelineDiagnostics.validateUnits(
                         sessionID: diagnosticsSessionID,
@@ -2395,8 +2402,9 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
                         .map { "\($0)=\(grouping[$0] ?? "")" }
                         .joined(separator: "&")
                     await MainActor.run {
-                        guard let self,
-                              groupingSignature != self.lastGroupingSignature else { return }
+                        guard let self, sequence > self.appliedDiagnosticsSequence else { return }
+                        self.appliedDiagnosticsSequence = sequence
+                        guard groupingSignature != self.lastGroupingSignature else { return }
                         self.lastGroupingSignature = groupingSignature
                         ClientDiagnosticsLog.shared.record(
                             kind: "timeline.grouping",
@@ -2404,6 +2412,7 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
                             detail: grouping,
                             dedupe: false)
                     }
+                }
                 }
             }
 #if AA_TIMELINE_PROBE
@@ -4301,6 +4310,8 @@ private struct TimelineCollectionTailRow: View {
         // `snapshot` is outside Observation; this body is a SwiftUI view, so
         // it depends on the flush revision instead (one dependency, bumped on
         // every row write) rather than on each of ~1,700 rows' `value`.
+        let queued = model.session.sendQueue.items
+        guard !queued.isEmpty else { return [] }
         _ = model.timeline.flushRevision
         let echoed = Set(model.timeline.rows.compactMap { row -> String? in
             guard row.snapshot.role == .user else { return nil }
@@ -4311,7 +4322,7 @@ private struct TimelineCollectionTailRow: View {
         // in the same apply that presents that pending row — one message, one
         // visual object, from queue to echo.
         let pending = Set(model.timeline.pendingMessages.map(\.id))
-        return model.session.sendQueue.items.filter {
+        return queued.filter {
             !echoed.contains($0.id) && !pending.contains($0.id)
         }
     }

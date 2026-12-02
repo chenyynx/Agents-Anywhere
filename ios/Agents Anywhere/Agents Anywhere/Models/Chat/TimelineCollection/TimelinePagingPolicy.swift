@@ -18,10 +18,22 @@ nonisolated struct TimelinePagingPolicy: Equatable, Sendable {
     /// The generation an armed bottom return was taken under, or nil when no
     /// return is armed.
     private(set) var armedReturnGeneration: Int?
+    /// A status-bar scroll-to-top fly is in the air. The near-top band is
+    /// 320 pt deep, so the fly crosses it ~300 pt before it arrives; firing
+    /// there stopped the fly short of the top and the reader tapped again
+    /// into the page's settle window (b1927 04:07–04:08: five snaps to -113).
+    private(set) var topFlyActive = false
+    /// Consecutive pages that landed while the reader stayed in the near-top
+    /// band yet grew the content by less than a viewport. A page of tool
+    /// steps folds into the existing top step group and adds ~0 pt (b1927:
+    /// 51852 → 51852 three times), so the one-shot latch left the reader at
+    /// the top with nothing new and no further load.
+    private(set) var thinPageChain = 0
+    static let thinPageChainLimit = 5
 
     /// The near-top trigger may fire. Pure: the caller owns the viewport.
     func mayAutoLoadOlder(contentIsTallerThanViewport: Bool) -> Bool {
-        guard !openingBottomPending, olderArmed else { return false }
+        guard !openingBottomPending, !topFlyActive, olderArmed else { return false }
         return contentIsTallerThanViewport
     }
 
@@ -33,11 +45,43 @@ nonisolated struct TimelinePagingPolicy: Equatable, Sendable {
     /// change cannot void an armed bottom return.
     mutating func noteViewportLeftTop() {
         olderArmed = true
+        thinPageChain = 0
+    }
+
+    /// The reader asked for the top; hold the near-top shot until the fly
+    /// arrives or is cut off.
+    mutating func beginTopFly() { topFlyActive = true }
+
+    /// The fly arrived or stopped. Returns whether one was in the air, so the
+    /// caller re-checks the near-top band exactly once.
+    @discardableResult
+    mutating func endTopFly() -> Bool {
+        defer { topFlyActive = false }
+        return topFlyActive
+    }
+
+    /// A history page finished settling. A thin page (less than a viewport of
+    /// new height) that left the reader in the near-top band re-arms the shot
+    /// so the next page loads without a gesture, up to `thinPageChainLimit`
+    /// in a row. Returns whether it re-armed.
+    @discardableResult
+    mutating func noteHistoryPageSettled(addedHeight: CGFloat, visibleHeight: CGFloat,
+                                         readerStillNearTop: Bool) -> Bool {
+        guard readerStillNearTop, addedHeight < visibleHeight else {
+            thinPageChain = 0
+            return false
+        }
+        guard thinPageChain < Self.thinPageChainLimit else { return false }
+        thinPageChain += 1
+        olderArmed = true
+        return true
     }
 
     /// A new reader gesture: re-arm the near-top shot and count the intent.
     mutating func readerMoved() {
         olderArmed = true
+        thinPageChain = 0
+        topFlyActive = false
         readerIntentGeneration &+= 1
         openingBottomPending = false
     }

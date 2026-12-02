@@ -84,6 +84,18 @@ nonisolated enum TimelineSpringFollow {
         return target > current ? target - visibleHeight : target + visibleHeight
     }
 
+    /// How many screens of a scroll-to-top glide stay visible.
+    static let fullDistanceScreens: CGFloat = 3
+
+    /// Scroll-to-top start: the whole travel when it is short, otherwise a
+    /// jump to `fullDistanceScreens` viewports short of the target.
+    static func cappedFullDistanceStart(target: CGFloat, current: CGFloat,
+                                        visibleHeight: CGFloat) -> CGFloat {
+        let keep = visibleHeight * fullDistanceScreens
+        guard visibleHeight > 0, abs(target - current) > keep else { return current }
+        return target > current ? target - keep : target + keep
+    }
+
     static func spring(target: CGFloat, current: CGFloat,
                        visibleHeight: CGFloat) -> Spring {
         abs(target - current) > visibleHeight ? .fly : .ease

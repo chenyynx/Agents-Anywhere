@@ -884,10 +884,20 @@ final class TimelineAnchorDriver {
         // bottom in a single frame, which read as a teleport mid-scroll
         // (pp 2026-11-26; the mover log's content starts all showed
         // `position = target − 645`).
-        let preplaced = (fullDistance || contentMove)
-            ? current
-            : TimelineSpringFollow.preplacedOffset(
+        let preplaced: CGFloat
+        if contentMove {
+            preplaced = current
+        } else if fullDistance {
+            // The scroll-to-top shows travel, but not tens of thousands of
+            // points of it: b1927 flew 5k–38k pt through rows that had never
+            // been built, hitching up to 105 ms and showing blank frames.
+            // Keep the last few screens of the glide; beyond that, jump.
+            preplaced = TimelineSpringFollow.cappedFullDistanceStart(
                 target: target, current: current, visibleHeight: visible)
+        } else {
+            preplaced = TimelineSpringFollow.preplacedOffset(
+                target: target, current: current, visibleHeight: visible)
+        }
         if abs(preplaced - current) >= pixel {
             writeOffset(preplaced)
         }

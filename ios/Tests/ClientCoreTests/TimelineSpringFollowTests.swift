@@ -96,4 +96,18 @@ import Testing
             target: 100, position: 99.9, velocity: 100, dt: 1.0 / 60,
             displayScale: 3))
     }
+
+    // b1927: scroll-to-top flew 5k–38k pt through unbuilt rows.
+    @Test func scrollToTopKeepsOnlyTheLastScreensOfTheGlide() {
+        let visible: CGFloat = 700
+        // Short travel: the whole distance.
+        #expect(TimelineSpringFollow.cappedFullDistanceStart(
+            target: -113, current: 1_500, visibleHeight: visible) == 1_500)
+        // Long travel: jump to three screens short of the top.
+        #expect(TimelineSpringFollow.cappedFullDistanceStart(
+            target: -113, current: 38_000, visibleHeight: visible) == -113 + 2_100)
+        // Downward the same, mirrored.
+        #expect(TimelineSpringFollow.cappedFullDistanceStart(
+            target: 38_000, current: 0, visibleHeight: visible) == 38_000 - 2_100)
+    }
 }

@@ -82,6 +82,19 @@ final class TimelineCollectionController: UIViewController {
     /// Content offset when the page's anchor was taken; the apply re-pins
     /// only when the reader actually moved since then.
     private var historyBeginOffsetY: CGFloat?
+    /// Content height when the page request began; the settled page compares
+    /// against it to tell a thin page (folded steps) from a real one.
+    private var historyBeginContentHeight: CGFloat = 0
+    private var historyPageCycleOpen = false
+    /// A status-bar tap that arrived while a page request was in flight. The
+    /// page's apply re-pins the reader to its anchor, so starting the fly now
+    /// would be overwritten by the reanchor (b1927 08.523: the reader landed
+    /// on the new page's top, 6260 pt above what they were reading). It runs
+    /// once the page has settled.
+    private var pendingScrollToTop = false
+    /// The official spinner row's height (`TimelineCollectionOlderPromptRow`:
+    /// 8 + 20 + 8 pt).
+    private static let olderSpinnerHeight: CGFloat = 36
     private var historyAnchorOffsetIntoRow: CGFloat = 0
     /// The page's layout can keep correcting heights after the snapshot
     /// commits. During that short quiet window the reading anchor is still
@@ -517,6 +530,19 @@ final class TimelineCollectionController: UIViewController {
                     self.setFlightProbe(merged["spring"] == "fly")
                 } else if action == "arrived" || action == "stop" {
                     self.setFlightProbe(false)
+                    // The scroll-to-top fly is done (or cut off): the held
+                    // near-top shot gets its one re-check, after the arrival
+                    // has written its last offset. Judged a turn later: a
+                    // new fly replacing a running one reports `stop` first,
+                    // and that stop must not release the hold mid-air.
+                    if self.pagingPolicy.topFlyActive {
+                        DispatchQueue.main.async { [weak self] in
+                            guard let self, self.isViewLoaded,
+                                  self.anchorDriver?.state.motion != .flying,
+                                  self.pagingPolicy.endTopFly() else { return }
+                            self.maybeAutoLoadOlder(self.viewport)
+                        }
+                    }
                 }
                 if action == "scroll" {
                     // A coasting tick can fire 50 times a second; keep one
@@ -3131,6 +3157,8 @@ final class TimelineCollectionController: UIViewController {
         endHistoryAnchorSettling()
         requireNewBottomVisitForLatest()
         historyPagingTimeout?.cancel()
+        historyBeginContentHeight = layout.contentHeight
+        historyPageCycleOpen = true
         historyPaging = true
         historyPageArriving = false
         historyAnchorItemID = nil
@@ -3181,11 +3209,14 @@ final class TimelineCollectionController: UIViewController {
            let attributes = layout.attributes(for: requestedAnchor.0.itemID),
            requestedInto >= -viewport.visibleHeight,
            requestedInto <= attributes.frame.height + viewport.visibleHeight {
-            applyAnchor(item: requestedAnchor.0, rowID: anchorRowID, into: requestedInto)
+            applyAnchor(item: requestedAnchor.0, rowID: anchorRowID,
+                        into: restingTopAdjustedInto(itemID: requestedAnchor.0.itemID,
+                                                     top: top, into: requestedInto))
         } else if let fallback = anchor(at: top - inset.top),
                   let item = currentItems.first(where: { $0.itemID == fallback.id }) {
             applyAnchor(item: item, rowID: content?.rowIDs(in: item).first,
-                        into: fallback.offsetIntoRow)
+                        into: restingTopAdjustedInto(itemID: item.itemID, top: top,
+                                                     into: fallback.offsetIntoRow))
         } else {
             anchorDriver?.beginHistoryPaging()
             probeHistory("begin unresolved reqRow=\(anchorRowID ?? "-") "
@@ -3360,6 +3391,34 @@ final class TimelineCollectionController: UIViewController {
         historyPaging = false
         // Keep the row/offset for the settle window; `endHistoryAnchorSettling`
         // clears them. A page's last height corrections land after this call.
+        // A page that opens no settle window (no anchor) closes here; one that
+        // does closes when the window ends. Deferred one turn: the apply path
+        // calls `beginHistoryAnchorSettling` right after this.
+        DispatchQueue.main.async { [weak self] in self?.closeHistoryPageCycle() }
+    }
+
+    /// A reader resting on the list's top shows the 16 pt inset above the
+    /// first row, and the spinner row (0 pt until the request flips it on)
+    /// appears above that row. `anchor(at:)` clamps a point above the first
+    /// row to `into = 0`, so the paging anchor pinned the row's top to the
+    /// viewport top: the inset and the 36 pt spinner both went under the
+    /// navigation bar (user 2026-12-03 04:14, b1927). Keep what the reader
+    /// sees at the top: the inset as a negative offset, minus the spinner
+    /// about to appear.
+    private func restingTopAdjustedInto(itemID: String, top: CGFloat,
+                                        into: CGFloat) -> CGFloat {
+        guard TimelineTopSpinnerPlacement.enabled,
+              let first = currentItems.first(where: TimelineHistoryAnchorRows.isAnchorable),
+              first.itemID == itemID,
+              let attributes = layout.attributes(for: itemID),
+              top < attributes.frame.minY else { return into }
+        var adjusted = top - attributes.frame.minY
+        let spinnerHeight = currentItems.first == .olderPrompt
+            ? (layout.attributes(for: TimelineListItem.olderPrompt.itemID)?.frame.height ?? 0)
+            : 0
+        if spinnerHeight <= 0.5 { adjusted -= Self.olderSpinnerHeight }
+        probeHistory("begin restingTop item=\(itemID) into=\(into)->\(adjusted)")
+        return adjusted
     }
 
     /// Keep the reading anchor enforced for a short quiet window after the
@@ -3461,6 +3520,7 @@ final class TimelineCollectionController: UIViewController {
         historyAnchorOffsetIntoRow = 0
         historyAnchorSuccessor = nil
         scheduleBlankViewportCheck("historySettle")
+        closeHistoryPageCycle()
     }
 
     /// The adapter's prepend snapshot is the one that carries the page. The
@@ -3502,6 +3562,13 @@ final class TimelineCollectionController: UIViewController {
         if isHistoryPrependActive {
             deferOlderAutoLoad(reason: historyPaging ? "paging"
                 : historyAnchorSettling ? "settling" : "insertion")
+            return
+        }
+        if pagingPolicy.topFlyActive {
+            // The fly's arrival re-checks once (`endTopFly`); no retry timer.
+            ClientDiagnosticsLog.shared.record(
+                kind: "timeline.history.autoOlder", sessionID: diagnosticSessionID,
+                detail: ["action": "defer", "reason": "fly"])
             return
         }
         guard pagingPolicy.mayAutoLoadOlder(contentIsTallerThanViewport: true) else {
@@ -3697,14 +3764,24 @@ final class TimelineCollectionController: UIViewController {
     /// never arrives.
     func beginOpeningBottom(resetLanding: Bool = false) {
         if resetLanding { anchorDriver?.resetOpeningArrival() }
+        // Hold the near-top trigger until this landing is observed (or the
+        // bounded fallback expires): the first frames show an empty window at
+        // the top, and paging history there would replace the landing. Held
+        // before the suspended/unloaded early returns: b1927's cold opens
+        // fired at off=-113 within 70 ms of the first rows and only then
+        // landed (inferred: the request had parked behind one of them).
+        holdOlderAutoLoadForPlacement()
         if navigationSuspended {
             suspendedOpeningRequest = true
             return
         }
         guard collectionView != nil else { return }
-        // Hold the near-top trigger until this landing is observed (or the
-        // bounded fallback expires): the first frames show an empty window at
-        // the top, and paging history there would replace the landing.
+        anchorDriver?.requestEnd(animated: false)
+    }
+
+    /// A placement (opening landing or saved-anchor restore) owns the position;
+    /// the near-top trigger waits for it, at most 2 s.
+    func holdOlderAutoLoadForPlacement() {
         pagingPolicy.beginOpening()
         openingBottomDeadline?.cancel()
         openingBottomDeadline = Task { @MainActor [weak self] in
@@ -3712,7 +3789,16 @@ final class TimelineCollectionController: UIViewController {
             guard !Task.isCancelled else { return }
             self?.pagingPolicy.openingFallbackExpired()
         }
-        anchorDriver?.requestEnd(animated: false)
+    }
+
+    /// A restored anchor landed (or was abandoned): the reader is where the
+    /// placement put them, so the near-top band may be judged again.
+    func releaseOlderAutoLoadHold() {
+        openingBottomDeadline?.cancel()
+        openingBottomDeadline = nil
+        guard pagingPolicy.openingBottomPending else { return }
+        pagingPolicy.openingFallbackExpired()
+        if isViewLoaded { maybeAutoLoadOlder(viewport) }
     }
 
     /// The opening's bottom landing was observed; the near-top trigger may
@@ -4590,8 +4676,76 @@ extension TimelineCollectionController: UICollectionViewDelegate {
         onReaderScrollToTop?()
         // Official interception (`0x101a3cb14 → 0x101a3d838`): UIKit's own
         // scroll-to-top is refused; the anchor model owns the motion.
-        anchorDriver?.requestStart()
+        if historyPaging {
+            // The page's apply re-pins its anchor and would overwrite the
+            // fly; run the tap once the page settles.
+            pendingScrollToTop = true
+            ClientDiagnosticsLog.shared.record(
+                kind: "timeline.scrollToTop", sessionID: diagnosticSessionID,
+                detail: ["action": "queued", "reason": "paging"], dedupe: false)
+            return false
+        }
+        performScrollToTop()
         return false
+    }
+
+    /// The status-bar fly. A page settle still open would answer the next
+    /// content-height change with `enforceReadingPlacement`, which reads the
+    /// tap's `reading(first row)` placement as the page anchor and writes it
+    /// in one frame (b1927: 1305/5573/13334/6516/1537 → -113, each inside a
+    /// settle window). The tap is newer intent than the settle: end it first.
+    private func performScrollToTop() {
+        if historyAnchorSettling {
+            ClientDiagnosticsLog.shared.record(
+                kind: "timeline.scrollToTop", sessionID: diagnosticSessionID,
+                detail: ["action": "endSettle"], dedupe: false)
+            endHistoryAnchorSettling()
+        }
+        pagingPolicy.beginTopFly()
+        anchorDriver?.requestStart()
+        // Already at the top (or the tap was refused): nothing is flying, so
+        // the held shot must not wait for an arrival that never comes.
+        if anchorDriver?.state.motion != .flying, pagingPolicy.endTopFly() {
+            maybeAutoLoadOlder(viewport)
+        }
+    }
+
+    /// Runs a tap queued during a page request once the page is quiet.
+    private func flushPendingScrollToTop() {
+        guard pendingScrollToTop, !historyPaging, !historyAnchorSettling else { return }
+        pendingScrollToTop = false
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.isViewLoaded, !self.navigationSuspended,
+                  !self.historyPaging else { return }
+            self.performScrollToTop()
+        }
+    }
+
+    /// A page request has fully finished (applied and settled, or ended
+    /// without content). Queued taps run, and a thin page that left the
+    /// reader at the top chains the next load.
+    private func closeHistoryPageCycle() {
+        flushPendingScrollToTop()
+        guard historyPageCycleOpen, !historyPaging, !historyAnchorSettling else { return }
+        historyPageCycleOpen = false
+        guard isViewLoaded else { return }
+        let added = layout.contentHeight - historyBeginContentHeight
+        let nearTop = viewport.isMeasured
+            && viewport.offsetY + viewport.topInset <= Self.olderAutoLoadThreshold
+        let chained = pagingPolicy.noteHistoryPageSettled(
+            addedHeight: added, visibleHeight: viewport.visibleHeight,
+            readerStillNearTop: nearTop)
+        if chained {
+            ClientDiagnosticsLog.shared.record(
+                kind: "timeline.history.autoOlder", sessionID: diagnosticSessionID,
+                detail: ["action": "chain", "added": String(Int(added.rounded())),
+                         "n": String(pagingPolicy.thinPageChain)],
+                dedupe: false)
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.isViewLoaded else { return }
+                self.maybeAutoLoadOlder(self.viewport)
+            }
+        }
     }
 
 

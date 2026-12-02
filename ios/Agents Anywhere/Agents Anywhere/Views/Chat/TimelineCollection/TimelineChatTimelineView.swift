@@ -747,6 +747,11 @@ final class TimelineChatBridge: ObservableObject {
                 detail: ["pane": self.paneRole.rawValue, "item": anchor.itemID,
                          "offset": String(Int(anchor.offsetIntoRow.rounded()))])
             for attempt in 1...20 {
+                // The restore owns the position like the opening does: a
+                // cold window sits at the top until the anchor lands, and the
+                // near-top trigger fired there (b1927: off=-113 fire, then
+                // the restore landed at 15253).
+                self.controller?.holdOlderAutoLoadForPlacement()
                 if self.restoreLoadedAnchor(anchor) {
                     ClientDiagnosticsLog.shared.record(
                         kind: "timeline.anchor.restore",
@@ -755,6 +760,9 @@ final class TimelineChatBridge: ObservableObject {
                                  "item": anchor.itemID,
                                  "attempts": String(attempt)])
                     self.controller?.scheduleBlankViewportCheck("restore")
+                    DispatchQueue.main.async { [weak self] in
+                        self?.controller?.releaseOlderAutoLoadHold()
+                    }
                     return
                 }
                 // The anchor cannot land (row gone with the window, or the
@@ -767,6 +775,7 @@ final class TimelineChatBridge: ObservableObject {
                         kind: "timeline.anchor.restore.abandoned",
                         sessionID: self.model.session.id,
                         detail: ["pane": self.paneRole.rawValue, "reason": "reader"])
+                    self.controller?.releaseOlderAutoLoadHold()
                     return
                 }
                 try? await Task.sleep(for: .milliseconds(50))
@@ -776,6 +785,7 @@ final class TimelineChatBridge: ObservableObject {
                     kind: "timeline.anchor.restore.abandoned",
                     sessionID: self.model.session.id,
                     detail: ["pane": self.paneRole.rawValue, "reason": "reader"])
+                self.controller?.releaseOlderAutoLoadHold()
                 return
             }
             ClientDiagnosticsLog.shared.record(

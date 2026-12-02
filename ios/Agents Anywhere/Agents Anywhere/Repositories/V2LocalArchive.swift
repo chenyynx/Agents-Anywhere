@@ -60,6 +60,16 @@ nonisolated struct V2SessionArchive: Codable {
     /// footer's coverage rule still decides whether it may seal. Optional:
     /// archives written before this field existed decode without it.
     var state: V2RuntimeState? = nil
+    /// A turn in flight when the archive was written, kept apart from `state`
+    /// so nothing that trusts the archived state (the footer's saved open
+    /// state, the cold open's state read) ever reads it. A relaunch within
+    /// `liveStateRestoreWindow` restores it as stale facts, so the page comes
+    /// back in the pose the reader left it in until the open's live read
+    /// settles it (pp 2026-12-02: after a reinstall the live step row
+    /// settled first and the reply landed a moment later). Optional: archives
+    /// written before this field existed decode without it.
+    var liveState: V2RuntimeState? = nil
+    var liveStateSavedAt: Date? = nil
     var items: [JSONValue]
     let cursor: String
     var hasOlderItems: Bool
@@ -115,6 +125,10 @@ nonisolated struct V2SessionArchive: Codable {
         state = data.state.flatMap { state in
             guard state.status == .idle, state.error == nil else { return nil }
             return state
+        }
+        if let live = data.state, live.status.isTurnInFlight, live.error == nil {
+            liveState = live
+            liveStateSavedAt = Date()
         }
         items = data.items.map(\.raw); cursor = data.cursor
         hasOlderItems = data.hasOlderItems; hasNewerItems = data.hasNewerItems
@@ -178,6 +192,22 @@ nonisolated struct V2SessionArchive: Codable {
         return state
     }
 
+    /// How long an archived in-flight turn still describes what the reader
+    /// last saw. Matches the foreground keep window of the working row.
+    static let liveStateRestoreWindow: TimeInterval = 30 * 60
+
+    /// The in-flight state to show as stale until the open's live read, or
+    /// nil when it is too old or belongs to another runtime.
+    private func restorableLiveState(at date: Date) -> V2RuntimeState? {
+        guard let liveState, let liveStateSavedAt,
+              date.timeIntervalSince(liveStateSavedAt) < Self.liveStateRestoreWindow,
+              date >= liveStateSavedAt,
+              liveState.sessionId == session.id,
+              (liveState.runtimeId ?? liveState.runtime) == session.effectiveRuntimeId
+        else { return nil }
+        return liveState
+    }
+
     @MainActor func projection(maximumItems: Int, now: @escaping () -> Date = Date.init) throws -> V2SessionProjection {
         // Lossy, like every wire collection of items: a stored row that no
         // longer decodes (older payload missing a now-required field) is dropped
@@ -191,7 +221,8 @@ nonisolated struct V2SessionArchive: Codable {
 
     @MainActor func projection(items decoded: [V2TimelineItem], maximumItems: Int, now: @escaping () -> Date = Date.init) -> V2SessionProjection {
         let empty = V2RuntimeCapabilitySnapshot(revision: 0, capabilities: [])
-        let snapshot = V2SessionSnapshot(session: session, state: restorableState,
+        let snapshot = V2SessionSnapshot(session: session,
+            state: restorableState ?? restorableLiveState(at: now()),
             timeline: .init(items: decoded, nextSeq: V2SessionProjection.sequence(cursor), hasMore: hasOlderItems),
             approvals: [], notices: [], effectiveCapabilities: empty, runtimeCapabilities: empty,
             catalogs: [:], eventCursor: cursor, serverTime: "",

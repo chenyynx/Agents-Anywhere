@@ -513,6 +513,17 @@ import Testing
         }
         let inFlightArchive = V2SessionArchive(data: inFlight, model: repository.session(id: "session"))
         #expect(inFlightArchive.state == nil)
+        // It is kept apart as the pose the reader left: a relaunch soon after
+        // restores it as stale facts until the live read settles it, and an
+        // old one is dropped.
+        #expect(inFlightArchive.liveState?.status == .running)
+        let liveRestore = try inFlightArchive.projection(maximumItems: 100).data
+        #expect(liveRestore.state?.status == .running)
+        #expect(liveRestore.liveStateIsFresh == false)
+        let lateRestore = try inFlightArchive.projection(
+            maximumItems: 100,
+            now: { Date().addingTimeInterval(V2SessionArchive.liveStateRestoreWindow + 60) }).data
+        #expect(lateRestore.state == nil)
         repository.reset(); await store.close(removing: true)
     }
 }

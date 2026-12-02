@@ -717,6 +717,7 @@ final class TimelineCollectionController: UIViewController {
         applyPendingIfNeeded()
         handleContainerHeightChange()
         startAnchorDriverIfNeeded()
+        registerTopEdgeScrollView()
         scheduleVisibleCellFrameSync()
         probeFlightOverlapIfNeeded()
         // A layout pass this long inside a tab switch is the page's own
@@ -908,6 +909,89 @@ final class TimelineCollectionController: UIViewController {
         guard let pending = pendingApply else { return }
         pendingApply = nil
         apply(items: pending.items, animating: pending.animating)
+    }
+
+    // MARK: - Top scroll-edge registration (b1926)
+
+    /// The page the collection view registered itself on as the top-edge
+    /// content scroll view, and whether a newer page has since taken it.
+    private weak var topEdgeRegisteredPage: UIViewController?
+    private var topEdgeYielded = false
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        registerTopEdgeScrollView()
+    }
+
+    override func didMove(toParent parent: UIViewController?) {
+        super.didMove(toParent: parent)
+        if parent == nil {
+            unregisterTopEdgeScrollView()
+        } else {
+            registerTopEdgeScrollView()
+        }
+    }
+
+    /// The navigation bar's soft scroll-edge effect follows the page's
+    /// top-edge content scroll view. Left to UIKit's own inference it found
+    /// the collection view only on a navigation-bar layout pass after the
+    /// timeline mounted — the transcript mounts a frame after the page chrome
+    /// (b1923 deferred mount) and the outgoing page is released later — so
+    /// the first one or two frames showed the rows sharp under the bar and
+    /// then jumped to blurred (pp 2026-12-03). Registering the collection view
+    /// from its own first appearance/layout attaches the effect from the
+    /// first frame; it then fades in with the content like the rows do.
+    /// Newest page wins once; an outgoing page that finds another scroll view
+    /// registered yields instead of taking it back on a late layout pass.
+    /// Kill switch: `TimelineTopEdgeBlurEarly.enabled`.
+    private func registerTopEdgeScrollView(force: Bool = false) {
+        guard TimelineTopEdgeBlurEarly.enabled, isViewLoaded, !pageHidden,
+              view.window != nil, let collectionView else { return }
+        if !force {
+            if topEdgeYielded { return }
+            if let page = topEdgeRegisteredPage,
+               page.contentScrollView(for: .top) === collectionView { return }
+        }
+        guard let page = topEdgeNavigationPage() else { return }
+        let current = page.contentScrollView(for: .top)
+        if current === collectionView {
+            topEdgeRegisteredPage = page
+            topEdgeYielded = false
+            return
+        }
+        if !force, topEdgeRegisteredPage === page, current != nil {
+            // Another page took this navigation host over after us.
+            topEdgeYielded = true
+            return
+        }
+        topEdgeRegisteredPage = page
+        topEdgeYielded = false
+        page.setContentScrollView(collectionView, for: .top)
+    }
+
+    private func unregisterTopEdgeScrollView() {
+        defer {
+            topEdgeRegisteredPage = nil
+            topEdgeYielded = false
+        }
+        // Never clear a newer page's registration.
+        guard let page = topEdgeRegisteredPage, let collectionView,
+              page.contentScrollView(for: .top) === collectionView else { return }
+        page.setContentScrollView(nil, for: .top)
+    }
+
+    /// The view controller the navigation stack shows for this page: the
+    /// ancestor whose parent is the navigation controller, and only while it
+    /// is the top of that stack.
+    private func topEdgeNavigationPage() -> UIViewController? {
+        var ancestor = parent
+        while let current = ancestor {
+            if let navigation = current.parent as? UINavigationController {
+                return navigation.topViewController === current ? current : nil
+            }
+            ancestor = current.parent
+        }
+        return nil
     }
 
     override func viewSafeAreaInsetsDidChange() {
@@ -3865,6 +3949,8 @@ final class TimelineCollectionController: UIViewController {
                      "pending": pendingApply == nil ? "0" : "1",
                      "deferredReload": reloadDeferred ? "1" : "0"])
         guard !hidden else { return }
+        // b1926: a page coming back on screen owns its bar's edge effect again.
+        registerTopEdgeScrollView(force: true)
         // Returning: `shellTabTransitioning` still parks through
         // `navigationSuspended` and its settle edge flushes. This watchdog
         // bounds a missed edge at 0.5 s. The parked work is one coalesced
@@ -4396,6 +4482,18 @@ extension TimelineCollectionController: UICollectionViewDataSourcePrefetching {
 
     func collectionView(_ collectionView: UICollectionView,
                         cancelPrefetchingForItemsAt indexPaths: [IndexPath]) {}
+}
+
+/// Kill switch for registering the collection view as its page's top-edge
+/// content scroll view from its first appearance (b1926), so the navigation
+/// bar's soft scroll-edge blur is attached on the first frame instead of one
+/// or two frames late.
+/// `defaults write <bundle> TimelineTopEdgeBlurEarly.enabled -bool NO`
+/// restores UIKit's own inference.
+enum TimelineTopEdgeBlurEarly {
+    static var enabled: Bool {
+        UserDefaults.standard.object(forKey: "TimelineTopEdgeBlurEarly.enabled") as? Bool ?? true
+    }
 }
 
 /// Kill switch for keeping the request-time history anchor across the page

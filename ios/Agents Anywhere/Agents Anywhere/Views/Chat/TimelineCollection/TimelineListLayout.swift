@@ -810,8 +810,9 @@ final class TimelineListLayout: UICollectionViewLayout {
         }
         // The adjustment lands in the next layout pass; read the offset the
         // reader actually got once that pass ran.
+        let pending = detail
         DispatchQueue.main.async { [weak collectionView] in
-            var line = detail
+            var line = pending
             line["offsetAfter"] = collectionView.map {
                 String(format: "%.2f", $0.contentOffset.y)
             } ?? "-"

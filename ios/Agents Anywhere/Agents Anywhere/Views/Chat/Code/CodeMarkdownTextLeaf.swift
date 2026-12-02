@@ -1010,10 +1010,16 @@ nonisolated extension DynamicTypeSize {
 #endif
 
 
-/// Parsed Code-page documents shared across leaves, keyed by the full text and
-/// everything else the build reads (typography revision, Dynamic Type
-/// category, incremental switch). Small LRU: it only has to cover the replies
-/// a reader scrolls past and back to.
+/// Parsed Code-page documents shared across leaves and the height measurer,
+/// keyed by the full text and everything else the build reads (typography
+/// revision, Dynamic Type category, incremental switch).
+///
+/// b1920: a 48-entry LRU missed on nearly every landing of a long session
+/// (cPx7 1867 rows, SI8t 3000 rows), so `measureSynchronously` re-parsed
+/// replies (`AssistantMarkdownDocumentParser.make`, `GitDirectiveParser`) on
+/// the drawer-close frame. The share is now bounded by total text length so
+/// the last few sessions stay parsed; it empties on a memory warning.
+/// `CodeMeasureCaches.enabled = NO` restores the old 48-entry bound.
 @MainActor
 enum CodeMarkdownDocumentShare {
     struct Key: Hashable {
@@ -1026,13 +1032,23 @@ enum CodeMarkdownDocumentShare {
         let text: String
         let key: Key
         let document: AssistantMarkdownDocument
+        let cost: Int
+        var lastUse: UInt64
     }
 
-    private static let capacity = 48
+    private static let legacyCapacity = 48
+    /// Upper bound on entries, so a session of tiny replies cannot grow the
+    /// dictionary without limit.
+    private static let entryCapacity = 4096
+    /// Total UTF-16 length of the shared texts (about 3 MB of text; the
+    /// parsed documents are a small multiple of it).
+    private static let costBudget = 1_500_000
     /// Texts shorter than this are cheap to parse and would only churn the LRU.
     private static let minimumLength = 64
     private static var entries: [Int: Entry] = [:]
-    private static var order: [Int] = []
+    private static var totalCost = 0
+    private static var tick: UInt64 = 0
+    private static var observesMemoryWarnings = false
 
     private static func slot(_ text: String, _ key: Key) -> Int {
         var hasher = Hasher()
@@ -1044,21 +1060,54 @@ enum CodeMarkdownDocumentShare {
     static func document(text: String, key: Key) -> AssistantMarkdownDocument? {
         guard text.utf16.count >= minimumLength else { return nil }
         let id = slot(text, key)
-        guard let entry = entries[id], entry.key == key, entry.text == text else { return nil }
-        if let index = order.firstIndex(of: id) {
-            order.remove(at: index)
-            order.append(id)
-        }
+        guard var entry = entries[id], entry.key == key, entry.text == text else { return nil }
+        tick &+= 1
+        entry.lastUse = tick
+        entries[id] = entry
         return entry.document
     }
 
     static func store(_ document: AssistantMarkdownDocument, text: String, key: Key) {
-        guard text.utf16.count >= minimumLength else { return }
+        let cost = text.utf16.count
+        guard cost >= minimumLength else { return }
+        observeMemoryWarningsIfNeeded()
         let id = slot(text, key)
-        if entries[id] == nil { order.append(id) }
-        entries[id] = Entry(text: text, key: key, document: document)
-        while order.count > capacity {
-            entries[order.removeFirst()] = nil
+        tick &+= 1
+        if let old = entries[id] { totalCost -= old.cost }
+        entries[id] = Entry(text: text, key: key, document: document,
+                            cost: cost, lastUse: tick)
+        totalCost += cost
+        trim()
+    }
+
+    static func removeAll() {
+        entries.removeAll()
+        totalCost = 0
+    }
+
+    /// Drops the least recently used quarter in one pass when over a bound,
+    /// so a lookup never walks the whole share.
+    private static func trim() {
+        let countLimit = CodeMeasureCaches.enabled ? entryCapacity : legacyCapacity
+        let costLimit = CodeMeasureCaches.enabled ? costBudget : Int.max
+        guard entries.count > countLimit || totalCost > costLimit else { return }
+        let sorted = entries.sorted { $0.value.lastUse < $1.value.lastUse }
+        let countTarget = CodeMeasureCaches.enabled ? countLimit * 3 / 4 : countLimit
+        let costTarget = CodeMeasureCaches.enabled ? costLimit / 4 * 3 : costLimit
+        for (id, entry) in sorted {
+            guard entries.count > countTarget || totalCost > costTarget else { break }
+            entries[id] = nil
+            totalCost -= entry.cost
+        }
+    }
+
+    private static func observeMemoryWarningsIfNeeded() {
+        guard !observesMemoryWarnings else { return }
+        observesMemoryWarnings = true
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification,
+            object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { removeAll() }
         }
     }
 }

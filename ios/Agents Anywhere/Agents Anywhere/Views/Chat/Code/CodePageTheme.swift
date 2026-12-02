@@ -868,6 +868,32 @@ nonisolated enum CodePageTheme {
     @MainActor
     static func codePageTypography(base: TimelineTypographySnapshot,
                                    traits: UITraitCollection?) -> TimelineTypographySnapshot {
+        // `UIFontMetrics.scaledValue(for:compatibleWith:)` reads only the
+        // content size category, so (base, category) fully determines the
+        // result. b1920: `TimelineListLayout.prepare` called this once per
+        // item (23 ms per prepare on a 3000-row session). A nil trait
+        // collection resolves against the current environment and stays
+        // uncached.
+        guard CodeMeasureCaches.enabled, let category = traits?.preferredContentSizeCategory else {
+            return resolveCodePageTypography(base: base, traits: traits)
+        }
+        if let memo = codePageTypographyMemo, memo.category == category, memo.base == base {
+            return memo.resolved
+        }
+        let resolved = resolveCodePageTypography(base: base, traits: traits)
+        codePageTypographyMemo = (base, category, resolved)
+        return resolved
+    }
+
+    /// Last resolved scale; the app shows one base and one category at a time.
+    @MainActor
+    private static var codePageTypographyMemo: (base: TimelineTypographySnapshot,
+                                                category: UIContentSizeCategory,
+                                                resolved: TimelineTypographySnapshot)?
+
+    @MainActor
+    private static func resolveCodePageTypography(base: TimelineTypographySnapshot,
+                                                  traits: UITraitCollection?) -> TimelineTypographySnapshot {
         let bodyMetrics = UIFontMetrics(forTextStyle: .body)
         let bodySize = bodyMetrics.scaledValue(
             for: markdownBodySize, compatibleWith: traits)

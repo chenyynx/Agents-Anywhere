@@ -15,6 +15,37 @@ enum MarkdownFontFactory {
 
     static func font(name: String?, size: CGFloat, weight: CGFloat) -> UIFont {
         let size = max(1, size)
+        guard CodeMeasureCaches.enabled else { return makeFont(name: name, size: size, weight: weight) }
+        let key = FontKey(name: name, size: size, weight: weight)
+        fontLock.lock()
+        if let cached = fontMemo[key] {
+            fontLock.unlock()
+            return cached
+        }
+        fontLock.unlock()
+        // `UIFont` is immutable and thread-safe; a race only builds one twice.
+        let font = makeFont(name: name, size: size, weight: weight)
+        fontLock.lock()
+        // The key space is a handful of faces × Dynamic Type steps; the bound
+        // only guards against a caller sweeping sizes.
+        if fontMemo.count >= 512 { fontMemo.removeAll(keepingCapacity: true) }
+        fontMemo[key] = font
+        fontLock.unlock()
+        return font
+    }
+
+    nonisolated private struct FontKey: Hashable {
+        let name: String?
+        let size: CGFloat
+        let weight: CGFloat
+    }
+
+    /// b1920 stacks: every `codePageTypography`/markdown build created a new
+    /// variable-font descriptor (`kCTFontVariationAttribute`) and `UIFont`.
+    private static let fontLock = NSLock()
+    nonisolated(unsafe) private static var fontMemo: [FontKey: UIFont] = [:]
+
+    private static func makeFont(name: String?, size: CGFloat, weight: CGFloat) -> UIFont {
         guard let name, let base = UIFont(name: name, size: size) else {
             return UIFont.systemFont(ofSize: size, weight: uiWeight(weight))
         }

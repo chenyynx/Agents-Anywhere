@@ -371,7 +371,9 @@ def test_consent_page_guards_double_submit(api):
     page = client.get("/api/v2/oauth/authorize", params=params)
     assert page.status_code == 200
     assert "data-busy-label" in page.text
-    assert "script-src 'nonce-" in page.headers["content-security-policy"]
+    csp = page.headers["content-security-policy"]
+    assert "script-src 'nonce-" in csp
+    assert "form-action 'self' http://127.0.0.1:12345" in csp
 
 
 def test_legacy_2025_session_and_tools_list(api):

@@ -76,7 +76,7 @@ def _authorize(
     }
     response = client.get("/api/v2/oauth/authorize", params=params)
     assert response.status_code == 200
-    assert "登录 Agents Anywhere" in response.text
+    assert "登录以授权" in response.text
     tx = re.search(r'name="tx" value="([^"]+)"', response.text).group(1)
 
     response = client.post(
@@ -84,7 +84,7 @@ def _authorize(
         data={"tx": tx, "email": "owner@example.com", "password": "secret"},
     )
     assert response.status_code == 200
-    assert "<h1>授权" in response.text
+    assert "请求访问你的 Wiki" in response.text
     tx = re.search(r'name="tx" value="([^"]+)"', response.text).group(1)
 
     form: dict[str, object] = {"tx": tx, "decision": "allow", "vault_ids": vault_ids or []}
@@ -95,7 +95,7 @@ def _authorize(
     response = client.post(
         "/api/v2/oauth/authorize/decision", data=form, follow_redirects=False
     )
-    assert response.status_code == 307, response.text
+    assert response.status_code == 303, response.text
     location = response.headers["location"]
     code = re.search(r"code=([^&]+)", location).group(1)
     return {"code": code, "verifier": verifier}

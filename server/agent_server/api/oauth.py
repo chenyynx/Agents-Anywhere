@@ -293,7 +293,12 @@ async def oauth_authorize_decision(
     if parsed.state is not None:
         params["state"] = parsed.state
     separator = "&" if "?" in parsed.redirect_uri else "?"
-    return RedirectResponse(f"{parsed.redirect_uri}{separator}{urlencode(params)}")
+    # 303 switches the browser to GET for the client's callback. A 307 would
+    # replay the consent POST to grok.com and the client UI would appear to
+    # hang even though the code was issued.
+    return RedirectResponse(
+        f"{parsed.redirect_uri}{separator}{urlencode(params)}", status_code=303
+    )
 
 
 @router.post("/oauth/authorize", response_model=OAuthAuthorizeResponse)

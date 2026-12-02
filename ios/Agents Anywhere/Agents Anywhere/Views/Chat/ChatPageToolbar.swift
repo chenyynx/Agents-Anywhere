@@ -45,55 +45,72 @@ struct ChatPageToolbar: ViewModifier {
     var showsMenuButton = true
 
     func body(content: Content) -> some View {
+        // Split into small typed pieces: Xcode 26.3's type checker timed out on
+        // the single chained expression (CI run 46983632921, 2026-12-03).
         content
             .navigationTitle(title)
-            .navigationSubtitle(alignsTitleLeading ? "" : subtitle ?? "")
+            .navigationSubtitle(navigationSubtitleText)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar(.visible, for: .navigationBar)
             .toolbar(removing: .sidebarToggle)
-            .toolbar {
-                if showsMenuButton {
-                    ToolbarItem(placement: .topBarLeading) {
-                        Button(action: onMenu) { SidebarMenuIcon() }
-                            .accessibilityLabel(String(localized: "打开侧栏"))
-                    }
-                }
-                if let leadingTitle {
-                    // A Menu in `.principal` gets a second settle from iOS 26
-                    // when it dismisses; the leading slot has no such layout
-                    // step, so the title stays put across vault switches.
-                    ToolbarItem(placement: .topBarLeading) {
-                        leadingTitle
-                    }
-                    .sharedBackgroundVisibility(.hidden)
-                } else if alignsTitleLeading {
-                    // Use the title region's available width. A leading bar
-                    // item is sized as a control and can collapse to its minimum
-                    // width even when there is space between the buttons.
-                    ToolbarItem(placement: .principal) {
-                        VStack(alignment: .leading, spacing: 1) {
-                            ChatToolbarTitle(title: title)
-                                .modifier(StatusShimmer(active: status?.isGlow == true))
-                                .accessibilityAddTraits(.isHeader)
-                            if subtitle != nil || status != nil {
-                                ChatToolbarSubtitle(subtitle: subtitle, status: status)
-                            }
-                        }
-                        .multilineTextAlignment(.leading)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .sharedBackgroundVisibility(.hidden)
-                } else if subtitle != nil || status != nil {
-                    ToolbarItem(placement: .subtitle) {
-                        ChatToolbarSubtitle(subtitle: subtitle, status: status)
-                    }
-                }
-            }
+            .toolbar { toolbarItems }
             // iOS 26 centers a `.principal` item; the editor role lays the title and
             // subtitle out leading, which is the alignment this header contract wants.
             // (SO 79691737 answer 3 — principal + .toolbarRole(.editor), no back-pop
             // artifact, unlike the fixedSize/topBarLeading workaround.)
-            .toolbarRole(alignsTitleLeading && leadingTitle == nil ? .editor : .automatic)
+            .toolbarRole(toolbarRoleValue)
+    }
+
+    private var navigationSubtitleText: String {
+        alignsTitleLeading ? "" : (subtitle ?? "")
+    }
+
+    private var toolbarRoleValue: ToolbarRole {
+        alignsTitleLeading && leadingTitle == nil ? .editor : .automatic
+    }
+
+    @ToolbarContentBuilder
+    private var toolbarItems: some ToolbarContent {
+        if showsMenuButton {
+            ToolbarItem(placement: .topBarLeading) {
+                Button(action: onMenu) { SidebarMenuIcon() }
+                    .accessibilityLabel(String(localized: "打开侧栏"))
+            }
+        }
+        if let leadingTitle {
+            // A Menu in `.principal` gets a second settle from iOS 26
+            // when it dismisses; the leading slot has no such layout
+            // step, so the title stays put across vault switches.
+            ToolbarItem(placement: .topBarLeading) {
+                leadingTitle
+            }
+            .sharedBackgroundVisibility(.hidden)
+        } else if alignsTitleLeading {
+            // Use the title region's available width. A leading bar
+            // item is sized as a control and can collapse to its minimum
+            // width even when there is space between the buttons.
+            ToolbarItem(placement: .principal) {
+                leadingAlignedTitle
+            }
+            .sharedBackgroundVisibility(.hidden)
+        } else if subtitle != nil || status != nil {
+            ToolbarItem(placement: .subtitle) {
+                ChatToolbarSubtitle(subtitle: subtitle, status: status)
+            }
+        }
+    }
+
+    private var leadingAlignedTitle: some View {
+        VStack(alignment: .leading, spacing: 1) {
+            ChatToolbarTitle(title: title)
+                .modifier(StatusShimmer(active: status?.isGlow == true))
+                .accessibilityAddTraits(.isHeader)
+            if subtitle != nil || status != nil {
+                ChatToolbarSubtitle(subtitle: subtitle, status: status)
+            }
+        }
+        .multilineTextAlignment(.leading)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 

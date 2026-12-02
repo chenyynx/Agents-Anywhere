@@ -130,7 +130,39 @@ struct CodeMarkdownTextLeaf: UIViewRepresentable {
             return nil
         }
         if coordinator.lastParsedText == text { return coordinator.document }
+        // Only a leaf's first document goes into the shared cache: that is the
+        // scroll-in case. A streaming leaf builds a new document every batch,
+        // and storing each partial text would only evict finished replies.
+        let isFirstDocument = coordinator.lastParsedText.isEmpty
         coordinator.lastParsedText = text
+
+        // A cell that scrolls back in gets a fresh coordinator and used to
+        // parse the whole reply again (parser + GitDirectiveParser + font
+        // lookups, b1909 scroll stacks). A finished reply's document is
+        // immutable, so one parse can serve every leaf showing the same text;
+        // sharing it also keeps the attributed strings' identity, which is what
+        // the text-height memo keys on. The leaf rebuilds its stack for a
+        // shared document, and the next builder batch rebuilds again, because
+        // the builder never saw this text.
+        let shareKey = CodeMarkdownDocumentShare.Key(
+            revision: metrics.revision, category: category,
+            incremental: CodeStreamingIncremental.enabled)
+        if let shared = CodeMarkdownDocumentShare.document(text: text, key: shareKey) {
+            coordinator.builder?.reset()
+            coordinator.lastBuilderGeneration = -1
+            coordinator.generation &+= 1
+            return installDocument(shared, in: coordinator)
+        }
+        let built = buildDocument(in: coordinator, metrics: metrics, category: category)
+        if isFirstDocument, let built {
+            CodeMarkdownDocumentShare.store(built, text: text, key: shareKey)
+        }
+        return built
+    }
+
+    private func buildDocument(in coordinator: Coordinator,
+                               metrics: TimelineTypographySnapshot,
+                               category: UIContentSizeCategory) -> AssistantMarkdownDocument? {
 
         guard CodeStreamingIncremental.enabled else {
             return fullDocument(
@@ -975,3 +1007,57 @@ nonisolated extension DynamicTypeSize {
     }
 }
 #endif
+
+
+/// Parsed Code-page documents shared across leaves, keyed by the full text and
+/// everything else the build reads (typography revision, Dynamic Type
+/// category, incremental switch). Small LRU: it only has to cover the replies
+/// a reader scrolls past and back to.
+@MainActor
+enum CodeMarkdownDocumentShare {
+    struct Key: Hashable {
+        let revision: Int
+        let category: UIContentSizeCategory
+        let incremental: Bool
+    }
+
+    private struct Entry {
+        let text: String
+        let key: Key
+        let document: AssistantMarkdownDocument
+    }
+
+    private static let capacity = 48
+    /// Texts shorter than this are cheap to parse and would only churn the LRU.
+    private static let minimumLength = 64
+    private static var entries: [Int: Entry] = [:]
+    private static var order: [Int] = []
+
+    private static func slot(_ text: String, _ key: Key) -> Int {
+        var hasher = Hasher()
+        hasher.combine(text)
+        hasher.combine(key)
+        return hasher.finalize()
+    }
+
+    static func document(text: String, key: Key) -> AssistantMarkdownDocument? {
+        guard text.utf16.count >= minimumLength else { return nil }
+        let id = slot(text, key)
+        guard let entry = entries[id], entry.key == key, entry.text == text else { return nil }
+        if let index = order.firstIndex(of: id) {
+            order.remove(at: index)
+            order.append(id)
+        }
+        return entry.document
+    }
+
+    static func store(_ document: AssistantMarkdownDocument, text: String, key: Key) {
+        guard text.utf16.count >= minimumLength else { return }
+        let id = slot(text, key)
+        if entries[id] == nil { order.append(id) }
+        entries[id] = Entry(text: text, key: key, document: document)
+        while order.count > capacity {
+            entries[order.removeFirst()] = nil
+        }
+    }
+}

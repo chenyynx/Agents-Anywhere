@@ -4298,6 +4298,10 @@ private struct TimelineCollectionTailRow: View {
     /// bottom-pinned page drops by one bubble height (device 2026-11-14).
     /// The rule mirrors `SessionTimelinePresentation.isEchoed`.
     private var visibleQueueItems: [V2QueuedMessage] {
+        // `snapshot` is outside Observation; this body is a SwiftUI view, so
+        // it depends on the flush revision instead (one dependency, bumped on
+        // every row write) rather than on each of ~1,700 rows' `value`.
+        _ = model.timeline.flushRevision
         let echoed = Set(model.timeline.rows.compactMap { row -> String? in
             guard row.snapshot.role == .user else { return nil }
             return row.snapshot.source["clientMessageId"]?.stringValue

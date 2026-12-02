@@ -67,9 +67,11 @@ import Testing
         policy.readerMoved()
         policy.beginTopFly()
         #expect(!policy.mayAutoLoadOlder(contentIsTallerThanViewport: true))
-        #expect(policy.endTopFly())
+        let r1 = policy.endTopFly()
+        #expect(r1)
         #expect(policy.mayAutoLoadOlder(contentIsTallerThanViewport: true))
-        #expect(!policy.endTopFly())
+        let r2 = policy.endTopFly()
+        #expect(!r2)
     }
 
     // b1927: three step-only pages added 0 pt; the reader sat at the top
@@ -78,28 +80,33 @@ import Testing
         var policy = TimelinePagingPolicy()
         for _ in 0..<TimelinePagingPolicy.thinPageChainLimit {
             policy.didAutoLoadOlder()
-            #expect(policy.noteHistoryPageSettled(addedHeight: 0, visibleHeight: 700,
-                                                  readerStillNearTop: true))
+            let r3 = policy.noteHistoryPageSettled(addedHeight: 0, visibleHeight: 700,
+                                                  readerStillNearTop: true)
+            #expect(r3)
             #expect(policy.mayAutoLoadOlder(contentIsTallerThanViewport: true))
         }
         policy.didAutoLoadOlder()
-        #expect(!policy.noteHistoryPageSettled(addedHeight: 0, visibleHeight: 700,
-                                               readerStillNearTop: true))
+        let r4 = policy.noteHistoryPageSettled(addedHeight: 0, visibleHeight: 700,
+                                               readerStillNearTop: true)
+        #expect(!r4)
         #expect(!policy.mayAutoLoadOlder(contentIsTallerThanViewport: true))
         // A gesture starts a fresh chain.
         policy.readerMoved()
         policy.didAutoLoadOlder()
-        #expect(policy.noteHistoryPageSettled(addedHeight: 0, visibleHeight: 700,
-                                              readerStillNearTop: true))
+        let r5 = policy.noteHistoryPageSettled(addedHeight: 0, visibleHeight: 700,
+                                              readerStillNearTop: true)
+        #expect(r5)
     }
 
     @Test func aFullPageOrAReaderAwayFromTheTopDoesNotChain() {
         var policy = TimelinePagingPolicy()
         policy.didAutoLoadOlder()
-        #expect(!policy.noteHistoryPageSettled(addedHeight: 900, visibleHeight: 700,
-                                               readerStillNearTop: true))
-        #expect(!policy.noteHistoryPageSettled(addedHeight: 0, visibleHeight: 700,
-                                               readerStillNearTop: false))
+        let r6 = policy.noteHistoryPageSettled(addedHeight: 900, visibleHeight: 700,
+                                               readerStillNearTop: true)
+        #expect(!r6)
+        let r7 = policy.noteHistoryPageSettled(addedHeight: 0, visibleHeight: 700,
+                                               readerStillNearTop: false)
+        #expect(!r7)
         #expect(!policy.mayAutoLoadOlder(contentIsTallerThanViewport: true))
     }
 }

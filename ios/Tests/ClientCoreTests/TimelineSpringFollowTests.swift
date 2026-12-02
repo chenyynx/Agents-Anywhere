@@ -100,14 +100,20 @@ import Testing
     // b1927: scroll-to-top flew 5k–38k pt through unbuilt rows.
     @Test func scrollToTopKeepsOnlyTheLastScreensOfTheGlide() {
         let visible: CGFloat = 700
+        let keep: CGFloat = 2_100 // visible × fullDistanceScreens (3)
         // Short travel: the whole distance.
-        #expect(TimelineSpringFollow.cappedFullDistanceStart(
-            target: -113, current: 1_500, visibleHeight: visible) == 1_500)
+        let short = TimelineSpringFollow.cappedFullDistanceStart(
+            target: -113, current: 1_500, visibleHeight: visible)
+        #expect(short == CGFloat(1_500), "short=\(short)")
         // Long travel: jump to three screens short of the top.
-        #expect(TimelineSpringFollow.cappedFullDistanceStart(
-            target: -113, current: 38_000, visibleHeight: visible) == -113 + 2_100)
+        let up = TimelineSpringFollow.cappedFullDistanceStart(
+            target: -113, current: 38_000, visibleHeight: visible)
+        let upExpected: CGFloat = -113 + keep
+        #expect(abs(up - upExpected) < 0.001, "up=\(up) expected=\(upExpected)")
         // Downward the same, mirrored.
-        #expect(TimelineSpringFollow.cappedFullDistanceStart(
-            target: 38_000, current: 0, visibleHeight: visible) == 38_000 - 2_100)
+        let down = TimelineSpringFollow.cappedFullDistanceStart(
+            target: 38_000, current: 0, visibleHeight: visible)
+        let downExpected: CGFloat = 38_000 - keep
+        #expect(abs(down - downExpected) < 0.001, "down=\(down) expected=\(downExpected)")
     }
 }

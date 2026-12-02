@@ -357,7 +357,7 @@ private enum Bake {
         c.setLineCap(.round)
         let rr = R0 * 0.86
         for k in 0...24 {   // the bright edge arc on the upper left (from 189° to 297°)
-            let a = Double.pi * (1.05 + 0.6 * Double(k) / 24), p = CGPoint(x: 36 + cos(a) * rr, y: 36 + sin(a) * rr)
+            let a = CGFloat.pi * (1.05 + 0.6 * CGFloat(k) / 24), p = CGPoint(x: 36 + cos(a) * rr, y: 36 + sin(a) * rr)
             k == 0 ? c.move(to: p) : c.addLine(to: p)
         }
         c.strokePath()
@@ -660,7 +660,10 @@ final class WikiGraphSim: ObservableObject {
             }
             var seen = Set<Int>()
             for i in ids {
-                let near = ids.map { j in (j, (rx[j] - rx[i]) * (rx[j] - rx[i]) + (ry[j] - ry[i]) * (ry[j] - ry[i])) }
+                let near = ids.map { j -> (Int, Double) in
+                    let ex: Double = rx[j] - rx[i], ey: Double = ry[j] - ry[i]
+                    return (j, ex * ex + ey * ey)
+                }
                     .sorted { $0.1 < $1.1 }.dropFirst().prefix(3)
                 for (j, d2) in near where i < j || !seen.contains(j * 100_000 + i) {
                     seen.insert(i * 100_000 + j); addEdge(i, j, sqrt(d2), 0, 0)

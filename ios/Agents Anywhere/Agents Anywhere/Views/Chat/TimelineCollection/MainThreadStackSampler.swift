@@ -57,6 +57,7 @@ nonisolated final class MainThreadStackSampler: @unchecked Sendable {
     /// The app image name dladdr reports; our symbols keep their names in the
     /// Release build because probe builds disable stripping.
     private static let appImagePrefix = "Agents Anywhere`"
+    private static let mainLabel = "Agents Anywhere`main"
 
     // MARK: - Shared state (guarded by `lock`)
 
@@ -663,11 +664,15 @@ nonisolated final class MainThreadStackSampler: @unchecked Sendable {
                             hitches: [(at: TimeInterval, ms: Int)]) -> [String] {
         guard !hitches.isEmpty else { return [] }
         var lines: [String] = []
+        var symbolCache: [UInt64: String] = [:]
         for hitch in hitches.sorted(by: { $0.ms > $1.ms }).prefix(5) {
-            let low = hitch.at - Double(hitch.ms) / 1000 - 0.003
-            let high = hitch.at + 0.003
+            // `at` is the gap's start (the last tick before it); b1908 read
+            // the stretch before the gap instead.
+            let low = hitch.at - 0.003
+            let high = hitch.at + Double(hitch.ms) / 1000 + 0.003
             var apps: [String: Int] = [:]
             var leaves: [String: Int] = [:]
+            var busyStacks: [UInt64: (count: Int, index: Int)] = [:]
             var total = 0
             var idle = 0
             for index in 0..<aggregate.sampleTimes.count {
@@ -675,6 +680,11 @@ nonisolated final class MainThreadStackSampler: @unchecked Sendable {
                 guard time >= low, time <= high else { continue }
                 total += 1
                 let app = aggregate.sampleAppLabels[index]
+                if !(app.isEmpty && Self.isWaitLeaf(aggregate.sampleLeafLabels[index])) {
+                    let hash = aggregate.sampleHashes[index]
+                    let seen = busyStacks[hash]
+                    busyStacks[hash] = (count: (seen?.count ?? 0) + 1, index: seen?.index ?? index)
+                }
                 if !app.isEmpty {
                     apps[app, default: 0] += 1
                 } else if Self.isWaitLeaf(aggregate.sampleLeafLabels[index]) {
@@ -693,6 +703,17 @@ nonisolated final class MainThreadStackSampler: @unchecked Sendable {
                 line += " leaf=\(top.value)/\(busy) \(Self.shortLabel(top.key))"
             }
             lines.append(line)
+            // The busy stacks inside this gap, whole: system frames are
+            // redacted, so the chain of what survives is the evidence.
+            for (rank, entry) in busyStacks.values.sorted(by: { $0.count > $1.count })
+                .prefix(2).enumerated() {
+                let start = Int(sampleStarts[entry.index])
+                let depth = Int(sampleDepths[entry.index])
+                lines.append("MHS #\(rank + 1) \(entry.count)/\(busy)")
+                for offset in 0..<min(depth, Self.reportedFrames + 6) {
+                    lines.append("  \(symbolize(frames[start + offset], cache: &symbolCache))")
+                }
+            }
         }
         return lines
     }
@@ -725,7 +746,10 @@ nonisolated final class MainThreadStackSampler: @unchecked Sendable {
                           cache: inout [UInt64: String]) -> String? {
         for offset in 0..<depth {
             let text = label(frames[start + offset], cache: &cache)
-            if text.hasPrefix(Self.appImagePrefix) { return text }
+            // Every main-thread stack bottoms out in our `main`; counting it
+            // as an app frame hid every run-loop wait (b1908: idle=0.0% in
+            // every report, the parked `mach_msg` stack ranked MT #1/MR #1).
+            if text.hasPrefix(Self.appImagePrefix), text != Self.mainLabel { return text }
         }
         return nil
     }

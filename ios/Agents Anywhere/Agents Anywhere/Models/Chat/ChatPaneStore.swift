@@ -28,6 +28,10 @@ final class ChatPaneStore {
     private var services: V2ClientServices?
     private var models: [V2SessionID: SessionChatModel] = [:]
     private var order: [V2SessionID] = []
+    /// b1923: panes `retain` dropped, released after the drawer settles so
+    /// their teardown (timeline, live run) stays out of the tap's frame.
+    private var parked: [SessionChatModel] = []
+    private var releaseScheduled = false
     /// The chat root plus a device stack session are the working set; a small
     /// cache covers the transient overlap while one of them is replaced.
     private static let limit = 4
@@ -40,6 +44,7 @@ final class ChatPaneStore {
         if self.services !== services {
             models.removeAll()
             order.removeAll()
+            parked.removeAll()
             self.services = services
         }
         // A cached model can outlive its repository entry: the repository
@@ -51,6 +56,14 @@ final class ChatPaneStore {
             && !model.session.isValid {
             models.removeValue(forKey: key)
             order.removeAll { $0 == key }
+        }
+        // Reopened before its deferred release: take it back instead of
+        // building a second model for the same session.
+        if let index = parked.firstIndex(where: {
+            $0.session === session || $0.session.presentationKey == session.presentationKey
+        }), parked[index].session.isValid {
+            let model = parked.remove(at: index)
+            models[session.id] = model
         }
         // A local creation is renamed to the server id in place: the same
         // session object can still sit under its old key.
@@ -96,8 +109,27 @@ final class ChatPaneStore {
         }
         for (key, model) in Array(models) where !ids.contains(model.session.id) {
             models.removeValue(forKey: key)
+            if SessionOpenDeferral.isEnabled { parked.append(model) }
         }
         order = order.filter { models[$0] != nil }
+        if !parked.isEmpty { scheduleParkedRelease() }
+    }
+
+    private func scheduleParkedRelease() {
+        guard !releaseScheduled else { return }
+        releaseScheduled = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + SessionOpenDeferral.releaseDelay) { [weak self] in
+            guard let self else { return }
+            self.releaseScheduled = false
+            let count = self.parked.count
+            let start = SessionOpenDeferral.now()
+            self.parked.removeAll()
+            ClientDiagnosticsLog.shared.record(
+                kind: "session.pane.release",
+                detail: ["count": String(count),
+                         "ms": String(Int(((SessionOpenDeferral.now() - start) * 1000).rounded()))],
+                dedupe: false)
+        }
     }
 
     private func touch(_ id: V2SessionID) {

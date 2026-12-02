@@ -669,6 +669,8 @@ struct ChatShellView: View {
     }
 
     private func openSession(_ id: V2SessionID) {
+        // b1923: the page this tap mounts defers its transcript off the tap frame.
+        SessionOpenDeferral.noteDrawerOpen(id)
         if tabShellActive {
             panes.openChatSession(id)
         }

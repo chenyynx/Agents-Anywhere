@@ -312,6 +312,7 @@ struct SessionChatView: View, Equatable {
         Group {
             if hasStartedLoading {
                 timelineView()
+                    .opacity(contentRevealed ? 1 : 0)
             } else {
                 Color.clear.frame(maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -645,6 +646,11 @@ struct SessionChatView: View, Equatable {
     /// Seeded from the model: a page rebuilt after its tab parked must render
     /// at once instead of replaying the drawer's 120 ms settle delay.
     @State private var hasStartedLoading: Bool
+    /// b1923 pacing (see `init`): when the drawer tap that opened this page
+    /// happened, whether the in-memory transcript waits one display frame, and
+    /// whether a cold open fades its content in.
+    @State private var openPacing: SessionOpenPacingPlan
+    @State private var contentRevealed: Bool
     @State private var composerEditor = ComposerEditorController()
     @State private var showsCommandMenu = false
     /// The timeline's measured frame: its top is the navigation bar and its
@@ -672,8 +678,26 @@ struct SessionChatView: View, Equatable {
         // during the slide. Waiting for the settle (+120 ms) is what left a
         // blank page after the drawer closed (pp 2026-12-02). Cold opens
         // still wait: their content is a network read away anyway.
-        _hasStartedLoading = State(initialValue: model.hasCompletedOpening
-            || model.opensFromCachedSnapshot)
+        // b1923: a drawer tap's frame only commits the drawer's close and the
+        // page chrome; the cached transcript mounts on the next display frame,
+        // while the card already slides in the render server. Device probe
+        // (b1922): mounting in the tap frame held it 183–221 ms (worstAt=0).
+        // Cold opens fade their content in like the official app (screen
+        // recording 2026-12-02: opacity only, ease-out ≈ 0.22 s); content
+        // already in memory never fades. Kill switch: SessionOpenDeferral.enabled.
+        let pacingEnabled = SessionOpenDeferral.isEnabled
+        let mountsNow = model.hasCompletedOpening || model.opensFromCachedSnapshot
+        let tapAt = SessionOpenDeferral.consumeDrawerOpen(model.session.id)
+        // `State` keeps the first initializer's values for this page's
+        // identity; a later re-init (which finds the tap mark consumed)
+        // cannot turn the deferral off under the pending mount.
+        let pacing = SessionOpenPacingPlan(
+            drawerTapAt: tapAt, pageInitAt: SessionOpenDeferral.now(),
+            deferredMount: pacingEnabled && mountsNow && tapAt != nil,
+            fadesInContent: pacingEnabled && !mountsNow)
+        _openPacing = State(initialValue: pacing)
+        _hasStartedLoading = State(initialValue: mountsNow && !pacing.deferredMount)
+        _contentRevealed = State(initialValue: !pacing.fadesInContent)
         self.deviceName = deviceName
         self.fallbackTitle = fallbackTitle
         self.fallbackRuntimeName = fallbackRuntimeName
@@ -816,6 +840,10 @@ struct SessionChatView: View, Equatable {
             turnEnds: session.runtime.authoritativeTurnEnds,
             capabilities: session.runtime.capabilities,
             selections: session.runtime.state?.selections)
+        .modifier(SessionOpenPacing(
+            sessionID: session.id, plan: openPacing,
+            contentReady: !model.timeline.rows.isEmpty || model.isOpeningReady,
+            hasStartedLoading: $hasStartedLoading, contentRevealed: $contentRevealed))
         .sidebarDrawerSettledTask(id: hasStartedLoading) { settled in
             guard !hasStartedLoading, settled else { return }
             // Show feedback immediately, but let the drawer's completed
@@ -1302,5 +1330,117 @@ private struct TranscriptKeyboardDismiss: ViewModifier {
                 for: UIResponder.keyboardWillHideNotification)) { _ in
                 keyboardVisible = false
             }
+    }
+}
+
+/// b1923: paces a session page's first content (see `SessionChatView.init`).
+/// Kept out of the page body's modifier chain for the type checker's budget.
+private struct SessionOpenPacingPlan {
+    let drawerTapAt: TimeInterval?
+    let pageInitAt: TimeInterval
+    let deferredMount: Bool
+    let fadesInContent: Bool
+}
+
+private struct SessionOpenPacing: ViewModifier {
+    let sessionID: V2SessionID
+    let plan: SessionOpenPacingPlan
+    let contentReady: Bool
+    @Binding var hasStartedLoading: Bool
+    @Binding var contentRevealed: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .task {
+                guard plan.deferredMount, !hasStartedLoading else { return }
+                await NextDisplayFrame.wait()
+                guard !Task.isCancelled, !hasStartedLoading else { return }
+                let mountAt = SessionOpenDeferral.now()
+                var transaction = Transaction(animation: nil)
+                transaction.disablesAnimations = true
+                withTransaction(transaction) { hasStartedLoading = true }
+                // The frame after the mount carries the transcript's first
+                // layout; its end is when the mounted page reached the screen.
+                await NextDisplayFrame.wait()
+                let shownAt = SessionOpenDeferral.now()
+                ClientDiagnosticsLog.shared.record(
+                    kind: "session.open.pace", sessionID: sessionID,
+                    detail: segments(["path": "cached", "mountAt": mountAt, "shownAt": shownAt]),
+                    dedupe: false)
+            }
+            .onChange(of: contentReady, initial: true) { _, ready in
+                if ready && hasStartedLoading { reveal() }
+            }
+            .onChange(of: hasStartedLoading) { _, started in
+                if started && contentReady { reveal() }
+            }
+            .task(id: hasStartedLoading) {
+                // Safety net: a cold open whose content never reports ready
+                // (an error page, an empty window) must not stay invisible.
+                guard plan.fadesInContent, hasStartedLoading, !contentRevealed else { return }
+                do { try await Task.sleep(for: .seconds(2)) } catch { return }
+                if !contentRevealed { contentRevealed = true }
+            }
+    }
+
+    private func reveal() {
+        guard !contentRevealed else { return }
+        let revealAt = SessionOpenDeferral.now()
+        withAnimation(.timingCurve(0.33, 1, 0.68, 1, duration: SessionOpenDeferral.fadeDuration)) {
+            contentRevealed = true
+        }
+        ClientDiagnosticsLog.shared.record(
+            kind: "session.open.pace", sessionID: sessionID,
+            detail: segments(["path": "cold", "revealAt": revealAt]), dedupe: false)
+    }
+
+    /// Millisecond offsets from the drawer tap (or the page's init when the
+    /// page opened without one).
+    private func segments(_ marks: [String: Any]) -> [String: String] {
+        let origin = plan.drawerTapAt ?? plan.pageInitAt
+        var detail = ["tap": plan.drawerTapAt == nil ? "0" : "1",
+                      "initMs": String(Int(((plan.pageInitAt - origin) * 1000).rounded()))]
+        for (key, value) in marks {
+            if let time = value as? TimeInterval {
+                detail[key.replacingOccurrences(of: "At", with: "Ms")] =
+                    String(Int(((time - origin) * 1000).rounded()))
+            } else {
+                detail[key] = "\(value)"
+            }
+        }
+        return detail
+    }
+}
+
+/// Suspends until the next display refresh. The tap's transaction (the
+/// drawer's render-server spring) has been committed by then, so work
+/// started after it no longer holds the tap's own frame.
+@MainActor
+private final class NextDisplayFrame: NSObject {
+    private var continuation: CheckedContinuation<Void, Never>?
+    private var link: CADisplayLink?
+
+    static func wait() async {
+        await withCheckedContinuation { continuation in
+            NextDisplayFrame(continuation).start()
+        }
+    }
+
+    private init(_ continuation: CheckedContinuation<Void, Never>) {
+        self.continuation = continuation
+    }
+
+    private func start() {
+        // The display link retains its target until `invalidate`.
+        let link = CADisplayLink(target: self, selector: #selector(tick(_:)))
+        link.add(to: .main, forMode: .common)
+        self.link = link
+    }
+
+    @objc private func tick(_ link: CADisplayLink) {
+        link.invalidate()
+        self.link = nil
+        continuation?.resume()
+        continuation = nil
     }
 }

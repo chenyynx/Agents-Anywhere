@@ -443,6 +443,29 @@ final class TimelineAnchorDriver {
         startMover()
     }
 
+    /// Set while the controller lands content parked through a drawer/tab
+    /// transition: that is the page's own content arriving, not growth to
+    /// follow, so an end-placed page takes it in one write.
+    private var landsContentInstantly = false
+
+    /// Lands parked content without the `content` spring. The window that
+    /// waited out the drawer (the rest of a first paint, a coalesced
+    /// replacement) grew the content by tens of thousands of points, and the
+    /// follow glided through all of it right after the drawer settled (b1917:
+    /// 27,780 / 57,392 / 62,403 pt springs; b1915 the same).
+    func landContentInstantly(_ body: () -> Void) {
+        landsContentInstantly = true
+        body()
+        landsContentInstantly = false
+        guard state.placement == .end,
+              state.motion != .dragging, state.motion != .coasting else { return }
+        if mover.isRunning {
+            stopMover()
+            state.motion = .resting
+        }
+        placeDirect()
+    }
+
     func contentChanged() {
 #if AA_TIMELINE_PROBE
         AnchorDeviceProbe.shared.recordMover(
@@ -471,6 +494,10 @@ final class TimelineAnchorDriver {
         }
         if isHistoryPaging {
             enforceReadingPlacement()
+            return
+        }
+        if landsContentInstantly, state.placement == .end {
+            placeDirect()
             return
         }
         if !didReportOpeningArrival {

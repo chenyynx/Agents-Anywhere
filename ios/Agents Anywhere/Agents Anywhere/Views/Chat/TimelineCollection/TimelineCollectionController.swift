@@ -3776,8 +3776,15 @@ final class TimelineCollectionController: UIViewController {
                 onPhaseChanged?(transition)
             }
             // Land parked content before the driver places the viewport
-            // against the new heights.
-            applyPendingIfNeeded()
+            // against the new heights, in one write rather than a follow.
+            if let driver = anchorDriver, collectionView != nil {
+                driver.landContentInstantly {
+                    applyPendingIfNeeded()
+                    collectionView.layoutIfNeeded()
+                }
+            } else {
+                applyPendingIfNeeded()
+            }
             // The driver's navigationSuspendedChanged(false) performs the
             // placement itself.
             publishViewport()

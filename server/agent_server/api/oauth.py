@@ -34,6 +34,9 @@ from agent_server.services import mcp_oauth
 from agent_server.services.mcp_oauth import AuthorizeRequest
 
 router = APIRouter(tags=["oauth"])
+# MCP clients discover the authorization server at the issuer root. The same
+# metadata is also kept under /api/v2 for existing first-party clients.
+well_known_router = APIRouter(tags=["oauth"])
 
 MCP_ACCESS_TTL_SECONDS = 900
 MCP_REFRESH_TTL_SECONDS = 30 * 24 * 60 * 60
@@ -75,6 +78,13 @@ async def oauth_metadata(request: Request) -> OAuthMetadataResponse:
         registration_endpoint=f"{issuer}{api_v2_path('/oauth/register')}",
         revocation_endpoint=f"{issuer}{api_v2_path('/oauth/revoke')}",
     )
+
+
+@well_known_router.get(
+    "/.well-known/oauth-authorization-server", response_model=OAuthMetadataResponse
+)
+async def oauth_metadata_root(request: Request) -> OAuthMetadataResponse:
+    return await oauth_metadata(request)
 
 
 @router.get("/oauth/authorize")

@@ -14,6 +14,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from loguru import logger
+from starlette.routing import Route
 from redis.exceptions import RedisError
 
 from agent_server.api import (
@@ -334,16 +335,44 @@ def create_app(
     app.state.mcp_session_manager = mcp_session_manager
     # SSE is mounted first: the streamable mount at the parent path would
     # otherwise shadow `/api/v2/mcp/wiki/sse`.
-    app.mount(
-        "/api/v2/mcp/wiki/sse",
-        mcp_wiki.MCPTokenAuthMiddleware(
-            sse_app, store=app.state.store, rpc=app.state.rpc
+    sse_auth = mcp_wiki.MCPTokenAuthMiddleware(
+        sse_app, store=app.state.store, rpc=app.state.rpc
+    )
+    streamable_auth = mcp_wiki.MCPTokenAuthMiddleware(
+        streamable_app, store=app.state.store, rpc=app.state.rpc
+    )
+    app.mount("/api/v2/mcp/wiki/sse", sse_auth)
+    app.mount("/api/v2/mcp/wiki", streamable_auth)
+    # Starlette's Mount does not match the exact mount path for POST, so the
+    # canonical no-trailing-slash URLs need explicit rewrites.
+    app.router.routes.insert(
+        0,
+        Route(
+            "/api/v2/mcp/wiki",
+            endpoint=mcp_wiki.MCPPathRewrite(
+                streamable_auth, path="/", root_path="/api/v2/mcp/wiki"
+            ),
+            methods=["GET", "POST", "DELETE"],
         ),
     )
-    app.mount(
-        "/api/v2/mcp/wiki",
-        mcp_wiki.MCPTokenAuthMiddleware(
-            streamable_app, store=app.state.store, rpc=app.state.rpc
+    app.router.routes.insert(
+        0,
+        Route(
+            "/api/v2/mcp/wiki/sse",
+            endpoint=mcp_wiki.MCPPathRewrite(
+                sse_auth, path="/", root_path="/api/v2/mcp/wiki/sse"
+            ),
+            methods=["GET"],
+        ),
+    )
+    app.router.routes.insert(
+        0,
+        Route(
+            "/api/v2/mcp/wiki/sse/messages/",
+            endpoint=mcp_wiki.MCPPathRewrite(
+                sse_auth, path="/messages/", root_path="/api/v2/mcp/wiki/sse"
+            ),
+            methods=["POST"],
         ),
     )
     app.state.wiki_watch_broker = WikiWatchBroker(
@@ -501,6 +530,7 @@ def create_app(
     app.include_router(oauth.router, prefix=API_V2_PREFIX)
     app.include_router(mcp_api.router, prefix=API_V2_PREFIX)
     app.include_router(mcp_api.well_known_router)
+    app.include_router(oauth.well_known_router)
     app.include_router(connectors.router, prefix=API_V2_PREFIX)
     app.include_router(connector_files.router, prefix=API_V2_PREFIX)
     app.include_router(connector_runtimes.router, prefix=API_V2_PREFIX)

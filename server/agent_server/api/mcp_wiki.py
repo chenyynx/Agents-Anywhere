@@ -62,6 +62,22 @@ def create_mcp_server() -> MCPServer:
     return server
 
 
+class MCPPathRewrite:
+    """Serve an MCP sub-app at an exact URL without a trailing slash."""
+
+    def __init__(self, app: ASGIApp, *, path: str = "/", root_path: str = "") -> None:
+        self.app = app
+        self.path = path
+        self.root_path = root_path
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] in ("http", "websocket"):
+            scope = dict(scope)
+            scope["path"] = self.path
+            scope["root_path"] = self.root_path or scope.get("root_path", "")
+        await self.app(scope, receive, send)
+
+
 class MCPTokenAuthMiddleware:
     """Authenticate every MCP request and publish the principal for tools."""
 

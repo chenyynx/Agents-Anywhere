@@ -162,7 +162,26 @@ final class SessionChatModel {
             || repository.cached(sessionId: session.id)?.items.isEmpty == false
         // Cached history can still be expensive to project. prepareOpening()
         // performs that work after the page's navigation transition settles.
+        holdsSettledHeader = ChatHeaderImmediateSessionState.holdsSettledHeaderAtOpen(
+            enabled: ChatHeaderImmediateSessionState.enabled,
+            opensFromCachedSnapshot: opensFromCachedSnapshot,
+            isLocalCreation: session.isLocalCreation,
+            hasLastKnownRuntimeState: session.runtime.state != nil)
+        if holdsSettledHeader {
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(ChatHeaderImmediateSessionState.openingGrace))
+                self?.holdsSettledHeader = false
+            }
+        }
     }
+
+    /// b1926: a reopened session the client already knows (cached window and
+    /// a last-known runtime state) keeps its settled header for a short grace
+    /// while the live link reconnects, instead of flashing the not-ready glow
+    /// sweep for the 0.3–1 s the reconnect takes. Offline states still win;
+    /// a link that is still not fresh after the grace shows the glow.
+    /// See `ChatHeaderImmediateSessionState`.
+    private(set) var holdsSettledHeader = false
 
     /// The authoritative answer: a turn is in flight according to live facts.
     /// Everything except the composer gates (timeline actions, subtitles,
@@ -738,6 +757,7 @@ final class SessionChatModel {
         let usage = computeEstimatedContextUsage()
         contextEstimateMemo = ContextEstimateMemo(
             key: key, flush: flush, at: now, value: usage)
+        if let usage { ChatHeaderContextMemo.shared.remember(usage, for: session.id) }
         return usage
     }
 
@@ -781,7 +801,14 @@ final class SessionChatModel {
     }
     /// What the ring and sheet render: live (or cached) first, estimate second.
     var displayedContextUsage: V2ContextUsage? {
-        contextUsage ?? estimatedContextUsage
+        if let live = contextUsage ?? estimatedContextUsage { return live }
+        // b1926: a fresh page model for a session shown before starts with no
+        // reading (the live read and the rows both land after the first
+        // frame), so the slot showed the new-session folder for 0.3–0.8 s.
+        // The last reading this session's header showed stands in until one
+        // lands. Switch: `ChatHeaderImmediateSessionState.enabled`.
+        guard ChatHeaderImmediateSessionState.enabled else { return nil }
+        return ChatHeaderContextMemo.shared.lastKnown(for: session.id)
     }
     /// A read is in flight; the sheet shows its spinner from this.
     private(set) var isRefreshingContextUsage = false
@@ -844,6 +871,7 @@ final class SessionChatModel {
                     return
                 }
                 contextUsage = usage
+                ChatHeaderContextMemo.shared.remember(usage, for: session.id)
                 contextUsageError = nil
                 if detail == .summary {
                     lastAutomaticContextRefreshAt = ProcessInfo.processInfo.systemUptime

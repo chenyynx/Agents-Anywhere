@@ -56,6 +56,22 @@ enum AssistantMarkdownTextLayout {
                        width: CGFloat,
                        displayScale: CGFloat) -> CGFloat {
         guard width > 0, width.isFinite, attributed.length > 0 else { return 0 }
+        // b1909 probe: every long scroll gap ran through here (list rows
+        // measure their blocks in `stackHeight`, then `make` measures the same
+        // strings again; each call builds a fresh TextKit stack and ICU break
+        // iterator). Memoise by string identity; length + text hash guard a
+        // mutable instance that was edited in place.
+        let box = TextHeightMemo.box(for: attributed)
+        let memoKey = TextHeightMemo.Key(width: width, displayScale: displayScale)
+        if let hit = box.heights[memoKey] { return hit }
+        let measured = measureHeight(of: attributed, width: width, displayScale: displayScale)
+        box.heights[memoKey] = measured
+        return measured
+    }
+
+    private static func measureHeight(of attributed: NSAttributedString,
+                                      width: CGFloat,
+                                      displayScale: CGFloat) -> CGFloat {
         let storage = NSTextContentStorage()
         storage.attributedString = attributed
         let manager = NSTextLayoutManager()
@@ -398,6 +414,45 @@ enum AssistantMarkdownTextLayout {
         guard value.isFinite, value > 0 else { return 0 }
         let s = scale > 0 && scale.isFinite ? scale : 1
         return ceil(value * s) / s
+    }
+}
+
+/// Identity memo for `AssistantMarkdownTextLayout.height(of:width:displayScale:)`.
+/// Keys are the attributed string objects themselves (pointer identity, weak),
+/// so a parsed block's strings measure once per width for as long as the block
+/// lives. A string mutated in place (same object, new text) fails the
+/// length/hash check and starts a fresh box.
+@MainActor
+enum TextHeightMemo {
+    struct Key: Hashable {
+        let width: CGFloat
+        let displayScale: CGFloat
+    }
+
+    final class Box {
+        let length: Int
+        let textHash: Int
+        var heights: [Key: CGFloat] = [:]
+        init(length: Int, textHash: Int) {
+            self.length = length
+            self.textHash = textHash
+        }
+    }
+
+    private static let table = NSMapTable<NSAttributedString, Box>(
+        keyOptions: [.weakMemory, .objectPointerPersonality],
+        valueOptions: [.strongMemory])
+
+    static func box(for attributed: NSAttributedString) -> Box {
+        let length = attributed.length
+        let textHash = (attributed.string as NSString).hash
+        if let box = table.object(forKey: attributed),
+           box.length == length, box.textHash == textHash {
+            return box
+        }
+        let box = Box(length: length, textHash: textHash)
+        table.setObject(box, forKey: attributed)
+        return box
     }
 }
 

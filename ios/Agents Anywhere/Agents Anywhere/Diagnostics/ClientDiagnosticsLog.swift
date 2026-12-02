@@ -305,6 +305,7 @@ nonisolated final class ClientDiagnosticsLog: @unchecked Sendable {
             }
             cappedDays.removeAll()
             seen.removeAll()
+            entryScans.removeAll()
         }
     }
 
@@ -314,6 +315,7 @@ nonisolated final class ClientDiagnosticsLog: @unchecked Sendable {
         queue.sync {
             try? FileManager.default.removeItem(at: day.fileURL)
             cappedDays.remove(Self.dayString(day.date, calendar: calendar))
+            entryScans[day.fileURL.lastPathComponent] = nil
         }
     }
 
@@ -476,20 +478,41 @@ nonisolated final class ClientDiagnosticsLog: @unchecked Sendable {
         return Array(days.sorted { $0.date > $1.date }.prefix(Self.retainedDays))
     }
 
+    /// Per-file scan state. Daily files are append-only, so a file that once
+    /// had an entry keeps it, and a clean prefix never needs rereading. A
+    /// shorter file (cleared or replaced) starts over.
+    private var entryScans: [String: (scanned: Int, hasEntries: Bool)] = [:]
+
     private func fileHasEntries(_ url: URL) -> Bool {
-        guard let data = try? Data(contentsOf: url),
-              let text = String(data: data, encoding: .utf8) else {
+        let key = url.lastPathComponent
+        let previous = entryScans[key]
+        if let previous, previous.hasEntries { return true }
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return false }
+        defer { try? handle.close() }
+        let end = (try? handle.seekToEnd()).map(Int.init) ?? 0
+        var start = previous?.scanned ?? 0
+        if start > end { start = 0 }
+        try? handle.seek(toOffset: UInt64(start))
+        let data = (try? handle.readToEnd()) ?? Data()
+        // Only whole lines count as scanned; a partial tail is read again.
+        guard let lastNewline = data.lastIndex(of: 0x0A) else {
+            entryScans[key] = (scanned: start, hasEntries: false)
             return false
         }
-        for line in text.split(separator: "\n", omittingEmptySubsequences: true) {
-            guard let object = Self.jsonObject(String(line)) else { continue }
+        let complete = data[data.startIndex...lastNewline]
+        var found = false
+        for line in complete.split(separator: 0x0A, omittingEmptySubsequences: true) {
+            guard let text = String(data: Data(line), encoding: .utf8),
+                  let object = Self.jsonObject(text) else { continue }
             let kind = object["kind"] as? String
             let severity = object["severity"] as? String
             if kind != "day.started", kind != "log.schema", severity != "info" {
-                return true
+                found = true
+                break
             }
         }
-        return false
+        entryScans[key] = (scanned: start + complete.count, hasEntries: found)
+        return found
     }
 
     private func prune(retaining day: Date) {

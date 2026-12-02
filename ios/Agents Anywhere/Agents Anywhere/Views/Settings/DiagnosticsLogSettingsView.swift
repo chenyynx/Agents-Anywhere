@@ -12,7 +12,13 @@ struct DiagnosticsStatusDot: View {
             .fill(hasEntries ? Color.orange : Color.green)
             .frame(width: 8, height: 8)
             .accessibilityHidden(true)
-            .task { hasEntries = ClientDiagnosticsLog.shared.hasRecentEntries() }
+            .task {
+                // Reads up to seven daily files (each can be tens of MB): keep
+                // it off the main thread (b1909 drawer.frame open 190 ms).
+                hasEntries = await Task.detached(priority: .utility) {
+                    ClientDiagnosticsLog.shared.hasRecentEntries()
+                }.value
+            }
     }
 }
 
@@ -170,7 +176,7 @@ struct DiagnosticsLogSettingsView: View {
             }
         }
         .task {
-            reload()
+            days = await Self.loadDays()
             didLoad = true
         }
         .onChange(of: enabled) { _, isOn in
@@ -257,7 +263,13 @@ struct DiagnosticsLogSettingsView: View {
     }
 
     private func reload() {
-        days = ClientDiagnosticsLog.shared.days()
+        Task { days = await Self.loadDays() }
+    }
+
+    private static func loadDays() async -> [DiagnosticsDay] {
+        await Task.detached(priority: .userInitiated) {
+            ClientDiagnosticsLog.shared.days()
+        }.value
     }
 }
 

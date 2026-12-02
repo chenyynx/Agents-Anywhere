@@ -638,6 +638,7 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
         self.onOpenLink = onOpenLink
         self.onSubAgent = onSubAgent
         self.renderMode = renderMode
+        heightMemo = TimelineAdapterHeightMemo.memo(for: model.session.id)
         typography = Self.currentTypography()
         codeTypography = Self.currentTypography(scale: CodePageTheme.markdownScale)
         refresh()
@@ -697,15 +698,13 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
     /// reason (probe 2026-10-23). The published streaming snapshot (and a
     /// completion snapshot the persisted text has not covered yet) is part of
     /// the drawn content, so it is included here.
-    private struct CachedHeightRevision {
-        let signature: Int
-        let width: CGFloat
-        let typography: Int
-        let scale: Int
-        let streaming: [String: String]?
-        let value: Int
-    }
-    private var heightRevisionCache: [String: CachedHeightRevision] = [:]
+    private typealias CachedHeightRevision = TimelineCachedHeightRevision
+    /// Lives in a per-session memo so a remounted page (drawer reopen of a
+    /// cached session) keeps every row's content revision and estimate
+    /// instead of rehashing all message text on the landing frame
+    /// (b1921: ~190 ms per reopen). Entries self-validate on signature,
+    /// width, typography, scale and streaming text.
+    private let heightMemo: TimelineAdapterHeightMemo
 
     private func heightContentRevision(for item: TimelineListItem, width: CGFloat) -> Int {
         guard case .group(let id) = item, groupsByID[id]?.explicitID != nil else {
@@ -722,7 +721,7 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
         let typographyRevision = codeTypography.revision
         let scale = Int(((controller?.traitCollection.displayScale ?? 2) * 100).rounded())
         let streaming = codeStreamingTexts(for: item)
-        if let cached = heightRevisionCache[item.itemID],
+        if let cached = heightMemo.heightRevision[item.itemID],
            cached.signature == signature,
            cached.width == quantized,
            cached.typography == typographyRevision,
@@ -743,7 +742,7 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
             }
         }
         let value = hasher.revision
-        heightRevisionCache[item.itemID] = CachedHeightRevision(
+        heightMemo.heightRevision[item.itemID] = CachedHeightRevision(
             signature: signature, width: quantized, typography: typographyRevision,
             scale: scale, streaming: streaming?.textsByRowID, value: value)
         return value
@@ -926,7 +925,7 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
         hasher.combine(typography.revision)
         hasher.combine(scale)
         let cacheKey = hasher.revision
-        if let cached = codeEstimateCache[cacheKey] { return .fixed(cached) }
+        if let cached = heightMemo.codeEstimate[cacheKey] { return .fixed(cached) }
         let height = CodeMessageHeightMeasurer.height(
             rows: codeRowsByGroupID[groupID] ?? [],
             width: width,
@@ -934,11 +933,10 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
             traits: controller?.traitCollection,
             measured: false,
             pixelSize: attachmentPixelSize)
-        if codeEstimateCache.count > 600 { codeEstimateCache.removeAll() }
-        codeEstimateCache[cacheKey] = height
+        if heightMemo.codeEstimate.count > 1200 { heightMemo.codeEstimate.removeAll() }
+        heightMemo.codeEstimate[cacheKey] = height
         return .fixed(height)
     }
-    private var codeEstimateCache: [Int: CGFloat] = [:]
     /// Answered question cards' exact pre-measure heights, keyed the same way
     /// as `codeEstimateCache` (content revision + width).
     private var answeredCardEstimateCache: [Int: CGFloat] = [:]
@@ -3242,9 +3240,13 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
         // `groupsByID` is keyed by the bare group id. Strip the prefix or the
         // filter clears the cache on every refresh (the O(text) rehash this
         // cache exists to avoid).
-        heightRevisionCache = heightRevisionCache.filter { key, _ in
-            guard key.hasPrefix("g:") else { return false }
-            return groupsByID[String(key.dropFirst(2))] != nil
+        // Shared across remounts: an empty or partial first refresh must
+        // not wipe it, so prune only once it outgrows the live window.
+        if heightMemo.heightRevision.count > max(400, groupsByID.count * 2) {
+            heightMemo.heightRevision = heightMemo.heightRevision.filter { key, _ in
+                guard key.hasPrefix("g:") else { return false }
+                return groupsByID[String(key.dropFirst(2))] != nil
+            }
         }
         self.tailNoticesByID = tailNoticesByID
         self.pendingByID = pendingByID
@@ -4371,6 +4373,59 @@ private struct TimelineCollectionTailRow: View {
             }
             .frame(height: showsStatusLine ? 32 : Self.idleHeight)
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: showsStatusLine)
+        }
+    }
+}
+
+struct TimelineCachedHeightRevision {
+    let signature: Int
+    let width: CGFloat
+    let typography: Int
+    let scale: Int
+    let streaming: [String: String]?
+    let value: Int
+}
+
+/// Per-session height bookkeeping that outlives one adapter. Switch:
+/// UserDefaults `TimelineAdapterHeightMemo.enabled` (default true); off gives
+/// every adapter a private memo, the pre-b1922 behaviour.
+@MainActor
+final class TimelineAdapterHeightMemo {
+    var heightRevision: [String: TimelineCachedHeightRevision] = [:]
+    var codeEstimate: [Int: CGFloat] = [:]
+
+    private static var bySession: [String: TimelineAdapterHeightMemo] = [:]
+    private static var order: [String] = []
+    private static let capacity = 6
+    private static var observer: NSObjectProtocol?
+
+    static var enabled: Bool {
+        UserDefaults.standard.object(forKey: "TimelineAdapterHeightMemo.enabled") as? Bool ?? true
+    }
+
+    static func memo(for sessionID: String) -> TimelineAdapterHeightMemo {
+        guard enabled else { return TimelineAdapterHeightMemo() }
+        installObserverIfNeeded()
+        order.removeAll { $0 == sessionID }
+        order.append(sessionID)
+        if let existing = bySession[sessionID] { return existing }
+        let created = TimelineAdapterHeightMemo()
+        bySession[sessionID] = created
+        while order.count > capacity {
+            bySession.removeValue(forKey: order.removeFirst())
+        }
+        return created
+    }
+
+    private static func installObserverIfNeeded() {
+        guard observer == nil else { return }
+        observer = NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification,
+            object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated {
+                bySession.removeAll()
+                order.removeAll()
+            }
         }
     }
 }

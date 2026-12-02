@@ -235,7 +235,19 @@ final class SessionChatModel {
             ($0.delivery == .sending || $0.delivery == .accepted) && !$0.isSteer
         }
         if submitting || session.awaitingReplyID != nil { return true }
-        guard session.runtime.isFresh, let status = session.runtime.state?.status else { return false }
+        // Returning from the background drops the socket and with it the
+        // freshness gate; the working row vanished and came back a moment
+        // later with the reconnect (pp 2026-12-02). Keep the status the reader
+        // left on screen while a reconnect is under way; offline or a failed
+        // connection still clears it, and fresh facts settle it either way.
+        let keepsLastKnown: Bool = {
+            switch session.connection {
+            case .offline, .failed: return false
+            default: return session.runtime.wasFreshRecently
+            }
+        }()
+        guard session.runtime.isFresh || keepsLastKnown,
+              let status = session.runtime.state?.status else { return false }
         switch status {
         case .waiting, .pending, .running: return true
         default: return false

@@ -764,7 +764,10 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
         switch item {
         case .olderPrompt: return .olderPrompt
         case .latestPrompt: return .latestPrompt
-        case .workingStatus: return .fixed(CodeWorkingStatusRow.estimatedHeight)
+        case .workingStatus:
+            return .fixed(renderMode == .steps
+                          ? CodeWorkingStatusRow.chatEstimatedHeight
+                          : CodeWorkingStatusRow.estimatedHeight)
         case .tail:
             // An empty queue leaves exactly the spacer (12 pt, or 32 pt with
             // the status line). Declaring that as a fixed height lets the

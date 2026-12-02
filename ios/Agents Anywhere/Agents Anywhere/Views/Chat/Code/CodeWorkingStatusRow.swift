@@ -30,6 +30,14 @@ struct CodeWorkingStatusRow: View {
     /// already exited (invisible) and never plays the 0.4 s exit.
     let isRunning: Bool
 
+    /// The chat profile's row: the live step row's geometry (24 pt icon slot,
+    /// 6 pt button padding, both row margins), so the two rows swap in place.
+    static var chatEstimatedHeight: CGFloat {
+        CodePageTheme.toolRowIconFrameSize
+            + 2 * CodePageTheme.toolRowButtonPadding
+            + 2 * CodePageTheme.rowMarginTop
+    }
+
     /// The official live-turn pose (`SessionDisplay.liveTurnMark`); the
     /// adapter recomputes it as the turn's last event changes. Stored as
     /// `markBody` because `body` is SwiftUI's view requirement.
@@ -66,7 +74,9 @@ struct CodeWorkingStatusRow: View {
                                phase: phase,
                                usesChatWorkingStyle: usesChatWorkingStyle,
                                showsText: showsText)
-            .padding(.vertical, CodePageTheme.segmentVerticalPadding)
+            .padding(.vertical, usesChatWorkingStyle
+                     ? CodePageTheme.toolRowButtonPadding
+                     : CodePageTheme.segmentVerticalPadding)
             .padding(.vertical, CodePageTheme.rowMarginTop)
             .frame(maxWidth: .infinity, alignment: .leading)
     }

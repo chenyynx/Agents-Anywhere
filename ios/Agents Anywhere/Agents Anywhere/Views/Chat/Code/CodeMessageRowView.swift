@@ -478,8 +478,14 @@ struct CodeThinkingStatusLine: View {
     }
 
     var body: some View {
-        HStack(spacing: CodePageTheme.workingStatusSpacing) {
+        // The chat profile seats the mark in the step row's 24 pt icon slot
+        // with the step row's spacing, so the hand-off from 「正在处理中」 to
+        // the live step row keeps the mark and the row height in place
+        // (b1915: the swap grew the row 8.3 pt and the page followed).
+        HStack(spacing: usesChatWorkingStyle ? 8 : CodePageTheme.workingStatusSpacing) {
             WorkingMarkView(body: markBody, isRunning: isRunning)
+                .frame(width: usesChatWorkingStyle ? CodePageTheme.toolRowIconFrameSize : nil,
+                       height: usesChatWorkingStyle ? CodePageTheme.toolRowIconFrameSize : nil)
             if showsText {
                 switch phase {
                 case .connecting:

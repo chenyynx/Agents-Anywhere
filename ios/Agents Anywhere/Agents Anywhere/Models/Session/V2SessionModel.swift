@@ -48,6 +48,19 @@ final class V2SessionRuntimeModel {
     /// lifecycle states that cannot carry current facts are excluded, so the
     /// gate is only ever true while a live recovery owns the data.
     private(set) var isFresh = false
+    /// When the live facts last stopped being fresh (socket dropped on
+    /// background, a reconnect). Nil while fresh or before the first fresh
+    /// read. Lets the transcript keep the state the reader left on screen
+    /// until the reconnect's authoritative facts replace it.
+    private(set) var lostFreshnessAt: Date?
+    /// The facts were fresh a short while ago: the last known status is what
+    /// the reader saw when they left, and the reconnect will confirm or end
+    /// it. Thirty minutes bounds a turn that ended long before the return.
+    var wasFreshRecently: Bool {
+        if isFresh { return true }
+        guard let lostFreshnessAt else { return false }
+        return Date().timeIntervalSince(lostFreshnessAt) < 30 * 60
+    }
     /// Optimistic turn end after an accepted interrupt. The ack proves the
     /// runtime stopped the turn, but the frames that say so can be late or
     /// lost, so the composer gates read the post-stop turn-window shape until
@@ -184,7 +197,10 @@ final class V2SessionRuntimeModel {
         case .inactive, .offline, .failed: carriesCurrentFacts = false
         }
         let fresh = data?.liveStateIsFresh == true && carriesCurrentFacts
-        if isFresh != fresh { isFresh = fresh }
+        if isFresh != fresh {
+            isFresh = fresh
+            lostFreshnessAt = fresh ? nil : Date()
+        }
         let appliedStatus = data?.state?.status
         if appliedStatus?.isTurnInFlight == true {
             // A turn is in flight: an ending observed while facts were stale

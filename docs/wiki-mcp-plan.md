@@ -57,10 +57,18 @@ Wiki 的库是 connector 主机上的 markdown 目录，iOS 端可浏览/编辑�
    客户端必须用 `resource` 参数（RFC 8707）；CIMD（Client ID Metadata Documents）优先，
    Dynamic Client Registration 保留兼容但已弃用；Bearer token 每请求携带，不得放 query。
 
-**客户端兼容策略**：2026-07-28 是主实现。Phase 0 探测结果见
-[`docs/wiki-mcp-client-compat.md`](wiki-mcp-client-compat.md)：官方 Python SDK 2.x 同时支持
-2026-07-28 与 2025-era，兼容层交给 SDK；仍需按该文档第 3 节做真客户端验证。
-ChatGPT 额外硬要求 refresh token + discovery 广告 `offline_access`。
+**客户端兼容策略（目标：所有热门客户端）**：服务端覆盖 **3 传输 × 4 鉴权模式 × 双协议时代**，
+且只依赖 tools：
+
+- 传输：Streamable HTTP（主）+ legacy HTTP+SSE + stdio 包；
+- 鉴权：OAuth 2.1（DCR / CIMD / 预注册 client_id+secret）+ Bearer PAT / 自定义 header；
+- 协议：2026-07-28 主 + 2025-era（官方 Python SDK 2.x 双时代）；
+- 不要求客户端支持 resources / prompts / elicitation / MCP Apps / Tasks；写操作确认交给客户端
+  自身的工具审批；
+- ChatGPT 额外硬要求 refresh token + discovery 广告 `offline_access`。
+
+客户端矩阵、限制和 Tier 1/2/3 验收清单见
+[`docs/wiki-mcp-client-compat.md`](wiki-mcp-client-compat.md)。
 
 ---
 
@@ -230,7 +238,9 @@ connector（本机常驻，无新进程）
 - **发现**：新增 `/.well-known/oauth-protected-resource`（RFC 9728），指向现有
   `/.well-known/oauth-authorization-server`；`resource` 参数按 RFC 8707 校验。
 - **客户端注册**：优先 CIMD（客户端 ID 是 HTTPS URL，server 拉取元数据并校验）；
-  兼容 DCR（RFC 7591）。现有 `oauth_clients` 表补 `scopes`、`metadata`、`source` 字段。
+  兼容 DCR（RFC 7591）；同时提供**预注册 client**（client_id + secret、固定 redirect URI），
+  给 Cursor 静态、Perplexity、Goose 手动、Copilot Studio、Open WebUI Static、LibreChat 等
+  没有 DCR/CIMD 或要求显式凭据的客户端。现有 `oauth_clients` 表补 `scopes`、`metadata`、`source` 字段。
 - **scope**：`wiki:read`、`wiki:write`、`persona:read`。`persona:read` 只对敏感库生效，
   且必须用户显式勾选。
 - **按库授权**：授权页列出该用户的库，用户选择「哪个 AI 访问哪些库、只读还是读写」；
@@ -248,8 +258,9 @@ connector（本机常驻，无新进程）
   2. **AA 内 MCP 管理页 = 事后管理**：查看当前 grant、收窄/撤销立即生效；新增库或
      只读升读写，若 token 的 OAuth scope 已覆盖则直接在 AA 内生效，否则引导客户端
      重新授权（step-up）。收窄永远不需要客户端参与。
-- **token**：access token 短期（15 min），refresh token 轮换；哈希存储、可撤销、记录
-  `last_used_at`；401 响应带 `WWW-Authenticate: Bearer resource_metadata=..., scope=...`。
+- **token**：access token 短期（15 min），refresh token 轮换；discovery 的 `scopes_supported`
+  广告 `offline_access`（ChatGPT 硬要求，LibreChat 也依赖 refresh 续期）；哈希存储、可撤销、
+  记录 `last_used_at`；401 响应带 `WWW-Authenticate: Bearer resource_metadata=..., scope=...`。
 - **PAT**：给 CLI/stdio 的 scoped token，可撤销，权限不超过 OAuth。
 - **安全**：PKCE S256、redirect URI 精确匹配、token 不进日志/query、按 token 限流、
   审计所有授权与撤销事件。
@@ -289,8 +300,8 @@ connector（本机常驻，无新进程）
 
 ### server（主要改动）
 
-- `agent_server/api/mcp.py`：MCP 端点、头路由、`server/discover`、`tools/list`、`tools/call`、
-  错误映射、`resultType`、MRTR（按需）。
+- `agent_server/api/mcp.py`：Streamable HTTP + legacy SSE 两个端点、头路由、`server/discover`、
+  `tools/list`、`tools/call`、错误映射、`resultType`；MRTR 可选，不作为客户端兼容前提。
 - `agent_server/services/wiki_mcp.py`：工具编排、scope/库校验、限流、审计、错误语义。
 - `agent_server/services/wiki_vaults.py`：库注册表。
 - `agent_server/api/oauth.py` + `core/oauth_clients.py`：Protected Resource Metadata、
@@ -343,7 +354,7 @@ connector（本机常驻，无新进程）
 
 | 阶段 | 内容 | 估算 |
 |---|---|---|
-| 0 | 真实客户端能力探测（Claude / ChatGPT / Cursor / Codex；协议版本与 OAuth 要求） | 1–2 天 |
+| 0 | 真实客户端能力探测（全量矩阵见 `docs/wiki-mcp-client-compat.md`）——**已完成 2026-12-02** | 1–2 天 |
 | 1 | 库注册表 + 敏感标记（server/web/iOS） | 3–5 天 |
 | 2 | connector 搜索索引 + `fs.search` | 3–5 天 |
 | 3 | OAuth 扩展（PRM、scope、grant、refresh/revoke、CIMD/DCR） | 4–6 天 |

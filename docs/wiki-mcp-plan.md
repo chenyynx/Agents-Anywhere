@@ -57,9 +57,10 @@ Wiki 的库是 connector 主机上的 markdown 目录，iOS 端可浏览/编辑�
    客户端必须用 `resource` 参数（RFC 8707）；CIMD（Client ID Metadata Documents）优先，
    Dynamic Client Registration 保留兼容但已弃用；Bearer token 每请求携带，不得放 query。
 
-**客户端兼容策略**：2026-07-28 是主实现；但线上客户端可能仍说 2025-11-25（有握手/会话）。
-实施前先做一轮真实客户端能力探测（见 §13 Phase 0），按结果决定是否加 2025-11-25 兼容层
-（状态化握手 + `Mcp-Session-Id`）。兼容层是独立模块，不污染主实现。
+**客户端兼容策略**：2026-07-28 是主实现。Phase 0 探测结果见
+[`docs/wiki-mcp-client-compat.md`](wiki-mcp-client-compat.md)：官方 Python SDK 2.x 同时支持
+2026-07-28 与 2025-era，兼容层交给 SDK；仍需按该文档第 3 节做真客户端验证。
+ChatGPT 额外硬要求 refresh token + discovery 广告 `offline_access`。
 
 ---
 

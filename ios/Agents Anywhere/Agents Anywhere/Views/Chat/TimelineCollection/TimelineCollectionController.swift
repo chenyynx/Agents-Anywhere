@@ -66,6 +66,9 @@ final class TimelineCollectionController: UIViewController {
     /// still identifies the reader's place (b953 t=15.49: the row id left
     /// the window and the compensation was skipped).
     private var historyAnchorOrderSeq: Int?
+    /// Content offset when the page's anchor was taken; the apply re-pins
+    /// only when the reader actually moved since then.
+    private var historyBeginOffsetY: CGFloat?
     private var historyAnchorOffsetIntoRow: CGFloat = 0
     /// The page's layout can keep correcting heights after the snapshot
     /// commits. During that short quiet window the reading anchor is still
@@ -278,6 +281,7 @@ final class TimelineCollectionController: UIViewController {
         // log had no record of how a page's anchor was kept or lost when the
         // reader saw the page jump (b1923 22:47). Ship the anchor trail.
         guard line.hasPrefix("begin") || line.hasPrefix("reanchor")
+            || line.hasPrefix("apply ")
             || line.hasPrefix("end") || line.hasPrefix("settle") else { return }
         ClientDiagnosticsLog.shared.record(
             kind: "timeline.history.anchor",
@@ -1078,10 +1082,32 @@ final class TimelineCollectionController: UIViewController {
         // across the prepend (device 2026-10-31 13:46: a 37→57 page inserted
         // 49,859 pt above the request anchor and the viewport stayed at the
         // new page's top).
-        if applyingHistoryPage, let live = anchor(at: collectionView.contentOffset.y),
+        // b1924 device log 2026-12-03 00:03: the reader never moved, yet this
+        // re-pin replaced the begin anchor (into 5.3 / 171.3 / 101.3) with
+        // into=-51.7 every time. `anchor(at:)` measures from the title-bar
+        // inset (56) while begin and the settle measure from
+        // `adjustedContentInset.top` (113), and the row id kept pointing at
+        // the begin item, so reanchor paired one item's offset with another
+        // item. Each page jumped by exactly begin.into + 51.7 (57/223/153 pt).
+        let keepBeginAnchor = TimelineHistoryAnchorKeep.enabled
+            && historyAnchorItemID != nil
+            && historyBeginOffsetY.map { abs(collectionView.contentOffset.y - $0) <= 1 } == true
+        if applyingHistoryPage, keepBeginAnchor {
+            probeHistory("apply keep item=\(historyAnchorItemID ?? "-") "
+                + "into=\(historyAnchorOffsetIntoRow) off=\(collectionView.contentOffset.y)")
+        } else if applyingHistoryPage, let live = anchor(at: collectionView.contentOffset.y),
            let liveItem = currentItems.first(where: { $0.itemID == live.id }) {
+            var liveInto = live.offsetIntoRow
+            if TimelineHistoryAnchorKeep.enabled {
+                // Same reference as begin/settle: the adjusted content inset.
+                liveInto += collectionView.adjustedContentInset.top - viewport.topInset
+                historyAnchorRowID = content.rowIDs(in: liveItem).first ?? historyAnchorRowID
+            }
             historyAnchorItemID = live.id
-            historyAnchorOffsetIntoRow = live.offsetIntoRow
+            historyAnchorOffsetIntoRow = liveInto
+            historyBeginOffsetY = collectionView.contentOffset.y
+            probeHistory("apply repin item=\(live.id) into=\(liveInto) "
+                + "off=\(collectionView.contentOffset.y)")
             if let rowID = content.rowIDs(in: liveItem).first {
                 // Keep the request-time order when this row cannot resolve
                 // one (a Code group's derived row id can be gone by the time
@@ -1093,7 +1119,7 @@ final class TimelineCollectionController: UIViewController {
                 }
             }
             anchorDriver?.beginHistoryPaging(anchorID: live.id,
-                                             offsetIntoRow: live.offsetIntoRow)
+                                             offsetIntoRow: liveInto)
         }
         let windowReplaced = !items.isEmpty
             && (oldFirstDynamic.map { !items.contains($0) } ?? true)
@@ -2895,6 +2921,7 @@ final class TimelineCollectionController: UIViewController {
         historyAnchorRowID = anchorRowID
         historyAnchorOrderSeq = anchorRowID.flatMap { content?.orderSeq(forRowID: $0) }
         historyAnchorOffsetIntoRow = 0
+        historyBeginOffsetY = nil
         historyInitialFirstRowID = currentItems.first.flatMap {
             content?.rowIDs(in: $0).first
         }
@@ -2922,6 +2949,7 @@ final class TimelineCollectionController: UIViewController {
                 content?.orderSeq(forRowID: $0)
             }
             historyAnchorOffsetIntoRow = into
+            historyBeginOffsetY = collectionView.contentOffset.y
             anchorDriver?.beginHistoryPaging(anchorID: item.itemID, offsetIntoRow: into)
             let attributes = layout.attributes(for: item.itemID)
             probeHistory("begin reqRow=\(rowID ?? "-") item=\(item.itemID) "
@@ -4285,6 +4313,17 @@ extension TimelineCollectionController: UICollectionViewDataSourcePrefetching {
 
     func collectionView(_ collectionView: UICollectionView,
                         cancelPrefetchingForItemsAt indexPaths: [IndexPath]) {}
+}
+
+/// Kill switch for keeping the request-time history anchor across the page
+/// apply when the reader has not scrolled (and measuring a re-pin from the
+/// same inset as begin/settle).
+/// `defaults write <bundle> TimelineHistoryAnchorKeep.enabled -bool NO`
+/// restores the b1924 apply-time re-pin.
+enum TimelineHistoryAnchorKeep {
+    static var enabled: Bool {
+        UserDefaults.standard.object(forKey: "TimelineHistoryAnchorKeep.enabled") as? Bool ?? true
+    }
 }
 
 /// Kill switch for the status-bar top landing on the loading spinner row.

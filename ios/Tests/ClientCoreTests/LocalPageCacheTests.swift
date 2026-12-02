@@ -53,6 +53,46 @@ import Testing
         repo.reset(); await store.close(removing: true)
     }
 
+    /// A page edge inside a step run reads on until the run is whole
+    /// (device 2026-12-03 b1933: the straddling group drew as its later half,
+    /// then changed when the rest merged). One apply, no network.
+    @Test func olderPageExtendsToTheStartOfAStepRun() async throws {
+        let url = location(); defer { try? FileManager.default.removeItem(at: url) }
+        let seedStore = V2LocalStore(directory: url, timelineDatabaseEnabled: true)
+        let probe = repository(transport: TestHTTPTransport(), localStore: seedStore)
+        let rows: [[String: Any]] = try (1...600).map { order in
+            var row = try itemObject(id: "item-\(order)", order: order, seq: order)
+            if order > 50 {
+                // One long run of tool steps from 51 to 600.
+                row["type"] = "tool"
+                row.removeValue(forKey: "role")
+                row["content"] = ["name": "Read", "kind": "tool", "text": "step \(order)"]
+            }
+            return row
+        }
+        let data = V2SessionData(snapshot: try snapshot(items: rows))
+        await seedStore.saveSession(V2SessionArchive(data: data, model: probe.session(id: "session")))
+        probe.reset()
+        await seedStore.close(removing: false)
+
+        let http = TestHTTPTransport()
+        let store = V2LocalStore(directory: url, timelineDatabaseEnabled: true)
+        let repo = repository(transport: http, localStore: store)
+        repo.updateConnectivity(.init(availability: .offline))
+        let opening = try await repo.open(sessionId: "session")
+        #expect(opening.items.map(\.orderSeq) == Array(301...600))
+
+        // The plain page would be 101...300 (oldest row a tool step); the
+        // run starts at 51, so the read continues to the assistant row at 50.
+        let older = try await repo.loadOlder(sessionId: "session")
+        #expect(older.items.first?.orderSeq == 1)
+        #expect(older.items.last?.orderSeq == 600)
+        #expect(V2TurnBoundary.edgeKeepsStepRunsWhole(older.items))
+        #expect(http.calls.isEmpty)
+
+        repo.reset(); await store.close(removing: true)
+    }
+
     @Test func latestPagesComeFromDiskAfterTheWindowSlides() async throws {
         let url = location(); defer { try? FileManager.default.removeItem(at: url) }
         try await seed(V2LocalStore(directory: url, timelineDatabaseEnabled: true), count: 600)

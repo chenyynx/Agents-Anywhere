@@ -31,6 +31,17 @@ nonisolated struct TimelinePagingPolicy: Equatable, Sendable {
     private(set) var thinPageChain = 0
     static let thinPageChainLimit = 5
 
+    /// How close to the top edge (content offset + top inset) starts the next
+    /// older page. Mature chat lists prefetch ahead of the reader: a page that
+    /// only starts at the very top makes the reader wait at a spinner, and the
+    /// old 320 pt band was less than half a phone screen. One and a half
+    /// screens keeps a full screen of history ahead of the finger while the
+    /// page reads (disk first, ~ms); never less than the old band.
+    static func olderPrefetchDistance(visibleHeight: CGFloat) -> CGFloat {
+        guard visibleHeight.isFinite, visibleHeight > 0 else { return 320 }
+        return max(320, (visibleHeight * 1.5).rounded())
+    }
+
     /// The near-top trigger may fire. Pure: the caller owns the viewport.
     func mayAutoLoadOlder(contentIsTallerThanViewport: Bool) -> Bool {
         guard !openingBottomPending, !topFlyActive, olderArmed else { return false }

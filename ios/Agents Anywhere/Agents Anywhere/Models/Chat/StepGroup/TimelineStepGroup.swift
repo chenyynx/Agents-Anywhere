@@ -542,6 +542,13 @@ nonisolated enum TimelineChatGrouping {
             || item.raw["content"]?["kind"] == .string("file_change")
     }
 
+    /// A row the grouping folds into a step run (reasoning or tool).
+    static func isStepRow(_ item: V2TimelineItem) -> Bool {
+        isReasoning(item) || isToolRow(item)
+    }
+
+    static func isSubAgentChildRow(_ item: V2TimelineItem) -> Bool { isSubAgentChild(item) }
+
     private static func isSubAgentChild(_ item: V2TimelineItem) -> Bool {
         TimelineText.first(item.raw["content"]?["parentItemId"]) != nil
     }

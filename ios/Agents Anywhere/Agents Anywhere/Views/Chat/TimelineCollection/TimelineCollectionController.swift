@@ -383,10 +383,9 @@ final class TimelineCollectionController: UIViewController {
     private var pagingPolicy = TimelinePagingPolicy()
     private var openingBottomDeadline: Task<Void, Never>?
     private var readerIntentGeneration: Int { pagingPolicy.readerIntentGeneration }
-    /// How close to the top edge starts an automatic older page. This is a
-    /// reading threshold, not a pull threshold: a full screen of history is
-    /// still reachable before the next page starts.
-    private static let olderAutoLoadThreshold: CGFloat = 320
+    // How close to the top edge starts an automatic older page:
+    // `TimelinePagingPolicy.olderPrefetchDistance` (1.5 screens, at least
+    // 320 pt), so the page is usually in before the reader reaches the top.
     /// The page's SwiftUI safe area: composer bar + home indicator + keyboard.
     /// The list is a full-bleed representable, so this is its only inset
     /// source. The probe (run 40353074977) measured the proxy inside the
@@ -864,6 +863,97 @@ final class TimelineCollectionController: UIViewController {
     }
 
     @objc private func appDidEnterBackground() { noteUpdateSummary() }
+
+    // MARK: - timeline.blank
+
+    /// When the current blank band was first seen, or nil while covered.
+    private var blankSince: CFTimeInterval?
+    /// One line per blank episode; cleared when the band is covered again.
+    private var blankLogged = false
+    private var blankRecheck: Task<Void, Never>?
+    private var lastBlankCheckAt: CFTimeInterval = 0
+
+    /// A visible stretch of transcript with no drawn row under it for at
+    /// least `TimelineBlankCoverage.minimumDuration` (b1933: a blank band on
+    /// open/refresh no probe caught). A cell counts as drawn only when its
+    /// hosting configuration is installed and laid out. A SwiftUI tree that
+    /// is installed but has not drawn its first frame is not visible from
+    /// here; `undrawn=0` with a hole means missing cells (layout/dequeue),
+    /// a hole with `undrawn>0` means cells without content.
+    private func noteBlankCoverage(force: Bool = false) {
+        guard let collectionView, isViewLoaded, !navigationSuspended else { return }
+        let now = CACurrentMediaTime()
+        if !force, now - lastBlankCheckAt < 0.1 { return }
+        lastBlankCheckAt = now
+        let inset = collectionView.adjustedContentInset
+        let offsetY = collectionView.contentOffset.y
+        let contentH = layout.contentHeight
+        let visibleMinY = max(0, offsetY + inset.top)
+        let visibleMaxY = min(contentH, offsetY + collectionView.bounds.height - inset.bottom)
+        var covered: [(minY: CGFloat, maxY: CGFloat)] = []
+        var undrawn = 0
+        var visible = 0
+        for cell in collectionView.visibleCells where !cell.isHidden && cell.alpha > 0.01 {
+            visible += 1
+            // `UIHostingConfiguration` replaces the content view with its
+            // hosting view, so "drawn" is: a configuration is installed and
+            // its view has a laid-out size. A reset cell (configuration nil)
+            // is a hole even though the cell frame is on screen.
+            let host = cell.contentView
+            let drawn = cell.contentConfiguration != nil
+                && !host.isHidden && host.alpha > 0.01
+                && host.bounds.height >= 1 && host.bounds.width >= 1
+            if drawn || cell.frame.height < 8 {
+                covered.append((cell.frame.minY, cell.frame.maxY))
+            } else {
+                undrawn += 1
+            }
+        }
+        let hole = TimelineBlankCoverage.hole(visibleMinY: visibleMinY,
+                                              visibleMaxY: visibleMaxY, covered: covered)
+        guard hole.largest >= TimelineBlankCoverage.minimumHole else {
+            blankSince = nil
+            blankLogged = false
+            blankRecheck?.cancel()
+            blankRecheck = nil
+            return
+        }
+        let since = blankSince ?? now
+        blankSince = since
+        if now - since >= TimelineBlankCoverage.minimumDuration {
+            guard !blankLogged else { return }
+            blankLogged = true
+            ClientDiagnosticsLog.shared.record(
+                kind: "timeline.blank",
+                sessionID: diagnosticSessionID,
+                detail: [
+                    "heldMs": String(Int(((now - since) * 1000).rounded())),
+                    "hole": String(Int(hole.largest.rounded())),
+                    "total": String(Int(hole.total.rounded())),
+                    "holeY": String(Int((hole.largestStart - offsetY).rounded())),
+                    "offsetY": String(Int(offsetY.rounded())),
+                    "contentH": String(Int(contentH.rounded())),
+                    "visibleH": String(Int(collectionView.bounds.height.rounded())),
+                    "cells": String(visible),
+                    "undrawn": String(undrawn),
+                    "items": String(currentItems.count),
+                    "paging": historyPaging ? "1" : "0",
+                    "scrolling": isScrollMoving ? "1" : "0",
+                ],
+                dedupe: false)
+            return
+        }
+        // Still young: look again once it is old enough to count, even if
+        // nothing scrolls or applies in between (a frozen blank is the case
+        // that matters most).
+        guard blankRecheck == nil else { return }
+        blankRecheck = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(220))
+            guard !Task.isCancelled, let self else { return }
+            self.blankRecheck = nil
+            self.noteBlankCoverage(force: true)
+        }
+    }
 
     /// A visible row that still has no measured or precalc height seconds after
     /// it appeared means the offscreen-measure parking never released it — its
@@ -1512,6 +1602,7 @@ final class TimelineCollectionController: UIViewController {
                 diagLastFastItem = streamedItem.itemID
                 noteUpdatePath(streamedItem.itemID, path: "fast", reason: "ok")
                 noteEstimateStalls()
+                noteBlankCoverage(force: true)
                 onApplyCompleted?()
                 schedulePendingMeasurements()
 #if AA_TIMELINE_PROBE
@@ -1619,6 +1710,7 @@ final class TimelineCollectionController: UIViewController {
             self.onApplyCompleted?()
             self.schedulePendingMeasurements()
             self.noteEstimateStalls()
+            self.noteBlankCoverage(force: true)
             // A reconfigured interactive row (fold, notice) changes height in
             // SwiftUI after the apply; the single visible-cell pass can see
             // the old content, stop early, and leave the row at its previous
@@ -3546,7 +3638,8 @@ final class TimelineCollectionController: UIViewController {
         // 2026-10-31 03:10: the app opened at the top, paged history, and only
         // reached the newest rows 3.7 s later — "回来在页面中间").
         guard !pagingPolicy.openingBottomPending else { return }
-        let nearTop = viewport.offsetY + viewport.topInset <= Self.olderAutoLoadThreshold
+        let nearTop = viewport.offsetY + viewport.topInset
+            <= TimelinePagingPolicy.olderPrefetchDistance(visibleHeight: viewport.visibleHeight)
         guard nearTop else {
             // The viewport moved off the top: the latch re-arms on its own
             // (no intent bump, so a layout change cannot void a bottom
@@ -4526,6 +4619,7 @@ extension TimelineCollectionController: UICollectionViewDelegate {
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
         lastScrollMovementAt = CACurrentMediaTime()
         guard !navigationSuspended else { return }
+        noteBlankCoverage()
 #if DEBUG
         if testGestureState != nil {
             let y = scrollView.contentOffset.y
@@ -4731,7 +4825,8 @@ extension TimelineCollectionController: UICollectionViewDelegate {
         guard isViewLoaded else { return }
         let added = layout.contentHeight - historyBeginContentHeight
         let nearTop = viewport.isMeasured
-            && viewport.offsetY + viewport.topInset <= Self.olderAutoLoadThreshold
+            && viewport.offsetY + viewport.topInset
+                <= TimelinePagingPolicy.olderPrefetchDistance(visibleHeight: viewport.visibleHeight)
         let chained = pagingPolicy.noteHistoryPageSettled(
             addedHeight: added, visibleHeight: viewport.visibleHeight,
             readerStillNearTop: nearTop)

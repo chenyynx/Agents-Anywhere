@@ -636,6 +636,12 @@ final class V2SessionRepository {
                                  graftHeldRows: graftHeldRows)
     }
 
+    /// One reader-visible history page. The window is cut by row count, so a
+    /// page edge could land inside a turn and split its step run: the group
+    /// first drew as its later half and changed shape when the rest arrived
+    /// (device 2026-12-03 b1933). Both reads below extend the page back to
+    /// a clean edge (`V2TurnBoundary`: no step run split) *before* it is
+    /// applied, so the reader's anchor sees one prepend, not one per page.
     func loadOlder(sessionId: V2SessionID, limit: Int? = nil,
                    anchorOrderSeq: Int? = nil) async throws -> V2SessionData {
         let sessionId = resolvedID(sessionId)
@@ -658,8 +664,8 @@ final class V2SessionRepository {
             // server flag stays untouched; localOlderAvailable carries the
             // disk's own boundary.
             if let localStore,
-               let local = await localStore.olderRows(sessionID: sessionId,
-                                                      beforeOrderSeq: before, limit: pageLimit),
+               let local = await turnCompleteLocalPage(localStore, sessionID: sessionId,
+                                                       before: before, limit: pageLimit),
                !local.items.isEmpty {
                 // A page from the archive can carry a step the server has
                 // already finished: its terminal update was missed, and the
@@ -675,8 +681,12 @@ final class V2SessionRepository {
                     || TimelineDiagnostics.hasDuplicateOrder(items: local.items) {
                     do {
                         try requireNetwork()
+                        // The same range the disk page covered (it may span
+                        // several pages to reach the turn's start), within the
+                        // service's 1...500 page bound.
                         let page = try await detail.loadOlderItems(
-                            sessionId: sessionId, beforeOrderSeq: before, limit: pageLimit,
+                            sessionId: sessionId, beforeOrderSeq: before,
+                            limit: min(500, max(pageLimit, local.items.count)),
                             excludeAgentChildren: data.windowExcludesAgentChildren)
                         try requireCurrent(entry, version: version)
                         entry.projection?.applyHistory(page, anchorOrderSeq: anchorOrderSeq)
@@ -710,8 +720,8 @@ final class V2SessionRepository {
                 return entry.projection!.data
             }
             try requireNetwork()
-            let page = try await detail.loadOlderItems(sessionId: sessionId, beforeOrderSeq: before,
-                limit: pageLimit, excludeAgentChildren: true, deferActivity: true)
+            let page = try await turnCompleteNetworkPage(sessionID: sessionId, before: before,
+                                                         limit: pageLimit)
             try requireCurrent(entry, version: version)
             entry.projection?.applyHistory(page, anchorOrderSeq: anchorOrderSeq)
             if let localStore,
@@ -725,6 +735,70 @@ final class V2SessionRepository {
         }
         entry.historyTask = task
         return try await task.value
+    }
+
+    /// The disk page for `loadOlder`, extended until its oldest row cannot
+    /// be the tail of a step run (at most `V2TurnBoundary.maximumExtraPages`
+    /// more reads). Ascending, like `olderRows`.
+    private func turnCompleteLocalPage(_ localStore: V2LocalStore, sessionID: V2SessionID,
+                                       before: Int, limit: Int) async -> V2LocalTimelinePage? {
+        guard var page = await localStore.olderRows(sessionID: sessionID,
+                                                    beforeOrderSeq: before, limit: limit) else {
+            return nil
+        }
+        var extra = 0
+        while extra < V2TurnBoundary.maximumExtraPages, page.hasMore,
+              !V2TurnBoundary.edgeKeepsStepRunsWhole(page.items),
+              let oldest = page.items.first?.orderSeq,
+              let more = await localStore.olderRows(sessionID: sessionID,
+                                                    beforeOrderSeq: oldest, limit: limit),
+              !more.items.isEmpty {
+            page = V2LocalTimelinePage(items: more.items + page.items, hasMore: more.hasMore)
+            extra += 1
+        }
+        if extra > 0 { noteTurnComplete(sessionID, source: "disk", extra: extra, items: page.items) }
+        return page
+    }
+
+    /// The network page for `loadOlder`, extended the same way. The server
+    /// pages by order only, so each extra read is the page before the
+    /// previous one; the merged page keeps the newest read's cursor facts and
+    /// the oldest read's `hasMore`.
+    private func turnCompleteNetworkPage(sessionID: V2SessionID, before: Int,
+                                         limit: Int) async throws -> V2SessionTimelinePage {
+        var page = try await detail.loadOlderItems(sessionId: sessionID, beforeOrderSeq: before,
+            limit: limit, excludeAgentChildren: true, deferActivity: true)
+        var extra = 0
+        while extra < V2TurnBoundary.maximumExtraPages, page.hasMore,
+              !V2TurnBoundary.edgeKeepsStepRunsWhole(page.items),
+              let oldest = page.items.first?.orderSeq {
+            let more = try await detail.loadOlderItems(sessionId: sessionID, beforeOrderSeq: oldest,
+                limit: limit, excludeAgentChildren: true, deferActivity: true)
+            guard !more.items.isEmpty else { break }
+            var merged = V2SessionTimelinePage(
+                sessionId: page.sessionId, items: more.items + page.items,
+                nextSeq: page.nextSeq, hasMore: more.hasMore, serverTime: page.serverTime,
+                excludesAgentChildren: page.excludesAgentChildren && more.excludesAgentChildren)
+            merged.deferredActivity = page.deferredActivity
+            page = merged
+            extra += 1
+        }
+        if extra > 0 { noteTurnComplete(sessionID, source: "network", extra: extra, items: page.items) }
+        return page
+    }
+
+    private func noteTurnComplete(_ sessionID: V2SessionID, source: String, extra: Int,
+                                  items: [V2TimelineItem]) {
+        ClientDiagnosticsLog.shared.record(
+            kind: "timeline.history.turnComplete",
+            sessionID: sessionID,
+            detail: [
+                "source": source,
+                "extraPages": String(extra),
+                "rows": String(items.count),
+                "clean": V2TurnBoundary.edgeKeepsStepRunsWhole(items) ? "1" : "0",
+            ],
+            dedupe: false)
     }
 
     /// The reader is back at the newest edge of the held window. History

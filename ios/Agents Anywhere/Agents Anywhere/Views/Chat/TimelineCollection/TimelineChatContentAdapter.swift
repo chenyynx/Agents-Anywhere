@@ -323,6 +323,9 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
     private var lastWidth: CGFloat = 0
     /// Reuses the chat profile's units across stream ticks.
     private var chatGroupingCache = TimelineChatGroupingCache()
+    /// Keeps step-group ids stable when history paging prepends older steps
+    /// to a group that straddled the page edge (see TimelineStepGroupIdentity).
+    private var chatGroupIdentity = TimelineStepGroupIdentity()
     /// The last grouping shape written to diagnostics. A live turn changes it
     /// often; logging only changes keeps the trail useful without flooding it.
     private var lastGroupingSignature: String?
@@ -754,9 +757,25 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
     /// so a measurement never arrives and the old 44 pt estimate stayed in
     /// the cache forever (the status-bar scroll-to-top then stopped one
     /// footer height short of the first message, pp 2026-11-26).
+    ///
+    /// 2026-12-03 (b1933): the row now holds its 36 pt for as long as older
+    /// history exists, not only while a request is in flight. With a 0 pt
+    /// idle row, every top arrival was two movements: the glide stopped at
+    /// the first message, the near-top trigger fired, and the spinner pushed
+    /// the whole page down 36 pt (`restingTopAdjustedInto` −16 → −52). A
+    /// header that is already there when the reader arrives is how mature
+    /// chat lists page (the reader stops on the spinner, the page fills in
+    /// above an anchored transcript). It collapses once, when the last page
+    /// has been read and there is nothing older.
     func layoutFixedHeight(for item: TimelineListItem) -> CGFloat? {
         guard case .olderPrompt = item else { return nil }
-        return isLoadingOlder || isLoadingLatest ? 36 : 0
+        return olderPromptShowsSpinner ? 36 : 0
+    }
+
+    /// The top sentinel draws the spinner: a page is loading at either edge,
+    /// or there is older history the next near-top page will read.
+    private var olderPromptShowsSpinner: Bool {
+        isLoadingOlder || isLoadingLatest || model.session.canLoadOlder
     }
 
     func estimateKind(for item: TimelineListItem) -> TimelineHeightEstimateKind {
@@ -1637,7 +1656,7 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
         switch item {
         case .olderPrompt:
             return AnyView(TimelineCollectionOlderPromptRow(
-                isLoading: isLoadingOlder || isLoadingLatest))
+                isLoading: olderPromptShowsSpinner))
         case .latestPrompt:
             return AnyView(TimelineCollectionLatestPromptRow(
                 hasNewerItems: model.session.hasNewerItems,
@@ -2351,12 +2370,22 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
             // Incremental: a stream tick replaces the tail, so the units
             // before the change are reused (see TimelineChatGroupingCache).
             let timelineRows = model.timeline.rows.map(\.snapshot)
-            chatUnits = chatGroupingCache.units(
+            chatUnits = chatGroupIdentity.stabilize(chatGroupingCache.units(
                 items: timelineRows,
                 profile: profile,
                 interactionTargets: interactionTargets,
                 standaloneTargets: standaloneTargets,
-                cwd: model.session.metadata?.cwd)
+                cwd: model.session.metadata?.cwd))
+            if chatGroupIdentity.lastCarriedCount > 0, chatGroupingCache.reusableUnitCount == 0 {
+                // Only a rebuild can move a group's first row (a prepend);
+                // a carried id there is the paging case this pass exists for.
+                ClientDiagnosticsLog.shared.record(
+                    kind: "timeline.group.identity",
+                    sessionID: model.session.id,
+                    detail: ["carried": String(chatGroupIdentity.lastCarriedCount),
+                             "units": String(chatUnits.count)],
+                    dedupe: false)
+            }
             // The validator sorts the whole window and the summary filters
             // it; a stream tick changes one row's text without changing any
             // count here. Run both when the shape moves, or at most once a

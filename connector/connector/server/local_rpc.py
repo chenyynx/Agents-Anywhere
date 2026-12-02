@@ -23,6 +23,8 @@ class LocalRpcHandler:
         "fs.trash",
         "fs.delete",
         "fs.upload",
+        "fs.search",
+        "fs.readBytes",
         "fs.watch",
         "fs.unwatch",
         "shell.exec",
@@ -79,6 +81,10 @@ class LocalRpcHandler:
             return await self.local_ops.delete(params)
         if method == "fs.upload":
             return await self.local_ops.upload(params)
+        if method == "fs.search":
+            return await self.local_ops.search(params)
+        if method == "fs.readBytes":
+            return await self.local_ops.read_bytes(params)
         if method == "fs.watch":
             return await self.local_ops.fs_watch(params)
         if method == "fs.unwatch":

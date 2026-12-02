@@ -70,6 +70,12 @@ class LocalOps:
     async def upload(self, params: dict[str, Any]) -> dict[str, Any]:
         return await self.files.upload(params)
 
+    async def search(self, params: dict[str, Any]) -> dict[str, Any]:
+        return await self.files.search(params)
+
+    async def read_bytes(self, params: dict[str, Any]) -> dict[str, Any]:
+        return await self.files.read_bytes(params)
+
     async def fs_watch(self, params: dict[str, Any]) -> dict[str, Any]:
         return await self.watch.watch(params)
 

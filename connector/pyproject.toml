@@ -8,6 +8,7 @@ dependencies = [
     "asyncer>=0.0.18",
     "claude-agent-sdk",
     "httpx[socks]>=0.28.1",
+    "jieba>=0.42.1",
     "jsonschema>=4.26.0",
     "loguru>=0.7.3",
     "openai-codex>=0.144.4",

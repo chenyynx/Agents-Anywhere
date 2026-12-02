@@ -270,9 +270,20 @@ final class TimelineCollectionController: UIViewController {
     /// shipping builds do not pay for string interpolation, and the probe
     /// store is never referenced outside `AA_TIMELINE_PROBE`.
     private func probeHistory(_ text: @autoclosure () -> String) {
+        let line = text()
 #if AA_TIMELINE_PROBE
-        TimelineProbeStore.shared.noteHistory(text())
+        TimelineProbeStore.shared.noteHistory(line)
 #endif
+        // History paging is rare (one line per page step), and the device
+        // log had no record of how a page's anchor was kept or lost when the
+        // reader saw the page jump (b1923 22:47). Ship the anchor trail.
+        guard line.hasPrefix("begin") || line.hasPrefix("reanchor")
+            || line.hasPrefix("end") || line.hasPrefix("settle") else { return }
+        ClientDiagnosticsLog.shared.record(
+            kind: "timeline.history.anchor",
+            sessionID: diagnosticSessionID,
+            detail: ["line": String(line.prefix(400))],
+            dedupe: false)
     }
 
     /// Pull inputs. C5 sets these from the real prompt visibility and session
@@ -445,7 +456,16 @@ final class TimelineCollectionController: UIViewController {
                 guard let self else { return nil }
                 return self.currentItems.first { item in
                     switch item {
-                    case .olderPrompt, .latestPrompt, .tail: return false
+                    case .olderPrompt:
+                        // While a page loads the sentinel is the official
+                        // 36 pt spinner row. Aligning to the first message
+                        // then parked the spinner inside the navigation
+                        // band (b1923 device 22:47: fly target -77 = -113
+                        // + 36, spinner drawn under the title bar). A
+                        // loading spinner is the top the reader should see.
+                        guard TimelineTopSpinnerPlacement.enabled else { return false }
+                        return (self.layout.attributes(for: item.itemID)?.frame.height ?? 0) > 0.5
+                    case .latestPrompt, .tail: return false
                     default: return true
                     }
                 }?.itemID
@@ -3136,6 +3156,14 @@ final class TimelineCollectionController: UIViewController {
             let target = attributes.frame.minY + historyAnchorOffsetIntoRow
                 - collectionView.adjustedContentInset.top
             let drift = abs(collectionView.contentOffset.y - target)
+            if drift > 0.5 {
+                ClientDiagnosticsLog.shared.record(
+                    kind: "timeline.history.anchor",
+                    sessionID: diagnosticSessionID,
+                    detail: ["line": "settle-ease item=\(itemID) drift=\(Int(drift)) "
+                        + "off=\(Int(collectionView.contentOffset.y)) target=\(Int(target))"],
+                    dedupe: false)
+            }
             if drift > max(viewport.visibleHeight, 2_000) { return }
         }
         anchorDriver?.beginHistoryPaging(anchorID: itemID,
@@ -4257,4 +4285,13 @@ extension TimelineCollectionController: UICollectionViewDataSourcePrefetching {
 
     func collectionView(_ collectionView: UICollectionView,
                         cancelPrefetchingForItemsAt indexPaths: [IndexPath]) {}
+}
+
+/// Kill switch for the status-bar top landing on the loading spinner row.
+/// `defaults write <bundle> TimelineTopSpinnerPlacement.enabled -bool NO`
+/// restores the b1923 target (first message, spinner under the title bar).
+enum TimelineTopSpinnerPlacement {
+    static var enabled: Bool {
+        UserDefaults.standard.object(forKey: "TimelineTopSpinnerPlacement.enabled") as? Bool ?? true
+    }
 }

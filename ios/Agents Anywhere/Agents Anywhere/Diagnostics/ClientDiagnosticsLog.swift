@@ -120,6 +120,7 @@ nonisolated final class ClientDiagnosticsLog: @unchecked Sendable {
         "timeline.update.path", "timeline.update.summary",
         "timeline.height.estimate", "timeline.row.height", "timeline.leaf.partial",
         "timeline.turnfacts.reset", "timeline.layout.prepare",
+        "timeline.history.anchor",
     ]
 
     static func severity(for kind: String) -> String {

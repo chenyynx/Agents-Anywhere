@@ -71,3 +71,20 @@ Agents Anywhere 是一个跨设备的 Agent 工作台。工作设备上的 **Con
 
 - 面向用户的文档以中文为主；README 有中英两个版本（`README.md` / `README.en.md` / `README.zh-CN.md`），修改其中一个时要同步其他版本。
 - 功能或接口变化后，更新对应的 README、`docs/` 页面或发布说明，不要让文档描述已经不存在的行为。
+
+## iOS Bug 经验库（本仓库内条目）
+
+条目规则见上文「复杂 iOS bug 修完后要收尾」。未经真机确认的条目标「未确认」，确认后补包号并改为「已确认」。
+
+- **缓存会话打开后约 0.25s 整页下移 1pt（3px）**（未确认，待真机验证；2026-12-03）
+  - 证据：b1923 日志 2026-12-02 22:45:07.352 `timeline.firstPaint.transition items=12 parked=97`，同帧 `timeline.mover action=inset insetBefore=0 insetAfter=68 offsetBefore=-113 offsetAfter=-113`；`timeline.row.height` 只记 ≥3pt，1pt 改正没有痕迹。
+  - 根因（代码推断）：首屏在抽屉收起期间（navigationSuspended）挂载，`hostedContentHeightReported` 在 suspended 时直接丢弃几何上报；`onGeometryChange` 只在首次布局和变化时触发，首测量丢失，抽屉停稳后由 settle 兜底拟合/重配改正 1pt，贴底页被 UIKit 夹紧 offset，整页一帧下移。
+  - 修复：c0e3d6c96、ce77ba7bc、95436e7b3。suspended 上报改为暂存，首屏期间下一轮 runloop 在 `landContentInstantly` 内落地；新诊断 `timeline.settle.offset`（phase=row/land）。开关 `TimelineSuspendedHeightLanding.enabled`。
+  - 验证要点：打开缓存会话看 `timeline.settle.offset phase=land` 是否出现在 reveal 前后 1–2 帧内，且之后没有 visible 行的 ±1 改正。
+- **打开已有会话导航头先闪新会话态（文件夹图标 + 灰色扫光标题）0.3–0.8s**（未确认，待真机验证；2026-12-03）
+  - 证据：22:45:07.331 `session.open cached=1` → 22:45:08.436 `timeline.state fresh=1`（约 1.1s）；同一会话两次打开 `session.page.appear` 的 model 不同（sess_SI8tmT35… 45:15.805 / 45:24.453），即每次新建 SessionChatModel，contextUsage 从空开始。
+  - 修复：cd72049ff。按会话记住上次显示的上下文读数（`ChatHeaderContextMemo`）；已知缓存会话重开 1.5s 宽限内不显示 `.syncing` 扫光。开关 `ChatHeaderImmediateSessionState.enabled`。
+- **顶部导航栏 scroll-edge 模糊晚 1–2 帧出现**（未确认，待真机验证；2026-12-03）
+  - 证据：无日志项（纯视觉，用户录屏描述）。
+  - 根因（代码推断）：时间线 collection view 比页面 chrome 晚一帧挂载，旧页面延后释放，导航栏靠后续布局才推断到新的 top-edge 滚动视图。
+  - 修复：a5a5298a0。collection view 在首次出现/布局时主动 `setContentScrollView(_:for: .top)`，新页面接管、旧页面让出。开关 `TimelineTopEdgeBlurEarly.enabled`。

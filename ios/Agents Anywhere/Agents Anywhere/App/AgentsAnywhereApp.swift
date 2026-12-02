@@ -1,4 +1,5 @@
 import SwiftUI
+import Textual
 
 @main
 struct AgentsAnywhereApp: App {
@@ -14,6 +15,9 @@ struct AgentsAnywhereApp: App {
 
     init() {
         AppFontRegistry.registerBundledFonts()
+        // Prism's JSContext is built off the main thread now, not by the
+        // first highlighted code block on screen.
+        SyntaxHighlighting.prewarm()
         // The official caret instead of the system's thin back chevron.
         NavigationBackIndicator.install()
         // One-time migration of the retired collection-timeline Bool into the

@@ -16,6 +16,16 @@ public struct SyntaxHighlightToken: Hashable, Sendable {
 }
 
 public enum SyntaxHighlighting {
+  /// Builds the shared tokenizer (a JSContext plus the Prism bundle) on a
+  /// background thread. The first code block otherwise builds it from the
+  /// main actor (`HighlightedTextFragment.Model`), an 86 ms stall on the
+  /// first session with code after launch (AA b1914, drawer frame).
+  public static func prewarm() {
+    Task.detached(priority: .utility) {
+      _ = CodeTokenizer.shared
+    }
+  }
+
   /// Tokenize `code` with the same JavaScriptCore Prism bundle Textual ships.
   ///
   /// Returns one plain token when the language is unknown, the bundle is

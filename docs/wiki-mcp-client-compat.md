@@ -20,6 +20,8 @@
 | **Grok** | URL 自定义 connector | OAuth 或 API key，应用内完成 | 必须公网可达，拒绝 localhost/私网；Business/Enterprise 由管理员先配 |
 | **Perplexity** | Streamable HTTP 或 SSE | None / API Key / OAuth 2.0；无 discovery/DCR 时会要 client ID+secret | Pro/Max/Enterprise；Enterprise 默认关闭，需管理员开 |
 | **Mistral Vibe**（原 Le Chat） | URL（自动识别） | None / OAuth 2.1 DCR / Bearer / Basic 自动检测 | 全计划可用（beta）；工具列表不自动刷新，需手动 Refresh |
+| **Meta Muse** | Custom Connector（可在聊天里让 Muse 从 MCP URL 创建） | OAuth | 消费版与 Muse Code 能力不同：Muse Code CLI 明确支持 `mcp_servers`（stdio / streamable_http）+ `muse mcp login`；消费版自定义 connector 的资料说法不完全一致，需实测 |
+| **Hark Pro** | **不支持 MCP** | — | Brett Adcock / Hark 的主动式 AI（云端浏览器 computer-use），2026-10 发布时官方文档没有 MCP/插件/API；只能浏览器自动化，不是 MCP 客户端 |
 | **LibreChat** | `streamable-http` / `sse` | API Key（每用户）或 OAuth（显式 authorization/token URL、client id/secret、redirect） | 自托管；OAuth 支持 refresh token 自动续期 |
 | **Cherry Studio** | Streamable HTTP（`type: streamableHttp`） | Headers（Bearer）；OAuth 未证实 | 桌面；可用 JSON 导入/`cherrystudio://` 深链 |
 | **Chatbox** | URL 远端或 stdio | 配置 headers（OAuth 未证实） | 桌面/移动；`chatbox://mcp/install` 深链 |
@@ -109,13 +111,13 @@
 
 ### Tier 1 — 发布门槛（必须真客户端 E2E）
 
-Claude（web/desktop）、Claude Code、ChatGPT、Cursor、VS Code Copilot、Codex、Gemini CLI。
+Claude（web/desktop）、Claude Code、Grok、Meta Muse（消费版 + Muse Code CLI 二选一）、Gemini CLI、ChatGPT、Cursor、VS Code Copilot、Codex。
 
 每个客户端跑完整链路：发现 → 授权 → list vaults → search → read → write → 冲突 → trash → restore；记录实际协商的协议版本、鉴权模式、失败点。
 
 ### Tier 2 — 上线前冒烟（配置文档 + 至少一次连接/工具调用）
 
-Grok、Perplexity、Mistral Vibe、Windsurf、Cline、Zed、JetBrains（mcp-remote）、Goose、Kiro、OpenCode、GitHub Copilot CLI、Warp、LM Studio、Raycast、Open WebUI、LibreChat、Cherry Studio、Chatbox、LobeChat、AnythingLLM（PAT）、扣子 Coze、Microsoft Copilot Studio、n8n。
+Perplexity、Mistral Vibe、Windsurf、Cline、Zed、JetBrains（mcp-remote）、Goose、Kiro、OpenCode、GitHub Copilot CLI、Warp、LM Studio、Raycast、Open WebUI、LibreChat、Cherry Studio、Chatbox、LobeChat、AnythingLLM（PAT）、扣子 Coze、Microsoft Copilot Studio、n8n。
 
 ### Tier 3 — 尽力兼容 / 文档待核实
 

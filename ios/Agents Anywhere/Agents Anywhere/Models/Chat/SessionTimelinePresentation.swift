@@ -31,6 +31,10 @@ final class ChatTimelineRowModel: Identifiable {
     @ObservationIgnored private var entryCache: (cwd: String?, entry: TimelineEntryPresentation)?
     /// False while a streaming batch withholds the final glyph of the received text.
     @ObservationIgnored private var displaysFullText = false
+    /// Whether the last `flush(_:animate:now:)` could have changed anything a
+    /// view reads. The presentation publishes (`flushRevision`) only when
+    /// some row reports true, so restaging an unchanged window is free.
+    @ObservationIgnored private(set) var lastFlushChanged = false
 
     init(_ value: V2TimelineItem, animate: Bool = false) {
         id = value.id; self.value = value; snapshot = value
@@ -42,7 +46,13 @@ final class ChatTimelineRowModel: Identifiable {
     @discardableResult
     func flush(_ next: V2TimelineItem, animate: Bool, now: TimeInterval) -> Bool {
         // Unchanged rows neither recompute their structure nor rescan their text.
-        if hasFlushed && snapshot == next && (animate || displaysFullText) { settle(now: now); return false }
+        if hasFlushed && snapshot == next && (animate || displaysFullText) {
+            let wasRevealing = isRevealing
+            settle(now: now)
+            lastFlushChanged = wasRevealing != isRevealing
+            return false
+        }
+        lastFlushChanged = true
         hasFlushed = true
 #if AA_TIMELINE_PROBE
         TimelineProbeStore.shared.noteStreamFlush()
@@ -221,9 +231,14 @@ final class SessionTimelinePresentation {
         let signpost = PerfSignpost.begin("timeline.flush")
         defer { PerfSignpost.end("timeline.flush", signpost) }
         if let pending {
-            let presented = Set(rows.map(\.id))
-            let previousTail = rows.last?.value.orderSeq ?? Int.min
+            let previousTail = rows.last?.snapshot.orderSeq ?? Int.min
             var started = false
+            // b1913: the repository re-emits the whole window on unrelated
+            // session changes (connection, runtime, metadata), and a hidden
+            // page flushes once when it comes back. Publishing those no-op
+            // flushes re-planned the ~1,700-row window on every tab return
+            // and drawer close while the session sat idle.
+            var changed = !hasPresentedSnapshot
             var updated: [ChatTimelineRowModel] = []
             updated.reserveCapacity(pending.count)
             var orderChanged = pending.count != rows.count
@@ -236,6 +251,7 @@ final class SessionTimelinePresentation {
                     rowsByID[value.id] = row
                 }
                 if row.flush(value, animate: animate, now: now) { started = true }
+                if row.lastFlushChanged { changed = true }
                 if !orderChanged, rows[index] !== row { orderChanged = true }
                 updated.append(row)
             }
@@ -245,17 +261,21 @@ final class SessionTimelinePresentation {
                     : ReplyPresentation.batchInterval)
             }
             if orderChanged {
+                // A drop of a previously presented row means the window itself
+                // moved (a trim, a latest-page swap, a recovery replacement) —
+                // the one shape that needs the viewport re-asserted. The
+                // opening's own first presentation drops nothing and keeps the
+                // claim with `open()`, and an append keeps every old id, so
+                // neither bumps. An unchanged order drops nothing, so the two
+                // id sets are only built when the order moved.
+                let presented = Set(rows.map(\.id))
                 rows = updated
                 rowsByID = Dictionary(uniqueKeysWithValues: updated.map { ($0.id, $0) })
+                if !presented.isSubset(of: Set(updated.map(\.id))) { windowRevision &+= 1 }
+                changed = true
             }
-            // A drop of a previously presented row means the window itself
-            // moved (a trim, a latest-page swap, a recovery replacement) — the
-            // one shape that needs the viewport re-asserted. The opening's own
-            // first presentation drops nothing and keeps the claim with
-            // `open()`, and an append keeps every old id, so neither bumps.
-            if !presented.isSubset(of: Set(updated.map(\.id))) { windowRevision &+= 1 }
             if !hasPresentedSnapshot { hasPresentedSnapshot = true }
-            flushRevision &+= 1
+            if changed { flushRevision &+= 1 }
             self.pending = nil; pendingWasStaged = false
         }
         // A reveal settling flips which renderer may own the row (the live

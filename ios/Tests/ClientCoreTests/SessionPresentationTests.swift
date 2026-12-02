@@ -72,6 +72,21 @@ import Testing
         #expect(changes.changes[1].diff == "-old")
     }
 
+    @Test @MainActor func restagingAnUnchangedWindowDoesNotPublish() throws {
+        let presentation = SessionTimelinePresentation()
+        let value = try item("message", status: "done", content: ["text": "a"])
+        presentation.stage([value], animate: false)
+        presentation.flush(now: 1)
+        let published = presentation.flushRevision
+        presentation.stage([value], animate: false)
+        presentation.flush(now: 2)
+        #expect(presentation.flushRevision == published)
+        presentation.stage([try item("message", status: "done", content: ["text": "b"])], animate: false)
+        presentation.flush(now: 3)
+        #expect(presentation.flushRevision == published + 1)
+        #expect(presentation.rows.first?.text == "b")
+    }
+
     @Test @MainActor func flushRevisionBumpsOnlyWhenAFlushPublishes() throws {
         let presentation = SessionTimelinePresentation()
         let value = try item("message", status: "done", content: ["text": "a"])

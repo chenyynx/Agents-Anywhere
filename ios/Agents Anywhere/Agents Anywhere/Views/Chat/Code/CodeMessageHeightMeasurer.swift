@@ -223,12 +223,23 @@ enum CodeMessageHeightMeasurer {
     private static func assistantTextHeight(_ text: String, width: CGFloat,
                                             typography: TimelineTypographySnapshot,
                                             traits: UITraitCollection?) -> CGFloat {
-        guard let document = AssistantMarkdownDocumentParser.make(
+        // b1913 drawer close: re-measuring a settled group parsed its reply
+        // again on the main thread. This is the leaf's full-parse pipeline, so
+        // it shares the leaf's non-incremental cache slot; a hit also keeps the
+        // attributed strings' identity for the text-height memo.
+        let category = (traits ?? UITraitCollection.current).preferredContentSizeCategory
+        let shareKey = CodeMarkdownDocumentShare.Key(
+            revision: typography.revision, category: category, incremental: false)
+        let document: AssistantMarkdownDocument
+        if let shared = CodeMarkdownDocumentShare.document(text: text, key: shareKey) {
+            document = shared
+        } else if let parsed = AssistantMarkdownDocumentParser.make(
             text: text, resolvesFileReferences: true, typography: typography,
-            codeStyle: CodePageTheme.codeCardStyle(
-                category: (traits ?? UITraitCollection.current)
-                    .preferredContentSizeCategory))?
-            .applyingCodePageTextColors() else {
+            codeStyle: CodePageTheme.codeCardStyle(category: category))?
+            .applyingCodePageTextColors() {
+            CodeMarkdownDocumentShare.store(parsed, text: text, key: shareKey)
+            document = parsed
+        } else {
             return estimatedAssistantTextHeight(text, width: width, typography: typography)
         }
         let scale = traits?.displayScale ?? 2

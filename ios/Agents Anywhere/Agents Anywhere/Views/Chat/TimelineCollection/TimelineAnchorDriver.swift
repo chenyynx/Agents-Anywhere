@@ -677,11 +677,27 @@ final class TimelineAnchorDriver {
 
     // MARK: - Reducer plumbing
 
+    /// A coast that only moves the offset inside the same reading row changes
+    /// the placement once per frame; the trail wants flips between kinds or
+    /// rows (b1905: 69–81 `timeline.anchor.placement` lines a second, each
+    /// paying three `String(describing:)` on the scroll path).
+    private static func reportsPlacementChange(
+        from old: TimelineAnchorPlacement,
+        to new: TimelineAnchorPlacement,
+        event: TimelineAnchorEvent
+    ) -> Bool {
+        guard case .scrolledWithoutAHand = event,
+              case let .reading(oldID, _) = old,
+              case let .reading(newID, _) = new else { return true }
+        return oldID != newID
+    }
+
     private func perform(_ event: TimelineAnchorEvent) {
         let previousPlacement = state.placement
         let reduction = TimelineAnchorReducer.reduce(state, event)
         state = reduction.state
-        if state.placement != previousPlacement {
+        if state.placement != previousPlacement,
+           Self.reportsPlacementChange(from: previousPlacement, to: state.placement, event: event) {
             inputs.onPlacementChanged?(
                 String(describing: previousPlacement),
                 String(describing: state.placement),

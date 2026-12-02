@@ -75,7 +75,6 @@ struct ChatShellView: View {
         inputs.append(("selection", String(describing: appState.chatSelection).hashValue))
         inputs.append(("services", appState.nativeChatServices.map { ObjectIdentifier($0).hashValue } ?? 0))
         inputs.append(("me", appState.me?.userId.hashValue ?? 0))
-        inputs.append(("newKey", appState.nativeChatServices.map { String(describing: $0.newSession.refreshKey).hashValue } ?? 0))
         inputs.append(("tabVisible", shellTabVisible ? 1 : 0))
         inputs.append(("scene", scenePhase.hashValue))
         inputs.append(("size", horizontalSizeClass.hashValue))
@@ -147,12 +146,17 @@ struct ChatShellView: View {
         .onChange(of: panes.chatRequest) { _, _ in
             if tabSelection.tab != .chat { tabSelection.tab = .chat }
         }
-        .task(id: NewSessionLoadKey(target: appState.nativeChatServices?.newSession.refreshKey,
-            presentationID: newSessionPresentationID)) {
-            // Warm the next draft even when launch restores a session/device.
-            // Remounting the welcome view no longer starts its first data load.
-            guard let model = appState.nativeChatServices?.newSession else { return }
-            await model.refresh(connectors: appState.connectors)
+        // Warm the next draft even when launch restores a session/device.
+        // Remounting the welcome view no longer starts its first data load.
+        // A leaf owns the task: its id reads `NewSessionModel.refreshKey`
+        // (connectors, online state, network), and reading it here re-ran this
+        // body on every connector refresh (b1905: `\NewSessionModel.connectors
+        // changed` inside 151–170 ms scroll frames).
+        .background {
+            NewSessionWarmup(
+                model: appState.nativeChatServices?.newSession,
+                presentationID: newSessionPresentationID,
+                connectors: { [appState] in appState.connectors })
         }
         .alert(String(localized: "Could not update session"), isPresented: sessionActionErrorBinding) {
             Button(String(localized: "OK"), role: .cancel) {
@@ -203,14 +207,9 @@ struct ChatShellView: View {
     // MARK: - Shells
 
     private func tabShell(_ layout: ChatSidebarState.Layout) -> some View {
-        SidebarDrawer(
-            isOpen: Bindable(sidebarBox).drawerIsOpen,
-            presentation: .drawer,
-            configuration: .chat,
-            initiallyOpen: { [sidebarBox] in sidebarBox.untrackedState.isOpen(in: .drawer) }
-        ) { _ in
+        ChatTabDrawer(sidebar: sidebarBox) { _ in
             ChatSidebarHeaderView()
-        } sidebar: { safeAreaInsets in
+        } sidebarContent: { safeAreaInsets in
             sidebarContent(safeAreaInsets: safeAreaInsets)
         } content: { _ in
             ShellTabsView(
@@ -798,6 +797,49 @@ struct ChatShellView: View {
 
     private func openSidebar() {
         sidebar.isOpen = true
+    }
+}
+
+/// Zero-size leaf owning the new-session warm-up task, so only it subscribes
+/// to `NewSessionModel.refreshKey`.
+private struct NewSessionWarmup: View {
+    let model: NewSessionModel?
+    let presentationID: UUID
+    let connectors: () -> [V2Connector]
+
+    var body: some View {
+        Color.clear
+            .frame(width: 0, height: 0)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+            .task(id: NewSessionLoadKey(target: model?.refreshKey, presentationID: presentationID)) {
+                guard let model else { return }
+                await model.refresh(connectors: connectors())
+            }
+    }
+}
+
+/// The tab shell's drawer. A `Binding` snapshots its current value when it is
+/// created, so building `Bindable(sidebarBox).drawerIsOpen` inside
+/// `ChatShellView.body` read `ChatSidebarBox.state` there and re-ran the shell
+/// on every drawer motion (b1905: shellBody=1, `\ChatSidebarBox.state
+/// changed`). Built here, only this leaf re-runs; the page closures are the
+/// shell's, and the tab host behind them is `.equatable()`.
+private struct ChatTabDrawer<Header: View, Sidebar: View, Content: View>: View {
+    let sidebar: ChatSidebarBox
+    @ViewBuilder let header: (EdgeInsets) -> Header
+    @ViewBuilder let sidebarContent: (EdgeInsets) -> Sidebar
+    @ViewBuilder let content: (EdgeInsets) -> Content
+
+    var body: some View {
+        SidebarDrawer(
+            isOpen: Bindable(sidebar).drawerIsOpen,
+            presentation: .drawer,
+            configuration: .chat,
+            initiallyOpen: { [sidebar] in sidebar.untrackedState.isOpen(in: .drawer) },
+            sidebarHeader: header,
+            sidebar: sidebarContent,
+            content: content)
     }
 }
 

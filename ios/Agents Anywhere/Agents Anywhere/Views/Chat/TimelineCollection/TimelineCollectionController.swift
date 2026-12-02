@@ -132,6 +132,12 @@ final class TimelineCollectionController: UIViewController {
         let height: CGFloat
     }
     private var pendingHostedReports: [String: PendingHostedReport] = [:]
+    /// b1926: the page's first snapshot landed while it was suspended under
+    /// a drawer/tab transition and that transition has not ended yet.
+    /// Geometry reports parked in this window land on the next run-loop turn
+    /// (`TimelineSuspendedHeightReport`).
+    private var firstPaintUnderTransition = false
+    private var suspendedHeightLandingScheduled = false
     /// When a hosted row was first seen by a settle pass without a geometry
     /// report. The single first-materialization fit waits for one more layout
     /// opportunity; the cell can still be measuring its pre-layout skeleton on
@@ -1015,6 +1021,7 @@ final class TimelineCollectionController: UIViewController {
         // First paint under a moving drawer: build only the bottom of the
         // window now and park the whole window for the settle.
         let landsUnderTransition = navigationSuspended && !hasAppliedSnapshot
+        if landsUnderTransition { firstPaintUnderTransition = true }
         var items = items
         if landsUnderTransition, !historyPaging,
            items.count > Self.transitionFirstPaintItems {
@@ -2326,8 +2333,17 @@ final class TimelineCollectionController: UIViewController {
     private func hostedContentHeightReported(_ height: CGFloat, for item: TimelineListItem,
                                              reportedKey: TimelineHeightKey,
                                              reportedSignature: TimelineContentSignature) {
-        guard let content, !navigationSuspended, columnWidth > 0,
+        guard let content, columnWidth > 0,
               height.isFinite, height > 0 else { return }
+        // b1926: a report that arrives under the drawer is the row's first
+        // real measurement; dropping it left the correction for after the
+        // transition, where it moved a still page (see
+        // `TimelineSuspendedHeightReport`).
+        let suspendedAction = TimelineSuspendedHeightReport.action(
+            navigationSuspended: navigationSuspended,
+            enabled: TimelineSuspendedHeightLanding.enabled,
+            firstPaintUnderTransition: firstPaintUnderTransition)
+        if suspendedAction == .drop { return }
         guard let current = layout.heights.currentKey(for: item.itemID) else { return }
         // The cell's body belongs to the configuration that captured
         // `reportedKey`. A different current key normally means an apply
@@ -2352,6 +2368,13 @@ final class TimelineCollectionController: UIViewController {
         // for this key, so the one-shot first-materialization fallback must
         // not fit the same row as well.
         hostedGeometryKeys[item.itemID] = key
+        if suspendedAction == .park || suspendedAction == .parkAndLandSoon {
+            // Newest value wins; the settle fallback fit stays off for this
+            // key because the geometry path has reported it.
+            pendingHostedReports[item.itemID] = PendingHostedReport(key: key, height: height)
+            if suspendedAction == .parkAndLandSoon { scheduleSuspendedHeightLanding() }
+            return
+        }
         let driverMoving = anchorDriver?.state.motion == .easing
             || anchorDriver?.state.motion == .flying
         if driverMoving {
@@ -2404,6 +2427,59 @@ final class TimelineCollectionController: UIViewController {
                 suppressOffsetAdjustment: suppressOffsetAdjustment,
                 probeSource: "rowMeasured")
         }
+    }
+
+    /// b1926: lands the geometry reports parked during the first paint under
+    /// a transition on the next run-loop turn (coalesced: one write for every
+    /// row that reported in the same pass). The driver's instant landing
+    /// re-answers an `.end` placement in the same write, so the correction is
+    /// absorbed while the drawer still moves instead of after it settles.
+    private func scheduleSuspendedHeightLanding() {
+        guard !suspendedHeightLandingScheduled else { return }
+        suspendedHeightLandingScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.suspendedHeightLandingScheduled = false
+            // A resume in the meantime already landed them with the window.
+            guard self.navigationSuspended, self.firstPaintUnderTransition,
+                  !self.pendingHostedReports.isEmpty,
+                  self.isViewLoaded, self.collectionView != nil else { return }
+            // A report that arrived inside a snapshot transaction waits for
+            // the next turn; the resume flush is the backstop.
+            guard !self.isPerformingSnapshot else {
+                self.scheduleSuspendedHeightLanding()
+                return
+            }
+            self.landPendingHostedReports(reason: "firstPaint")
+        }
+    }
+
+    /// Writes every parked geometry report in one pass and lets the driver
+    /// place an `.end` page against the new heights in the same write.
+    private func landPendingHostedReports(reason: String) {
+        guard !pendingHostedReports.isEmpty, let collectionView else { return }
+        let count = pendingHostedReports.count
+        let offsetBefore = collectionView.contentOffset.y
+        let heightBefore = layout.contentHeight
+        if let driver = anchorDriver {
+            driver.landContentInstantly {
+                applyPendingHostedReports()
+                collectionView.layoutIfNeeded()
+            }
+        } else {
+            applyPendingHostedReports()
+            collectionView.layoutIfNeeded()
+        }
+        ClientDiagnosticsLog.shared.record(
+            kind: "timeline.settle.offset",
+            sessionID: diagnosticSessionID,
+            detail: ["phase": "land",
+                     "reason": reason,
+                     "rows": String(count),
+                     "offsetBefore": String(format: "%.2f", offsetBefore),
+                     "offsetAfter": String(format: "%.2f", collectionView.contentOffset.y),
+                     "contentDelta": String(format: "%.2f", layout.contentHeight - heightBefore)],
+            dedupe: false)
     }
 
     /// Applies the reports parked while a programmatic return owned the
@@ -3833,13 +3909,20 @@ final class TimelineCollectionController: UIViewController {
             }
             // Land parked content before the driver places the viewport
             // against the new heights, in one write rather than a follow.
+            // b1926: geometry reports parked during the suspension land in
+            // the same write as the parked window.
+            let landsParkedReports = TimelineSuspendedHeightLanding.enabled
+                && !pendingHostedReports.isEmpty
+            firstPaintUnderTransition = false
             if let driver = anchorDriver, collectionView != nil {
                 driver.landContentInstantly {
                     applyPendingIfNeeded()
+                    if landsParkedReports { applyPendingHostedReports() }
                     collectionView.layoutIfNeeded()
                 }
             } else {
                 applyPendingIfNeeded()
+                if landsParkedReports { applyPendingHostedReports() }
             }
             // The driver's navigationSuspendedChanged(false) performs the
             // placement itself.

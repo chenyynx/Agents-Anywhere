@@ -728,6 +728,7 @@ final class TimelineListLayout: UICollectionViewLayout {
                     correction: correction, before: traceBefore,
                     note: isInsideUpdate ? "inside" : "outside")
 #endif
+        let settleOffsetBefore = collectionView.contentOffset.y
         if isInsideUpdate {
             if let correction, correction != 0 {
                 if insertionOwed != nil,
@@ -750,6 +751,73 @@ final class TimelineListLayout: UICollectionViewLayout {
         traceOffset("invalidateApplied", itemID: itemID,
                     after: collectionView.contentOffset.y)
 #endif
+        recordSettleOffset(itemID: itemID, attributes: attributes,
+                           delta: contentSizeDelta, correction: correction,
+                           offsetBefore: settleOffsetBefore, state: state,
+                           source: probeSource)
+    }
+
+    /// b1926 `timeline.settle.offset`: a height correction of a row the
+    /// reader can see, with the offset before it and after the layout pass
+    /// that applied it. `timeline.row.height` only names changes of 3 pt and
+    /// more, so the 1 pt late shift of a cached open (pp 2026-12-03) left no
+    /// trace. Streaming rows and gestures are excluded (they correct every
+    /// frame by design); at most four lines a second, the rest counted.
+    private var settleOffsetLogAt: CFTimeInterval = 0
+    private var settleOffsetLogsInWindow = 0
+    private var settleOffsetSuppressed = 0
+
+    private func recordSettleOffset(itemID: String, attributes: TimelineListLayoutAttributes,
+                                    delta: CGFloat, correction: CGFloat?,
+                                    offsetBefore: CGFloat,
+                                    state: TimelineLayoutInteractionState,
+                                    source: String) {
+        guard abs(delta) > 0.5, let collectionView else { return }
+        guard !state.isTracking, !state.isDecelerating,
+              !state.streamingItemIDs.contains(itemID) else { return }
+        let top = viewportTop
+        let bottom = viewportBottom
+        // Rows entirely outside the viewport move nothing the reader sees
+        // unless they sit above it without compensation; keep those too.
+        let above = attributes.frame.maxY <= top
+        let visible = attributes.frame.maxY > top && attributes.frame.minY < bottom
+        guard visible || (above && (correction ?? 0) == 0) else { return }
+        let now = CACurrentMediaTime()
+        if now - settleOffsetLogAt >= 1 {
+            settleOffsetLogAt = now
+            settleOffsetLogsInWindow = 0
+        }
+        guard settleOffsetLogsInWindow < 4 else {
+            settleOffsetSuppressed += 1
+            return
+        }
+        settleOffsetLogsInWindow += 1
+        var detail = ["phase": "row",
+                      "item": itemID,
+                      "index": String(attributes.indexPath.item),
+                      "delta": String(format: "%.2f", delta),
+                      "correction": correction.map { String(format: "%.2f", $0) } ?? "-",
+                      "rowTop": String(format: "%.2f", attributes.frame.minY - top),
+                      "rowBottom": String(format: "%.2f", attributes.frame.maxY - top),
+                      "where": visible ? "visible" : "above",
+                      "inside": isInsideUpdate ? "1" : "0",
+                      "pinning": state.isAutoScrollPinning ? "1" : "0",
+                      "source": source.isEmpty ? "-" : source,
+                      "offsetBefore": String(format: "%.2f", offsetBefore)]
+        if settleOffsetSuppressed > 0 {
+            detail["suppressed"] = String(settleOffsetSuppressed)
+            settleOffsetSuppressed = 0
+        }
+        // The adjustment lands in the next layout pass; read the offset the
+        // reader actually got once that pass ran.
+        DispatchQueue.main.async { [weak collectionView] in
+            var line = detail
+            line["offsetAfter"] = collectionView.map {
+                String(format: "%.2f", $0.contentOffset.y)
+            } ?? "-"
+            ClientDiagnosticsLog.shared.record(
+                kind: "timeline.settle.offset", detail: line, dedupe: false)
+        }
     }
 
     // MARK: - Cell self-sizing exceptions (category B)

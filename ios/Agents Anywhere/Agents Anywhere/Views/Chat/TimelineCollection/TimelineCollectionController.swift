@@ -472,7 +472,7 @@ final class TimelineCollectionController: UIViewController {
                 // motion start or an arrival disarms it again.
                 if action == "start" {
                     self.setFlightProbe(merged["spring"] == "fly")
-                } else if action == "arrived" {
+                } else if action == "arrived" || action == "stop" {
                     self.setFlightProbe(false)
                 }
                 if action == "scroll" {

@@ -1040,9 +1040,9 @@ enum CodeMarkdownDocumentShare {
     /// Upper bound on entries, so a session of tiny replies cannot grow the
     /// dictionary without limit.
     private static let entryCapacity = 4096
-    /// Total UTF-16 length of the shared texts (about 3 MB of text; the
-    /// parsed documents are a small multiple of it).
-    private static let costBudget = 1_500_000
+    /// Total UTF-16 length of the shared texts (about 2 MB of text; the
+    /// parsed documents with their attributed strings are a small multiple).
+    private static let costBudget = 1_000_000
     /// Texts shorter than this are cheap to parse and would only churn the LRU.
     private static let minimumLength = 64
     private static var entries: [Int: Entry] = [:]

@@ -945,8 +945,20 @@ final class TimelineAnchorDriver {
         scrollView?.window?.screen.maximumFramesPerSecond ?? 60
     }
 
-    private func stopMover() {
+    /// `logsStop`: report an interrupted motion to the diagnostics log. A
+    /// `start` with no `arrived` read as a visible glide in b1920's log
+    /// (Fo4Ve: start delta 60879, then the next record already at 61859),
+    /// when `landContentInstantly` had cut it in the same call. Arrival
+    /// passes false; it has its own `arrived` record.
+    private func stopMover(logsStop: Bool = true) {
         moverIsContent = false
+        if logsStop, mover.isRunning {
+            inputs.onMoverEvent?("stop", [
+                "spring": springLabel(mover.spring),
+                "position": String(format: "%.1f", mover.position),
+                "motion": String(describing: state.motion),
+            ])
+        }
 #if AA_TIMELINE_PROBE
         if mover.isRunning {
             AnchorDeviceProbe.shared.recordMover(
@@ -990,7 +1002,7 @@ final class TimelineAnchorDriver {
                 "position": String(format: "%.1f", step.position),
                 "target": String(format: "%.1f", target),
             ])
-            stopMover()
+            stopMover(logsStop: false)
             state.motion = .resting
             perform(.arrived)
             if state.placement == .end {

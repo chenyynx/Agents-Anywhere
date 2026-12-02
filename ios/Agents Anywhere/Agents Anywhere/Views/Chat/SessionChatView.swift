@@ -667,7 +667,13 @@ struct SessionChatView: View, Equatable {
          onTogglePinned: @escaping (Bool) -> Void) {
         self.model = model
         sessionIdentity = model.session
-        _hasStartedLoading = State(initialValue: model.hasCompletedOpening)
+        // A session already in memory mounts its transcript on the tap, under
+        // the closing drawer, the way the official app shows the conversation
+        // during the slide. Waiting for the settle (+120 ms) is what left a
+        // blank page after the drawer closed (pp 2026-12-02). Cold opens
+        // still wait: their content is a network read away anyway.
+        _hasStartedLoading = State(initialValue: model.hasCompletedOpening
+            || model.opensFromCachedSnapshot)
         self.deviceName = deviceName
         self.fallbackTitle = fallbackTitle
         self.fallbackRuntimeName = fallbackRuntimeName

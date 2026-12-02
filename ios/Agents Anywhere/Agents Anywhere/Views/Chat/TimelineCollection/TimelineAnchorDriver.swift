@@ -620,6 +620,14 @@ final class TimelineAnchorDriver {
         stickyFollow = true
     }
 
+    /// A page's first snapshot under a moving drawer: write the end offset
+    /// now, without the mover (suspended) or the reducer's event path. The
+    /// settle's `placeDirect` re-asserts the same placement.
+    func placeEndImmediately() {
+        state.placement = .end
+        placeDirect()
+    }
+
     func requestEnd(animated: Bool) {
         isHistoryPaging = false
         perform(.askedForEnd(animated: animated))

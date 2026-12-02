@@ -214,9 +214,15 @@ final class TimelineCollectionController: UIViewController {
     /// Applies park for the drawer/tab transition and for a hidden page that
     /// has content on screen. History pages are exempt: their anchor
     /// compensation must land on the frame it was computed for.
+    /// A page's first snapshot never parks: a page mounted under the drawer
+    /// lands its content during the slide instead of after it.
     private var appliesParked: Bool {
-        navigationSuspended || (pageHidden && hasAppliedSnapshot)
+        (navigationSuspended || pageHidden) && hasAppliedSnapshot
     }
+    /// Units the first snapshot of a page mounted under a moving drawer
+    /// builds; the whole window follows the moment the drawer settles. Enough
+    /// to fill a phone screen from the bottom, cheap enough for one frame.
+    private static let transitionFirstPaintItems = 12
 #if DEBUG
     /// Set by `TimelineAutoRun` only. Never reachable from the product UI.
     private(set) var testGestureState: (tracking: Bool, decelerating: Bool)?
@@ -865,7 +871,9 @@ final class TimelineCollectionController: UIViewController {
             // A deferred reload re-reads the adapter generation, so it also
             // supersedes whatever snapshot was parked before.
             reloadFromContent()
-            return
+            // Same generation: the parked window (the rest of a first paint)
+            // is still the latest content and has to land now.
+            if reloadDeferred || pendingApply == nil { return }
         }
         guard let pending = pendingApply else { return }
         pendingApply = nil
@@ -980,6 +988,21 @@ final class TimelineCollectionController: UIViewController {
             return
         }
         pendingApply = nil
+        // First paint under a moving drawer: build only the bottom of the
+        // window now and park the whole window for the settle.
+        let landsUnderTransition = navigationSuspended && !hasAppliedSnapshot
+        var items = items
+        if landsUnderTransition, !historyPaging,
+           items.count > Self.transitionFirstPaintItems {
+            pendingApply = (items: items, animating: false)
+            items = Array(items.suffix(Self.transitionFirstPaintItems))
+            ClientDiagnosticsLog.shared.record(
+                kind: "timeline.firstPaint.transition",
+                sessionID: diagnosticSessionID,
+                detail: ["items": String(items.count),
+                         "parked": String(pendingApply?.items.count ?? 0)],
+                dedupe: false)
+        }
         hasAppliedSnapshot = true
         isPerformingSnapshot = true
 #if AA_TIMELINE_PROBE
@@ -1410,6 +1433,12 @@ final class TimelineCollectionController: UIViewController {
                 + "contentH=\(self.layout.contentHeight)")
 #endif
             if resolveWindowBottom { self.resolveWindowReplacementBottom() }
+            if landsUnderTransition {
+                // The suspended driver places nothing; land this first paint
+                // at the bottom so the slide reveals the latest messages.
+                self.collectionView.layoutIfNeeded()
+                self.anchorDriver?.placeEndImmediately()
+            }
             self.onApplyCompleted?()
             self.schedulePendingMeasurements()
             self.noteEstimateStalls()

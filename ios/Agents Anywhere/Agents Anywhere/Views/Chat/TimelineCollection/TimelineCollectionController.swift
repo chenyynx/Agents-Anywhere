@@ -2528,12 +2528,10 @@ final class TimelineCollectionController: UIViewController {
             guard self.navigationSuspended, self.firstPaintUnderTransition,
                   !self.pendingHostedReports.isEmpty,
                   self.isViewLoaded, self.collectionView != nil else { return }
-            // A report that arrived inside a snapshot transaction waits for
-            // the next turn; the resume flush is the backstop.
-            guard !self.isPerformingSnapshot else {
-                self.scheduleSuspendedHeightLanding()
-                return
-            }
+            // Inside a snapshot transaction the reports stay parked; the next
+            // report schedules another landing and the resume flush is the
+            // backstop.
+            guard !self.isPerformingSnapshot else { return }
             self.landPendingHostedReports(reason: "firstPaint")
         }
     }

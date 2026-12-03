@@ -97,6 +97,19 @@ import Testing
         #expect(try database.rowCount(sessionID: "new") == 0)
     }
 
+    /// No per-session row cap: a long session under the byte budget keeps
+    /// every row (the old 5000-row cut left half sessions on disk).
+    @Test func trimNeverCutsALongSessionInHalf() throws {
+        let path = temporaryPath()
+        let database = try TimelineDatabase(path: path.path)
+        defer { try? database.close() }
+        try database.replace(try snapshot(count: 5_200))
+        let evicted = try database.trim(to: .max)
+        #expect(evicted.isEmpty)
+        #expect(try database.rowCount(sessionID: "session") == 5_200)
+        #expect(try database.hasOlderRows(sessionID: "session", beforeOrderSeq: 2))
+    }
+
     @Test func clearCacheKeepsPinnedRowsAndSessionMeta() throws {
         let path = temporaryPath()
         let database = try TimelineDatabase(path: path.path)

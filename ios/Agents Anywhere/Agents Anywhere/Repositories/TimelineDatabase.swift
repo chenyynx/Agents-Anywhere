@@ -352,31 +352,14 @@ nonisolated final class TimelineDatabase {
         }
     }
 
-    /// Enforces the per-session row cap, then evicts unpinned sessions from
-    /// least-recently-used to most recent until the byte budget fits. Returns
-    /// the session IDs whose rows were evicted so the caller can remove their
-    /// legacy JSON cache too.
+    /// Evicts whole unpinned sessions from least-recently-used to most
+    /// recent until the byte budget fits. There is no per-session row cap: a
+    /// session is cached whole or not at all, so its oldest pages never
+    /// silently vanish from disk while the window still says they exist.
+    /// Returns the session IDs whose rows were evicted so the caller can
+    /// remove their legacy JSON cache too.
     func trim(to limitBytes: Int64) throws -> [String] {
         try pool.write { db in
-            let sessions = try Row.fetchAll(db, sql: "SELECT session_id, pinned FROM session_meta")
-            for row in sessions {
-                let pinned: Bool = row["pinned"]
-                guard !pinned else { continue }
-                let id: String = row["session_id"]
-                let count = try Int.fetchOne(db, sql: """
-                    SELECT COUNT(*) FROM timeline_items WHERE session_id = ?
-                    """, arguments: [id]) ?? 0
-                guard count > 5000 else { continue }
-                try db.execute(sql: """
-                    DELETE FROM timeline_items
-                    WHERE session_id = ? AND item_id IN (
-                        SELECT item_id FROM timeline_items
-                        WHERE session_id = ? ORDER BY order_seq ASC, item_id ASC LIMIT ?
-                    )
-                    """, arguments: [id, id, count - 5000])
-                try Self.updateCacheBytes(db, sessionID: id)
-            }
-
             var total = try Int64.fetchOne(db, sql: """
                 SELECT COALESCE(SUM(cache_bytes), 0) FROM session_meta
                 """) ?? 0

@@ -38,7 +38,7 @@ struct SessionChangesSheet: View {
                 ToolbarItem(placement: .principal) {
                     changesTitle
                 }
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItem(placement: .topBarLeading) {
                     Button {
                         dismiss()
                     } label: {

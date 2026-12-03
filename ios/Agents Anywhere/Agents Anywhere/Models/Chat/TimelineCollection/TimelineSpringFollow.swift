@@ -73,12 +73,15 @@ nonisolated enum TimelineSpringFollow {
         2 * max(0, visibleHeight)
     }
 
-    /// A jump longer than one visible viewport is pre-placed one viewport
-    /// short of the target before flying; shorter jumps take off from the
-    /// current offset.
+    /// A jump longer than the catch-up distance (two viewports, official
+    /// `0x1019deecc`) is pre-placed one viewport short of the target before
+    /// flying; anything within two viewports glides the whole way. The old
+    /// one-viewport gate jumped on 1–2 screen returns the official app slides
+    /// through (user 2026-12-03 11:23).
     static func preplacedOffset(target: CGFloat, current: CGFloat,
                                 visibleHeight: CGFloat) -> CGFloat {
-        guard visibleHeight > 0, abs(target - current) > visibleHeight else {
+        guard visibleHeight > 0,
+              abs(target - current) > catchUpDistance(visibleHeight: visibleHeight) else {
             return current
         }
         return target > current ? target - visibleHeight : target + visibleHeight

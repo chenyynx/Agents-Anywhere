@@ -901,14 +901,8 @@ final class TimelineAnchorDriver {
             preplaced = TimelineSpringFollow.cappedFullDistanceStart(
                 target: target, current: current, visibleHeight: visible)
         } else {
-            // The official viewport here is the whole scroll view (the chat
-            // runs under its translucent bars): its returns glide ~852 pt on
-            // an 852 pt screen, while the inset-trimmed height left AA with a
-            // ~580 pt glide that read short and abrupt (official recording
-            // 2026-12-03 10:36 vs b1947 11:42).
             preplaced = TimelineSpringFollow.preplacedOffset(
-                target: target, current: current,
-                visibleHeight: max(visible, view.bounds.height))
+                target: target, current: current, visibleHeight: visible)
         }
         if abs(preplaced - current) >= pixel {
             writeOffset(preplaced)

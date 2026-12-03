@@ -32,6 +32,11 @@ final class TimelineAnchorDriver {
         /// The detail carries the spring, target/position/delta and whether
         /// content growth or an explicit request started the motion.
         var onMoverEvent: ((String, [String: String]) -> Void)?
+        /// Lays the collection out in the current frame until every visible
+        /// cell sits on its layout frame (rows realized by a jump or a fly
+        /// frame measure themselves inside that pass). Nil: one
+        /// `layoutIfNeeded`.
+        var settleLayout: (() -> Void)?
     }
 
     private(set) weak var scrollView: UICollectionView?
@@ -914,7 +919,14 @@ final class TimelineAnchorDriver {
             // glide — both back-to-bottom taps in b1947. The jump frame is a
             // discontinuity anyway; a late jump frame is invisible, a stalled
             // first glide frame is not. Content follows never pre-place.
-            if !contentMove { view.layoutIfNeeded() }
+            //
+            // Realizing them measures them, and those first heights move the
+            // rows below from inside the same pass; settle until every
+            // visible cell sits on its frame, or the jump frame shows a
+            // measured row over an unmoved neighbour (`timeline.row.overlap
+            // source=explicit-return`). The Mover starts from the settled
+            // offset (a row above the top grows upward during a fly).
+            if !contentMove { layoutRealizedRows() }
         }
         mover.start(at: view.contentOffset.y, spring: spring, usesPace: !contentMove)
         moverPlacement = state.placement
@@ -933,6 +945,14 @@ final class TimelineAnchorDriver {
 #endif
         state.motion = spring == .fly ? .flying : .easing
         startLink()
+    }
+
+    private func layoutRealizedRows() {
+        if let settle = inputs.settleLayout {
+            settle()
+        } else {
+            scrollView?.layoutIfNeeded()
+        }
     }
 
     private func springLabel(_ spring: TimelineSpringFollow.Spring) -> String {
@@ -1040,6 +1060,12 @@ final class TimelineAnchorDriver {
         // (2026-12-03 11:20) shows it at the top and at the bottom. The
         // slack still bounds it to one viewport.
         writeOffset(step.position, allowSlack: mover.spring == .fly && !moverIsContent)
+        // Each glide frame of an explicit fly brings rows in through an edge.
+        // Lay them out (and let their first heights land) now, in this
+        // frame, rather than in the commit, where the rows they move would
+        // only follow one frame later. A layout correction here moves the
+        // offset; the next tick reseeds from it with the fly's velocity.
+        if mover.spring == .fly, !moverIsContent { layoutRealizedRows() }
         if step.arrived {
             inputs.onMoverEvent?("arrived", [
                 "spring": springLabel(mover.spring),

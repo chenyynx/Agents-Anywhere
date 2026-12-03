@@ -134,6 +134,23 @@ nonisolated struct TimelinePreferredAttributesDecision: Equatable {
         return delta
     }
 
+    /// Offset compensation while an explicit fly runs. A fly realizes rows at
+    /// their estimate as they enter the viewport; moving up, each one enters
+    /// through the top edge, partly visible, and its first real height used to
+    /// grow it downward — every row under it jumped by the estimate error
+    /// mid-glide and again on landing (status-bar back-to-top, 2026-12-03).
+    /// During the fly the reader is not reading a row, so the anchor is the
+    /// band on screen: any row that starts above the viewport top (fully above
+    /// or straddling it) grows upward instead. The Mover adopts the moved
+    /// offset with its velocity, and its target is re-read from the placement
+    /// (first row top / live bottom), so the glide absorbs the extra distance.
+    static func explicitFlyCorrection(delta: CGFloat,
+                                      cellMinY: CGFloat,
+                                      viewportTop: CGFloat) -> CGFloat? {
+        guard delta != 0, cellMinY < viewportTop - 0.5 else { return nil }
+        return delta
+    }
+
     /// Whether a height change on this row moves anything the reader can see.
     /// The row itself, or any row below it; a row entirely below the viewport
     /// moves nothing visible, and a row entirely above it only matters while

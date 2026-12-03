@@ -628,12 +628,18 @@ final class TimelineListLayout: UICollectionViewLayout {
             // height and collapse the row under the finger; this is not an
             // unseen correction, so it lands now.
         }
+        var correction = decision.correction
+        if correction == nil, state.isExplicitFly, !state.keyboardTransition,
+           !state.suppressContentOffsetAdjustment {
+            correction = TimelinePreferredAttributesDecision.explicitFlyCorrection(
+                delta: delta, cellMinY: attributes.frame.minY, viewportTop: viewportTop)
+        }
         heights.set(height, for: key, tier: .measured)
         heights.resolvePending(itemID)
         heights.noteDisplayedHeight(height, for: itemID)
         attributes.isMeasured = true
         invalidateHeight(itemID: itemID, attributes: attributes,
-                         correction: suppressOffsetAdjustment ? nil : decision.correction,
+                         correction: suppressOffsetAdjustment ? nil : correction,
                          contentSizeDelta: delta,
                          state: state, probeSource: probeSource,
                          patchHeight: height)
@@ -1207,8 +1213,12 @@ final class TimelineListLayout: UICollectionViewLayout {
             attributes.isMeasured = true
             return
         }
-        let correction = TimelinePreferredAttributesDecision.heightChangeCorrection(
+        var correction = TimelinePreferredAttributesDecision.heightChangeCorrection(
             delta: delta, cellMaxY: attributes.frame.maxY, viewportTop: viewportTop)
+        if correction == nil, browsing.isExplicitFly, !browsing.keyboardTransition {
+            correction = TimelinePreferredAttributesDecision.explicitFlyCorrection(
+                delta: delta, cellMinY: attributes.frame.minY, viewportTop: viewportTop)
+        }
 #if DEBUG
         traceHeightUpdate("selfMeasure", itemIDs: [itemID],
                           contentSize: delta, offset: correction,

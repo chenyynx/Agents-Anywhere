@@ -20,6 +20,11 @@ nonisolated struct TimelineLayoutInteractionState: Equatable {
     var userIsScrolling = false
     var mode: TimelineScrollState.Mode = .reading
     var streamingItemIDs: Set<String> = []
+    /// An explicit return (back-to-top / back-to-bottom fly) is running. Its
+    /// jump and every frame of its glide realize rows that were never laid
+    /// out; their first heights must keep the band on screen still
+    /// (`TimelinePreferredAttributesDecision.explicitFlyCorrection`).
+    var isExplicitFly = false
 
     var isAutoScrollPinning: Bool {
         TimelinePreferredAttributesDecision.isAutoScrollPinning(

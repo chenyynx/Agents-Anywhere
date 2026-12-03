@@ -25,6 +25,26 @@ import Testing
             delta: 0, cellMaxY: 100, viewportTop: 300) == nil)
     }
 
+    @Test func explicitFlyCorrectionKeepsTheVisibleBandStill() {
+        // A row straddling the viewport top (entering through the top edge of
+        // a back-to-top glide) grows upward during a fly: the rows under it
+        // stay where the reader sees them.
+        #expect(TimelinePreferredAttributesDecision.explicitFlyCorrection(
+            delta: 315, cellMinY: 250, viewportTop: 300) == 315)
+        // Entirely above the viewport: same as the resting rule.
+        #expect(TimelinePreferredAttributesDecision.explicitFlyCorrection(
+            delta: -40, cellMinY: 100, viewportTop: 300) == -40)
+        // Starting at or below the top (a row entering from the bottom of a
+        // back-to-bottom glide, or the first row at the very top): it grows
+        // downward and the offset stays.
+        #expect(TimelinePreferredAttributesDecision.explicitFlyCorrection(
+            delta: 120, cellMinY: 300, viewportTop: 300) == nil)
+        #expect(TimelinePreferredAttributesDecision.explicitFlyCorrection(
+            delta: 120, cellMinY: 900, viewportTop: 300) == nil)
+        #expect(TimelinePreferredAttributesDecision.explicitFlyCorrection(
+            delta: 0, cellMinY: 100, viewportTop: 300) == nil)
+    }
+
     @Test func officialEstimateMatchesTheReverseEngineeredFormula() {
         // Official `SessionRowHeightEstimator` (0x10253deec): lines ×
         // lineHeight × 0.9, floored at 44 pt.

@@ -588,7 +588,8 @@ final class TimelineCollectionController: UIViewController {
                     sessionID: self.diagnosticSessionID,
                     detail: merged,
                     dedupe: false)
-            }))
+            },
+            settleLayout: { [weak self] in self?.settleLayoutInFrame() }))
         anchorDriver?.setSuspended(navigationSuspended)
         applySafeAreaInsetsIfMounted()
 #if AA_TIMELINE_PROBE
@@ -792,6 +793,52 @@ final class TimelineCollectionController: UIViewController {
                 extra: ["ms": String(format: "%.0f", passMs)])
         }
     }
+
+    /// Lays the collection out now and leaves no visible cell on a frame its
+    /// layout no longer holds, before this frame commits.
+    ///
+    /// An explicit fly's jump and each glide frame realize rows that were
+    /// never laid out. Their first height (the cell's one self-measure, a
+    /// structural seed, or the hosting geometry report fired from the cell's
+    /// own layout) invalidates the layout from inside the pass that realized
+    /// them: the measured cell already shows its new height while the rows
+    /// under it keep their old frames until the next pass — the next commit.
+    /// That commit is the overlap frame (`timeline.row.overlap
+    /// source=explicit-return`, upper row grown, lower row unmoved, no other
+    /// height change), and the next one is the jump. The periodic
+    /// `syncVisibleCellFrames` runs 50 ms later and skips hosted rows, so it
+    /// cannot close it. Repeat the pass here until the collection is clean
+    /// and every visible cell matches its attributes (bounded).
+    private func settleLayoutInFrame() {
+        guard isViewLoaded, let collectionView else { return }
+        collectionView.layoutIfNeeded()
+        guard !navigationSuspended, !isPerformingSnapshot else { return }
+        for _ in 0..<Self.inFrameSettlePasses {
+            if collectionView.layer.needsLayout() {
+                collectionView.layoutIfNeeded()
+                continue
+            }
+            var stale: [IndexPath] = []
+            for indexPath in collectionView.indexPathsForVisibleItems {
+                guard let cell = collectionView.cellForItem(at: indexPath),
+                      let attributes = layout.layoutAttributesForItem(at: indexPath)
+                else { continue }
+                if abs(cell.frame.minY - attributes.frame.minY) > 0.5
+                    || abs(cell.frame.height - attributes.frame.height) > 0.5 {
+                    stale.append(indexPath)
+                }
+            }
+            guard !stale.isEmpty else { return }
+            let context = UICollectionViewLayoutInvalidationContext()
+            context.invalidateItems(at: stale)
+            collectionView.collectionViewLayout.invalidateLayout(with: context)
+            collectionView.layoutIfNeeded()
+        }
+    }
+
+    /// Passes `settleLayoutInFrame` may run: a realized row's measurement,
+    /// the rows it moved, and one repair of a cell UIKit left behind.
+    private static let inFrameSettlePasses = 3
 
     /// Arms the probe for one fly. The display link matters: a fly changes the
     /// offset on its own timer and does not necessarily run a layout pass, so
@@ -2636,12 +2683,16 @@ final class TimelineCollectionController: UIViewController {
             // The height must land now — freezing it would freeze the target —
             // but it must not post an offset adjustment that fights the
             // spring. Official `rowMeasured` writes the height and lets the
-            // Mover answer the placement. Cost: the official above-viewport
-            // compensation (05 §2.2 step 6) is suppressed too, so content
-            // above a growing row can shift for the duration of the return.
+            // Mover answer the placement. A content follow (`.easing`) keeps
+            // its offset untouched. An explicit fly does compensate: a row
+            // that starts above the viewport top grows upward
+            // (`explicitFlyCorrection`), and the Mover reseeds from the moved
+            // offset with its velocity. Suppressing it there shifted the
+            // whole visible band by each entering row's estimate error —
+            // the back-to-top glide's mid-air and post-landing jumps.
             pendingHostedReports[item.itemID] = nil
             applyHostedHeight(height, id: item.itemID, key: key,
-                              suppressOffsetAdjustment: true)
+                              suppressOffsetAdjustment: anchorDriver?.state.motion != .flying)
             return
         }
         if phase.phase == .animating {
@@ -4630,6 +4681,7 @@ extension TimelineCollectionController: TimelineListLayoutHost {
         state.interactionPresented = interactionPresented
         state.mode = driverFollowing ? .following : .reading
         state.suppressContentOffsetAdjustment = navigationSuspended
+        state.isExplicitFly = anchorDriver?.state.motion == .flying
         return state
     }
 

@@ -571,7 +571,8 @@ final class TimelineAnchorDriver {
         if mover.isRunning {
             // A UIKit layout correction moved the page under the Mover. Adopt
             // the live position; the next tick continues from there.
-            mover.reseed(at: scrollView?.contentOffset.y ?? mover.position)
+            mover.reseed(at: scrollView?.contentOffset.y ?? mover.position,
+                         keepsVelocity: mover.spring == .fly && !moverIsContent)
             return
         }
         if isHistoryPaging {
@@ -997,22 +998,29 @@ final class TimelineAnchorDriver {
             state.motion = .resting
             return
         }
-        let now = CACurrentMediaTime()
+        // Step by the link's own frame-to-frame presentation time, not the
+        // callback's wall clock: the callback lands at a varying point inside
+        // the frame, and that jitter made equal frames take unequal steps.
+        let now = link.targetTimestamp
         let dt = now - lastTick
         lastTick = now
         if abs(view.contentOffset.y - mover.position) > 1 {
             // A layout pass moved the page between ticks; continue from the
             // live offset instead of overwriting it with the stale integral.
-            mover.reseed(at: view.contentOffset.y)
+            mover.reseed(at: view.contentOffset.y,
+                          keepsVelocity: mover.spring == .fly && !moverIsContent)
         }
         let target = state.placement.target(in: geometry()) ?? view.contentOffset.y
         let step = mover.step(target: target, dt: dt,
                               displayScale: view.traitCollection.displayScale)
-        // Every sprung step stays in range. The official fly (bounce 0.15)
-        // reaches the edge and is clamped there, not carried past it: frame
-        // analysis of the official recordings (2026-12-03 10:36) shows no
-        // overshoot at either end, only the long ease-out tail.
-        writeOffset(step.position, allowSlack: false)
+        // A content follow stays in range (see `writeOffset`: its overshoot
+        // past the bottom rang twice, 2026-10-31). An explicit fly is the
+        // reader's own back-to-top / back-to-bottom: the official spring
+        // (bounce 0.15) carries ~4 pt past the edge and settles back over ~10
+        // frames — sub-pixel tracking of both official recordings
+        // (2026-12-03 11:20) shows it at the top and at the bottom. The
+        // slack still bounds it to one viewport.
+        writeOffset(step.position, allowSlack: mover.spring == .fly && !moverIsContent)
         if step.arrived {
             inputs.onMoverEvent?("arrived", [
                 "spring": springLabel(mover.spring),

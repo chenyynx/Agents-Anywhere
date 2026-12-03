@@ -75,10 +75,16 @@ nonisolated struct TimelineAnchorMover: Equatable {
     /// An external writer (a UIKit layout correction) moved the scroll view.
     /// Continue the same spring from the live position instead of writing the
     /// stale integrated one back.
-    mutating func reseed(at position: CGFloat) {
+    ///
+    /// `keepsVelocity`: a fly crossing rows that self-size moves under the
+    /// mover by the same amount its target moves; zeroing the velocity there
+    /// restarted the spring from rest mid-glide, a visible hitch (user
+    /// 2026-12-03 11:20 "not smooth"). The fly keeps its speed and only adopts
+    /// the live position. Follows keep the old rest-and-continue behaviour.
+    mutating func reseed(at position: CGFloat, keepsVelocity: Bool = false) {
         guard isRunning else { return }
         self.position = position
-        velocity = 0
+        if !keepsVelocity { velocity = 0 }
         // The external write already accounts for whatever the target did;
         // keeping the old baseline would shift that distance a second time.
         paceTarget = nil

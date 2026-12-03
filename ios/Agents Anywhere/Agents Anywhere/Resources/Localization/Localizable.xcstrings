@@ -1,6 +1,40 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "Automatic": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Automatic"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自动"
+          }
+        }
+      }
+    },
+    "Automatic keeps up to 1 GB and never more than a fifth of the free space. Over the limit, the sessions opened longest ago are removed whole at launch or when the app goes to the background. Pinned, open and running sessions and sessions with a draft or queued message are kept.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Automatic keeps up to 1 GB and never more than a fifth of the free space. Over the limit, the sessions opened longest ago are removed whole at launch or when the app goes to the background. Pinned, open and running sessions and sessions with a draft or queued message are kept."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "「自动」最多保留 1 GB，且不超过可用空间的五分之一。超出上限时，会在启动或退到后台时按最久未打开的顺序整段移除会话；固定、正在打开或运行中、有草稿或排队消息的会话会保留。"
+          }
+        }
+      }
+    },
     "部分文件未显示": {
       "extractionState": "manual",
       "localizations": {

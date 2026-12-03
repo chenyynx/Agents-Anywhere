@@ -316,7 +316,9 @@ struct SettingsToggleRow: View {
 struct SettingsMenuOption: Identifiable {
     let id: String
     let title: String
-    let symbol: String
+    /// Menu artwork in front of the title; nil for a plain text option
+    /// (sizes, counts) where a glyph would only be decoration.
+    var symbol: String? = nil
 }
 
 /// A setting whose value is chosen in a native menu instead of a second-level
@@ -346,12 +348,17 @@ struct SettingsMenuRow: View {
         Menu {
             Picker(title, selection: $selection) {
                 ForEach(options) { option in
-                    Label {
+                    if let symbol = option.symbol {
+                        Label {
+                            Text(option.title)
+                        } icon: {
+                            MenuArtwork(name: symbol)
+                        }
+                        .tag(option.id)
+                    } else {
                         Text(option.title)
-                    } icon: {
-                        MenuArtwork(name: option.symbol)
+                            .tag(option.id)
                     }
-                    .tag(option.id)
                 }
             }
         } label: {

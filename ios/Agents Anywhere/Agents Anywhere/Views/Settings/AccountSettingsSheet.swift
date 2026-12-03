@@ -244,7 +244,7 @@ struct AccountSettingsSheet: View {
         SettingsSection(String(localized: "Storage & diagnostics")) {
             SettingsNavigationRow(icon: "anthropicon.archive",
                                   title: String(localized: "Cache"),
-                                  value: (LocalCacheLimit(rawValue: cacheLimitRaw) ?? .defaultValue).title,
+                                  value: LocalCacheLimit.resolve(storedRawValue: cacheLimitRaw).title,
                                   destination: CacheSettingsView())
             SettingsRowDivider()
             SettingsNavigationRow(icon: "anthropicon.research",

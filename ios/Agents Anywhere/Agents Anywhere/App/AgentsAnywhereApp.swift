@@ -23,6 +23,9 @@ struct AgentsAnywhereApp: App {
         // One-time migration of the retired collection-timeline Bool into the
         // render-mode enum, before any view reads the mode.
         TimelineRenderModeSwitch.migrateIfNeeded()
+        // Retired cache-limit choices (256 MB, Unlimited) map onto the
+        // current menu before any Settings row decodes the stored value.
+        LocalCachePolicy.migrateStoredValue()
         // BackgroundTasks requires the launch handler before the app finishes
         // launching (P0 probe; see Background/ContinuedRun.swift).
         ContinuedRun.registerAtLaunch()

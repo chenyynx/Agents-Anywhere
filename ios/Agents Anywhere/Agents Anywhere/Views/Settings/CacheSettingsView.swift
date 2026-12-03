@@ -1,13 +1,14 @@
 import SwiftUI
 
-/// Local cache controls: current usage, the user-selected budget, and a
-/// clear action that keeps user work (drafts, queued messages, notifications)
-/// and pinned sessions.
+/// Local cache controls: current usage, the user-selected budget (one menu
+/// row), and a clear action that keeps user work (drafts, queued messages,
+/// notifications) and pinned sessions.
 struct CacheSettingsView: View {
     @Environment(AppState.self) private var appState
     @Environment(\.colorScheme) private var colorScheme
     @State private var usage: LocalCacheUsage?
     @State private var limit = LocalCachePolicy.current
+    @State private var freeBytes: Int64?
     @State private var confirmsClear = false
     @State private var isWorking = false
 
@@ -15,16 +16,29 @@ struct CacheSettingsView: View {
         appState.nativeChatServices?.localCache
     }
 
+    /// The byte budget the store enforces for the current choice.
+    private var budget: Int64 {
+        LocalCachePolicy.effectiveLimit(for: limit, freeBytes: freeBytes)
+    }
+
     private var usageText: String {
         guard let usage else { return "—" }
-        return "\(LocalCachePolicy.formatted(usage.bytes)) / \(limit.title)"
+        return "\(LocalCachePolicy.formatted(usage.bytes)) / \(LocalCachePolicy.formatted(budget))"
     }
 
     private var progress: Double {
-        guard let usage else { return 0 }
-        let budget = limit.bytes ?? LocalCachePolicy.hardSafetyCeiling
-        guard budget > 0 else { return 0 }
+        guard let usage, budget > 0 else { return 0 }
         return min(1, max(0, Double(usage.bytes) / Double(budget)))
+    }
+
+    private var limitSelection: Binding<String> {
+        Binding(
+            get: { String(limit.rawValue) },
+            set: { raw in
+                let option = LocalCacheLimit.resolve(storedRawValue: Int(raw))
+                guard option != limit else { return }
+                choose(option)
+            })
     }
 
     var body: some View {
@@ -53,23 +67,16 @@ struct CacheSettingsView: View {
                 }
             }
 
-            SettingsSection(String(localized: "Cache limit"),
-                            footer: String(localized: "Fixed sessions are never cleared. Unlimited still respects the device's free space.")) {
-                ForEach(Array(LocalCacheLimit.allCases.enumerated()), id: \.element.id) { index, option in
-                    if index > 0 {
-                        SettingsRowDivider()
-                    }
-                    SettingsSelectRow(title: option.title, isSelected: option == limit) {
-                        choose(option)
-                    }
-                }
-            }
-
-            SettingsSection(footer: String(localized: "Takes effect on the next app launch. Turn off to fall back to the JSON archive.")) {
-                SettingsToggleRow(icon: "anthropicon.archive",
-                                  title: String(localized: "Local transcript cache (Beta)"),
-                                  isOn: Binding(get: { LocalTimelineStore.appEnabled },
-                                                set: { LocalTimelineStore.appEnabled = $0 }))
+            SettingsSection(footer: String(localized: "Automatic keeps up to 1 GB and never more than a fifth of the free space. Over the limit, the sessions opened longest ago are removed whole at launch or when the app goes to the background. Pinned, open and running sessions and sessions with a draft or queued message are kept.")) {
+                SettingsMenuRow(
+                    icon: "anthropicon.archive",
+                    title: String(localized: "Cache limit"),
+                    value: limit.title,
+                    options: LocalCacheLimit.allCases.map {
+                        SettingsMenuOption(id: String($0.rawValue), title: $0.title)
+                    },
+                    selection: limitSelection)
+                    .disabled(isWorking || service == nil)
             }
 
             SettingsSection(footer: String(localized: "Drafts, queued messages and notification state are kept.")) {
@@ -106,6 +113,9 @@ struct CacheSettingsView: View {
     }
 
     private func refresh() async {
+        freeBytes = await Task.detached(priority: .utility) {
+            LocalCachePolicy.deviceFreeBytes()
+        }.value
         guard let service else { return }
         usage = await service.usage()
     }

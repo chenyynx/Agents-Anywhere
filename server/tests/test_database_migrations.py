@@ -1014,14 +1014,14 @@ def test_unversioned_runtime_schema_is_classified_by_actual_columns(tmp_path,
     )
 
 
-def test_current_schema_version_is_v2_51() -> None:
-    assert CURRENT_SCHEMA_REVISION == "v2_51"
-    assert CURRENT_SCHEMA_VERSION == "2.51"
+def test_current_schema_version_is_v2_52() -> None:
+    assert CURRENT_SCHEMA_REVISION == "v2_52"
+    assert CURRENT_SCHEMA_VERSION == "2.52"
 
 
-def test_v2_51_adds_the_partial_turn_boundary_index(fresh_database_url) -> None:
+def test_v2_52_adds_the_partial_turn_boundary_index(fresh_database_url) -> None:
     url = fresh_database_url
-    upgrade_database(db_url=url, revision="v2_51")
+    upgrade_database(db_url=url, revision="v2_52")
     engine = create_engine(_sync_url(url))
     try:
         with engine.connect() as connection:
@@ -1037,7 +1037,7 @@ def test_v2_51_adds_the_partial_turn_boundary_index(fresh_database_url) -> None:
     finally:
         engine.dispose()
 
-    command.downgrade(_alembic_config(url), "v2_50")
+    command.downgrade(_alembic_config(url), "v2_51")
     engine = create_engine(_sync_url(url))
     try:
         assert "idx_timeline_items_session_turn_boundary" not in {

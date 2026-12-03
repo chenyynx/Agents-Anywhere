@@ -8,6 +8,10 @@ from agent_server.infra.db.schema import (
     device_runtimes,
     fs_preview_tokens,
     instance_settings,
+    mcp_audit,
+    mcp_grants,
+    mcp_resources,
+    mcp_tokens,
     metadata,
     mobile_login_tokens,
     oauth_accounts,
@@ -23,6 +27,7 @@ from agent_server.infra.db.schema import (
     usage_events,
     usage_inventory_snapshots,
     users,
+    wiki_vaults,
 )
 
 __all__ = [
@@ -35,6 +40,10 @@ __all__ = [
     "device_runtimes",
     "fs_preview_tokens",
     "instance_settings",
+    "mcp_audit",
+    "mcp_grants",
+    "mcp_resources",
+    "mcp_tokens",
     "metadata",
     "mobile_login_tokens",
     "oauth_accounts",
@@ -50,4 +59,5 @@ __all__ = [
     "usage_events",
     "usage_inventory_snapshots",
     "users",
+    "wiki_vaults",
 ]

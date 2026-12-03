@@ -1,0 +1,13 @@
+{
+  "name": "wiki-anywhere-mcp",
+  "version": "0.1.0",
+  "description": "stdio bridge for the Wiki Anywhere remote MCP server",
+  "type": "module",
+  "bin": {
+    "wiki-anywhere-mcp": "./index.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "license": "MIT"
+}

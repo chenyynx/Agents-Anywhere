@@ -14,6 +14,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from loguru import logger
+from starlette.routing import Route
 from redis.exceptions import RedisError
 
 from agent_server.api import (
@@ -32,6 +33,8 @@ from agent_server.api import (
     connectors,
     dashboard_stream,
     error_handlers,
+    mcp_api,
+    mcp_wiki,
     oauth,
     pairing,
     phone_bridge,
@@ -181,6 +184,7 @@ def create_app(
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         presence_task: asyncio.Task[None] | None = None
+        mcp_cm = None
         deletion_task: asyncio.Task[None] | None = None
         janitor_task: asyncio.Task[None] | None = None
         maintenance_task: asyncio.Task[None] | None = None
@@ -196,6 +200,7 @@ def create_app(
                     "multi-worker phone routing is not implemented"
                 )
             await require_current_database(app.state.store.engine)
+            await app.state.store.ensure_builtin_mcp_resources()
             app.state.database_schema_version = await database_schema_version(
                 app.state.store.engine
             )
@@ -206,6 +211,8 @@ def create_app(
             await app.state.terminal_broker.start()
             await app.state.phone_bridge_broker.start()
             await app.state.rpc.start()
+            mcp_cm = app.state.mcp_session_manager.run()
+            await mcp_cm.__aenter__()
             await app.state.wiki_watch_broker.start()
             await app.state.usage_recorder.start()
             presence_task = asyncio.create_task(_connector_presence_watchdog(app))
@@ -258,6 +265,11 @@ def create_app(
                 await app.state.wiki_watch_broker.close()
             except Exception:  # noqa: BLE001 - shutdown must continue
                 logger.exception("failed to close the wiki watch broker")
+            if mcp_cm is not None:
+                try:
+                    await mcp_cm.__aexit__(None, None, None)
+                except Exception:  # noqa: BLE001 - shutdown must continue
+                    logger.exception("failed to close the MCP session manager")
             try:
                 await app.state.rpc.close()
             finally:
@@ -319,6 +331,53 @@ def create_app(
     app.state.rpc = ConnectorRpcManager(
         app.state.redis,
         instance_id=process_settings.instance_id(),
+    )
+    app.state.mcp_server = mcp_wiki.create_mcp_server()
+    streamable_app, sse_app, mcp_session_manager = mcp_wiki.build_wiki_mcp(
+        app.state.mcp_server
+    )
+    app.state.mcp_session_manager = mcp_session_manager
+    # SSE is mounted first: the streamable mount at the parent path would
+    # otherwise shadow `/api/v2/mcp/wiki/sse`.
+    sse_auth = mcp_wiki.MCPTokenAuthMiddleware(
+        sse_app, store=app.state.store, rpc=app.state.rpc
+    )
+    streamable_auth = mcp_wiki.MCPTokenAuthMiddleware(
+        streamable_app, store=app.state.store, rpc=app.state.rpc
+    )
+    app.mount("/api/v2/mcp/wiki/sse", sse_auth)
+    app.mount("/api/v2/mcp/wiki", streamable_auth)
+    # Starlette's Mount does not match the exact mount path for POST, so the
+    # canonical no-trailing-slash URLs need explicit rewrites.
+    app.router.routes.insert(
+        0,
+        Route(
+            "/api/v2/mcp/wiki",
+            endpoint=mcp_wiki.MCPPathRewrite(
+                streamable_auth, path="/", root_path="/api/v2/mcp/wiki"
+            ),
+            methods=["GET", "POST", "DELETE"],
+        ),
+    )
+    app.router.routes.insert(
+        0,
+        Route(
+            "/api/v2/mcp/wiki/sse",
+            endpoint=mcp_wiki.MCPPathRewrite(
+                sse_auth, path="/", root_path="/api/v2/mcp/wiki/sse"
+            ),
+            methods=["GET"],
+        ),
+    )
+    app.router.routes.insert(
+        0,
+        Route(
+            "/api/v2/mcp/wiki/sse/messages/",
+            endpoint=mcp_wiki.MCPPathRewrite(
+                sse_auth, path="/messages/", root_path="/api/v2/mcp/wiki/sse"
+            ),
+            methods=["POST"],
+        ),
     )
     app.state.wiki_watch_broker = WikiWatchBroker(
         app.state.redis,
@@ -480,6 +539,9 @@ def create_app(
     app.include_router(service.router, prefix=API_V2_PREFIX)
     app.include_router(shares.router, prefix=API_V2_PREFIX)
     app.include_router(oauth.router, prefix=API_V2_PREFIX)
+    app.include_router(mcp_api.router, prefix=API_V2_PREFIX)
+    app.include_router(mcp_api.well_known_router)
+    app.include_router(oauth.well_known_router)
     app.include_router(connectors.router, prefix=API_V2_PREFIX)
     app.include_router(connector_files.router, prefix=API_V2_PREFIX)
     app.include_router(connector_runtimes.router, prefix=API_V2_PREFIX)

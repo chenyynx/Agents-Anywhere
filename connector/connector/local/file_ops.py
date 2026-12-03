@@ -641,6 +641,69 @@ class FileOps:
             raise FileNotFoundError(f"path not found: {path}")
         return {"path": str(path), "deleted": True}
 
+    async def search(self, params: dict[str, Any]) -> dict[str, Any]:
+        """Full-text search a vault; the index is local to this connector."""
+        from connector.local.search_index import search_notes
+
+        root = workspace_root(params)
+        raw_path = params.get("path")
+        target = (
+            root
+            if raw_path in (None, "", ".")
+            else resolve_path(root, required_string(params, "path"))
+        )
+        if not target.is_dir():
+            raise FileNotFoundError(f"directory not found: {target}")
+        if not target.is_relative_to(root):
+            raise ValueError("path must stay inside the workspace root")
+        query = required_string(params, "query")
+        raw_limit = params.get("limit", 20)
+        if not isinstance(raw_limit, int) or isinstance(raw_limit, bool):
+            raise ValueError("limit must be an integer")
+        raw_offset = params.get("offset", 0)
+        if not isinstance(raw_offset, int) or isinstance(raw_offset, bool):
+            raise ValueError("offset must be an integer")
+        raw_snippet = params.get("snippetChars", 200)
+        if not isinstance(raw_snippet, int) or isinstance(raw_snippet, bool):
+            raise ValueError("snippetChars must be an integer")
+        mode = params.get("mode", "all")
+        if mode not in ("all", "any", "phrase"):
+            raise ValueError("mode must be all, any or phrase")
+        folder = "" if target == root else target.relative_to(root).as_posix()
+        return await asyncio.to_thread(
+            search_notes,
+            root=root,
+            folder=folder,
+            query=query,
+            limit=min(max(raw_limit, 1), 50),
+            offset=max(raw_offset, 0),
+            snippet_chars=min(max(raw_snippet, 40), 300),
+            mode=mode,
+        )
+
+    async def read_bytes(self, params: dict[str, Any]) -> dict[str, Any]:
+        """Read one file as base64 for a client-side preview (10 MB cap)."""
+        root = workspace_root(params)
+        path = resolve_path(root, required_string(params, "path"))
+        if not path.is_file():
+            raise FileNotFoundError(f"file not found: {path}")
+        raw_max = params.get("maxBytes", 10 * 1024 * 1024)
+        if not isinstance(raw_max, int) or isinstance(raw_max, bool):
+            raise ValueError("maxBytes must be an integer")
+        max_bytes = min(max(raw_max, 1), 10 * 1024 * 1024)
+        size = path.stat().st_size
+        if size > max_bytes:
+            raise ValueError(f"file exceeds maxBytes ({size} > {max_bytes})")
+        data = path.read_bytes()
+        return {
+            "path": str(path),
+            "name": path.name,
+            "size": size,
+            "mediaType": mimetypes.guess_type(path.name)[0] or "application/octet-stream",
+            "sha256": hashlib.sha256(data).hexdigest(),
+            "dataBase64": base64.b64encode(data).decode("ascii"),
+        }
+
     async def upload(self, params: dict[str, Any]) -> dict[str, Any]:
         """Append one base64 chunk to a binary upload.
 

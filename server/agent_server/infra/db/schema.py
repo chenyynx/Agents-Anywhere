@@ -240,8 +240,118 @@ oauth_clients = Table(
     Column("id", Text, primary_key=True),
     Column("name", Text, nullable=False),
     Column("redirect_uris_json", Text, nullable=False),
+    # OAuth client metadata used by MCP clients. First-party rows keep the
+    # defaults: public client, no secret, no scopes, no metadata.
+    Column("client_secret_hash", Text),
+    Column("scopes_json", Text, server_default="[]"),
+    Column("source", Text, server_default="admin"),
+    Column("token_endpoint_auth_method", Text, server_default="none"),
+    Column("metadata_json", Text),
     Column("created_at", Text, nullable=False),
     Column("updated_at", Text, nullable=False),
+)
+
+
+wiki_vaults = Table(
+    "wiki_vaults",
+    metadata,
+    Column("id", Text, primary_key=True),
+    Column("user_id", Text, ForeignKey("users.id", ondelete="CASCADE"), nullable=False),
+    Column("connector_id", Text, ForeignKey("connectors.id", ondelete="CASCADE"), nullable=False),
+    Column("root", Text, nullable=False),
+    Column("name", Text, nullable=False),
+    Column("sensitive", Integer, nullable=False, server_default="0"),
+    Column("created_at", Text, nullable=False),
+    Column("updated_at", Text, nullable=False),
+    Column("last_seen_at", Text, nullable=False),
+    UniqueConstraint(
+        "user_id", "connector_id", "root", name="uq_wiki_vaults_user_connector_root"
+    ),
+    Index("idx_wiki_vaults_user", "user_id"),
+)
+
+
+# One row per externally exposed MCP capability. The rows are seed data: adding
+# a capability (Wiki, phone, ...) registers a resource instead of changing the
+# authorization/consent code.
+mcp_resources = Table(
+    "mcp_resources",
+    metadata,
+    Column("key", Text, primary_key=True),
+    Column("display_name", Text, nullable=False),
+    Column("endpoint", Text, nullable=False),
+    Column("scopes_json", Text, nullable=False),
+    Column("risk", Text, nullable=False, server_default="normal"),
+    Column("enabled", Integer, nullable=False, server_default="1"),
+    Column("created_at", Text, nullable=False),
+    Column("updated_at", Text, nullable=False),
+)
+
+
+# A grant is the user-visible authorization: client × capability × scopes ×
+# resource selector (for Wiki, the vault ids the client may read/write).
+mcp_grants = Table(
+    "mcp_grants",
+    metadata,
+    Column("id", Text, primary_key=True),
+    Column("user_id", Text, ForeignKey("users.id", ondelete="CASCADE"), nullable=False),
+    Column("client_id", Text, nullable=False),
+    Column(
+        "resource_key",
+        Text,
+        ForeignKey("mcp_resources.key", ondelete="CASCADE"),
+        nullable=False,
+    ),
+    Column("scopes_json", Text, nullable=False),
+    Column("selector_json", Text, nullable=False, server_default="{}"),
+    Column("created_at", Text, nullable=False),
+    Column("updated_at", Text, nullable=False),
+    Column("revoked_at", Text),
+    Index("idx_mcp_grants_user", "user_id"),
+    Index("idx_mcp_grants_client", "client_id"),
+)
+
+
+# Opaque access/refresh tokens. Only SHA-256 hashes are stored, so a database
+# read cannot replay a live token.
+mcp_tokens = Table(
+    "mcp_tokens",
+    metadata,
+    Column("id", Text, primary_key=True),
+    Column("grant_id", Text, ForeignKey("mcp_grants.id", ondelete="CASCADE"), nullable=False),
+    Column("client_id", Text, nullable=False),
+    Column("user_id", Text, ForeignKey("users.id", ondelete="CASCADE"), nullable=False),
+    Column("resource_key", Text, nullable=False),
+    Column("access_hash", Text, nullable=False, unique=True),
+    Column("refresh_hash", Text, unique=True),
+    Column("scopes_json", Text, nullable=False),
+    Column("expires_at", Text, nullable=False),
+    Column("refresh_expires_at", Text),
+    Column("revoked_at", Text),
+    Column("last_used_at", Text),
+    Column("created_at", Text, nullable=False),
+    Index("idx_mcp_tokens_user", "user_id"),
+)
+
+
+# Append-only call log. User/connector rows may be deleted later, so this table
+# deliberately has no foreign keys and never stores note content.
+mcp_audit = Table(
+    "mcp_audit",
+    metadata,
+    Column("id", Text, primary_key=True),
+    Column("user_id", Text, nullable=False),
+    Column("client_id", Text, nullable=False),
+    Column("resource_key", Text, nullable=False),
+    Column("vault_id", Text),
+    Column("tool", Text, nullable=False),
+    Column("path", Text),
+    Column("outcome", Text, nullable=False),
+    Column("latency_ms", Integer, nullable=False),
+    Column("ip", Text),
+    Column("created_at", Text, nullable=False),
+    Index("idx_mcp_audit_user_time", "user_id", "created_at"),
+    Index("idx_mcp_audit_resource_time", "resource_key", "created_at"),
 )
 
 
@@ -255,6 +365,10 @@ oauth_authorization_codes = Table(
     Column("scope", Text, nullable=False),
     Column("code_challenge", Text, nullable=False),
     Column("code_challenge_method", Text, nullable=False),
+    # RFC 8707 resource indicator and the resource-specific grant selector
+    # (for Wiki, the vault ids chosen on the consent page).
+    Column("resource", Text),
+    Column("selector_json", Text, server_default="{}"),
     Column("expires_at", Text, nullable=False),
     Column("consumed_at", Text),
     Column("created_at", Text, nullable=False),
@@ -571,7 +685,7 @@ timeline_items = Table(
         "order_seq",
     ),
     Index("idx_timeline_items_item_time_type_role", "item_time", "type", "role"),
-    # Turn boundaries for the ``pageBy=turn`` timeline reader (v2_51): only
+    # Turn boundaries for the ``pageBy=turn`` timeline reader (v2_52): only
     # main rows that can open a turn — the hidden ``turn.start`` / ``turn.end``
     # markers and user messages. Partial, so the index holds a few rows per
     # turn; the reader repeats ``TURN_BOUNDARY_INDEX_PREDICATE`` verbatim (as

@@ -81,6 +81,8 @@ Server 新增对应薄接口：
 - REST + OpenAPI 兜底；
 - token scope（read / write / persona）、审计日志。
 
+细化方案见 [`docs/wiki-mcp-plan.md`](wiki-mcp-plan.md)（2026-12-02；协议基线 MCP 2026-07-28，搜索在 connector 本地 FTS5 索引，客户端不做搜索 UI；能力按 MCP resource 拆分，iCtrl 等后续能力复用同一授权层）。
+
 ## 5. iOS 结构
 
 ```

@@ -640,6 +640,122 @@ class OAuthMetadataResponse(BaseModel):
     response_types_supported: list[str]
     grant_types_supported: list[str]
     code_challenge_methods_supported: list[str]
+    scopes_supported: list[str] = []
+    registration_endpoint: str | None = None
+    revocation_endpoint: str | None = None
+    token_endpoint_auth_methods_supported: list[str] = [
+        "none",
+        "client_secret_basic",
+        "client_secret_post",
+    ]
+
+
+class WikiVaultView(BaseModel):
+    id: str
+    connectorId: str
+    root: str
+    name: str
+    sensitive: bool
+    lastSeenAt: str
+
+
+class MCPResourceView(BaseModel):
+    key: str
+    displayName: str
+    endpoint: str
+    scopes: list[str]
+    risk: str
+
+
+class MCPGrantView(BaseModel):
+    id: str
+    clientId: str
+    clientName: str
+    resourceKey: str
+    scopes: list[str]
+    vaultIds: list[str]
+    createdAt: str
+    updatedAt: str
+    revokedAt: str | None = None
+
+
+class MCPTokenView(BaseModel):
+    id: str
+    grantId: str
+    clientId: str
+    resourceKey: str
+    scopes: list[str]
+    expiresAt: str
+    refreshExpiresAt: str | None = None
+    revokedAt: str | None = None
+    lastUsedAt: str | None = None
+    createdAt: str
+
+
+class MCPClientRegistrationRequest(BaseModel):
+    redirect_uris: list[str]
+    client_name: str | None = None
+    grant_types: list[str] = ["authorization_code", "refresh_token"]
+    response_types: list[str] = ["code"]
+    token_endpoint_auth_method: str = "none"
+    scope: str = ""
+
+
+class MCPClientRegistrationResponse(BaseModel):
+    client_id: str
+    client_id_issued_at: int
+    client_name: str
+    redirect_uris: list[str]
+    grant_types: list[str]
+    response_types: list[str]
+    token_endpoint_auth_method: str
+    scope: str
+    client_secret: str | None = None
+
+
+class MCPVaultUpsertRequest(BaseModel):
+    connectorId: str
+    root: str
+    name: str | None = None
+    sensitive: bool = False
+
+
+class MCPGrantUpdateRequest(BaseModel):
+    scopes: list[str] | None = None
+    vaultIds: list[str] | None = None
+
+
+class MCPPatCreateRequest(BaseModel):
+    name: str = "CLI token"
+    scopes: list[str] = ["wiki:read"]
+    vaultIds: list[str] = []
+    expiresInDays: int = 90
+
+
+class MCPPatCreateResponse(BaseModel):
+    id: str
+    token: str
+    expiresAt: str
+    scopes: list[str]
+
+
+class MCPClientCreateRequest(BaseModel):
+    name: str
+    redirectUris: list[str]
+    scopes: list[str] = ["wiki:read"]
+    tokenEndpointAuthMethod: str = "client_secret_post"
+
+
+class MCPAuditView(BaseModel):
+    id: str
+    clientId: str
+    resourceKey: str
+    vaultId: str | None = None
+    tool: str
+    path: str | None = None
+    outcome: str
+    latencyMs: int
+    createdAt: str
 
 
 class MobileLoginQrCreateResponse(BaseModel):

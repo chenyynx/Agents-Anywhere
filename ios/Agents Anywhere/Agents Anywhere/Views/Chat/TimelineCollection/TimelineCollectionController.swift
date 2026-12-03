@@ -163,6 +163,19 @@ final class TimelineCollectionController: UIViewController {
     /// Geometry reports parked in this window land on the next run-loop turn
     /// (`TimelineSuspendedHeightReport`).
     private var firstPaintUnderTransition = false
+    /// The page's first paint landed under a moving drawer and
+    /// `placeEndImmediately` pinned it to the bottom. The opening mask may
+    /// show it now: the settle's landing keeps the same `.end` placement, so
+    /// revealing it does not expose the top of the window. Waiting for the
+    /// settle left the new session blank for the last 5–8 frames of the
+    /// drawer close and popped the rows in at once (b1947).
+    var firstPaintRestsAtBottomUnderTransition: Bool {
+        guard navigationSuspended, firstPaintUnderTransition,
+              isViewLoaded, collectionView != nil,
+              anchorDriver?.state.placement == .end else { return false }
+        let current = self.viewport
+        return current.contentHeight > 0 && current.measuredAtBottom
+    }
     private var suspendedHeightLandingScheduled = false
     /// When a hosted row was first seen by a settle pass without a geometry
     /// report. The single first-materialization fit waits for one more layout

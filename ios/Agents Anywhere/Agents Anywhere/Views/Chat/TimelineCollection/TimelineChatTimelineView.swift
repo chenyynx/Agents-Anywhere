@@ -1040,6 +1040,16 @@ final class TimelineChatBridge: ObservableObject {
 
     private func applyCompleted() {
         guard openingPending, let controller else { return }
+        // A page mounted under the closing drawer paints its bottom units at
+        // the end while the slide runs; the landing itself waits for the
+        // drawer to settle (`settleOpeningBottom` refuses while suspended).
+        // Reveal that first paint now instead of holding the mask through the
+        // slide. `openingPending` stays set, so the resume landing still
+        // runs and reports normally.
+        if controller.firstPaintRestsAtBottomUnderTransition {
+            model.openingPositionDidSettle()
+            return
+        }
         // Settle only on the measured arrival. `onApplyCompleted` can fire
         // before the first layout; releasing the mask then would reveal the
         // top of the window before the return lands (the old path waits for

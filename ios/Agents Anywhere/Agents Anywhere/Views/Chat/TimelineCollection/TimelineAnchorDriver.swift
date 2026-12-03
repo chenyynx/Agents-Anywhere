@@ -906,6 +906,15 @@ final class TimelineAnchorDriver {
         }
         if abs(preplaced - current) >= pixel {
             writeOffset(preplaced)
+            // The jump lands a screen of rows that were not on screen. Build
+            // them now, inside the jump's own frame, instead of letting the
+            // collection's layout pass realize them in the commit of the
+            // fly's first step: that frame then missed its deadline and the
+            // return showed the jump, one frame with no motion, then the
+            // glide — both back-to-bottom taps in b1947. The jump frame is a
+            // discontinuity anyway; a late jump frame is invisible, a stalled
+            // first glide frame is not. Content follows never pre-place.
+            if !contentMove { view.layoutIfNeeded() }
         }
         mover.start(at: view.contentOffset.y, spring: spring, usesPace: !contentMove)
         moverPlacement = state.placement
@@ -948,11 +957,19 @@ final class TimelineAnchorDriver {
 
     private func startLink() {
         guard link == nil else { return }
-        lastTick = CACurrentMediaTime()
+        // No baseline yet: the first tick steps one display frame (see
+        // `tick`). Measuring it from the request's wall clock instead made
+        // the first step depend on where in the frame the tap and the jump's
+        // layout landed.
+        lastTick = 0
         let link = CADisplayLink(target: self, selector: #selector(tick(_:)))
         let maxFPS = max(60, screenMaxFPS())
+        // Ask for the panel's top rate during a motion. `preferred: 0` left
+        // the choice to the system inside the range, which may settle a
+        // ProMotion panel at the 60 Hz floor or switch rates mid-glide (the
+        // user's "dropped frames during the glide" on a 120 Hz device).
         link.preferredFrameRateRange = CAFrameRateRange(
-            minimum: Float(maxFPS) / 2, maximum: Float(maxFPS), preferred: 0)
+            minimum: Float(maxFPS) / 2, maximum: Float(maxFPS), preferred: Float(maxFPS))
         link.add(to: .main, forMode: .common)
         self.link = link
     }
@@ -1002,7 +1019,9 @@ final class TimelineAnchorDriver {
         // callback's wall clock: the callback lands at a varying point inside
         // the frame, and that jitter made equal frames take unequal steps.
         let now = link.targetTimestamp
-        let dt = now - lastTick
+        // First tick of a motion: advance exactly one frame of this link, so
+        // the glide moves on the first frame after the jump.
+        let dt = lastTick > 0 ? now - lastTick : now - link.timestamp
         lastTick = now
         if abs(view.contentOffset.y - mover.position) > 1 {
             // A layout pass moved the page between ticks; continue from the

@@ -6,6 +6,7 @@ from connector.runtime_protocol import RuntimeTimelineItem, RuntimeTimelineSnaps
 from connector.runtime_protocol.host import RuntimeHostClient
 from connector.runtimes.claude.sessions.cache import ClaudeSessionStore
 from connector.runtimes.claude.sessions.open_cards import ClaudeOpenAgentCards
+from connector.runtimes.claude.timeline.child_turn import with_parent_turn
 
 
 @dataclass(slots=True)
@@ -15,6 +16,11 @@ class ClaudeTimelineActivityHandler:
     open_cards: ClaudeOpenAgentCards | None = None
 
     async def timeline_item_upsert(self, item: RuntimeTimelineItem) -> None:
+        # A sub-agent child keeps its Agent card's turn even when the main
+        # session has moved on to a newer one (pp 2026-12-04).
+        known = self.session_store.get(item.session_id)
+        if known is not None:
+            item = with_parent_turn(item, known.timeline_items.get)
         self.session_store.record_timeline_item(item)
         await self.host.timeline_item_upsert(item)
         if self.open_cards is not None:

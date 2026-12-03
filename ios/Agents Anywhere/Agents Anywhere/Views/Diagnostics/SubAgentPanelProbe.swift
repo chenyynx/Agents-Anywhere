@@ -15,7 +15,10 @@ import UIKit
 /// (window reads that rebuilt), rows (the card's visible child rows) and
 /// active (the card still runs). Hitches with passes high and builds low point at the
 /// views, not the grouping; hitches with passes near zero point outside the
-/// panel (the transcript behind the sheet). Counts and timings only.
+/// panel (the transcript behind the sheet). tlBody/tlUpdate/rowMoved (pp
+/// 2026-12-04) count the main timeline's body passes and updates and the
+/// held rows the server reordered inside the same second, so a hitch can be
+/// pinned on the sheet or on the timeline behind it. Counts and timings only.
 @MainActor
 final class SubAgentPanelProbe: NSObject {
     static let shared = SubAgentPanelProbe()
@@ -42,6 +45,8 @@ final class SubAgentPanelProbe: NSObject {
     private var sessionID: String?
     private var cardID: String?
     private var isOpen = false
+    private var counterBase = ShellUpdateCounter.Snapshot()
+    private var movedBase = 0
 
     private override init() { super.init() }
 
@@ -130,8 +135,11 @@ final class SubAgentPanelProbe: NSObject {
     }
 
     private func flushWindow(force: Bool) {
-        guard frames > 0 || passes > 0 else { return }
+        // An empty window still restarts the counter baselines, so the next
+        // line never carries this window's timeline updates or moves.
+        guard frames > 0 || passes > 0 else { reset(); return }
         let seconds = max(0.001, CACurrentMediaTime() - windowStart)
+        let counts = ShellUpdateCounter.snapshot()
         record(kind: "subagent.frame",
                detail: [
                    "fps": String(format: "%.0f", Double(frames) / seconds),
@@ -142,6 +150,9 @@ final class SubAgentPanelProbe: NSObject {
                    "prepMs": String(format: "%.1f", prepMs),
                    "winBuilds": String(winBuilds),
                    "rows": String(rows),
+                   "tlBody": String(counts.timelineBody - counterBase.timelineBody),
+                   "tlUpdate": String(counts.timelineUpdate - counterBase.timelineUpdate),
+                   "rowMoved": String(TimelineMoveCounter.value - movedBase),
                    "active": active ? "1" : "0",
                    "openSec": String(format: "%.0f", CACurrentMediaTime() - openedAt),
                ],
@@ -150,6 +161,8 @@ final class SubAgentPanelProbe: NSObject {
     }
 
     private func reset() {
+        counterBase = ShellUpdateCounter.snapshot()
+        movedBase = TimelineMoveCounter.value
         frames = 0
         hitches = 0
         worstMs = 0

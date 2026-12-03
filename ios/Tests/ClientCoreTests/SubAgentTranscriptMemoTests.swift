@@ -8,13 +8,15 @@ import Testing
 private func child(_ id: String, _ order: Int, seq: Int? = nil,
                    kind: String = "command", type: String = "tool",
                    role: String? = nil, text: String? = nil,
-                   status: String = "done") throws -> V2TimelineItem {
+                   status: String = "done",
+                   turn: String? = nil) throws -> V2TimelineItem {
     var content: [String: Any] = ["kind": kind, "parentItemId": "card"]
     if let text { content["text"] = text }
     var object: [String: Any] = [
         "id": id, "sessionId": "s", "type": type, "status": status,
         "content": content,
-        "source": ["itemId": id], "orderSeq": order,
+        "source": turn.map { ["itemId": id, "turnId": $0] } ?? ["itemId": id],
+        "orderSeq": order,
         "revision": 1, "updatedSeq": seq ?? order, "contentHash": "\(id)-\(seq ?? order)",
         "createdAt": "x", "updatedAt": "x",
     ]
@@ -30,6 +32,32 @@ private func group(_ items: [V2TimelineItem]) -> [TimelineChatUnit] {
 
 @Suite("SubAgent transcript memo")
 struct SubAgentTranscriptMemoTests {
+
+    /// pp 2026-12-04 prod card fc1db8999400: two child rows stamped with the
+    /// main session's newer turn between rows of the dispatch turn. The panel
+    /// keeps one run; the main timeline's default still splits on the turn.
+    @Test func aForeignTurnStampDoesNotSplitThePanelRun() throws {
+        let items = [
+            try child("r1", 1, kind: "reasoning", type: "reasoning", turn: "A"),
+            try child("t1", 2, turn: "A"),
+            try child("r2", 3, kind: "reasoning", type: "reasoning", turn: "B"),
+            try child("t2", 4, turn: "B"),
+            try child("t3", 5, turn: "A"),
+        ]
+        let panel = TimelineChatGrouping.units(items: items, profile: .generic,
+                                               interactionTargets: [],
+                                               excludesSubAgentChildren: false,
+                                               splitsOnTurnChange: false)
+        #expect(panel.count == 1)
+        guard case let .stepGroup(_, rowIDs) = panel.first else {
+            Issue.record("expected one step group")
+            return
+        }
+        #expect(rowIDs == ["r1", "t1", "r2", "t2", "t3"])
+
+        let split = group(items)
+        #expect(split.count == 3)
+    }
 
     @Test func unchangedRowsReuseTheUnits() throws {
         let memo = SubAgentTranscriptMemo()

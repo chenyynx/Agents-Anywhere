@@ -521,3 +521,59 @@ def test_normal_body_still_appends_after_its_reasoning(tmp_path):
     orders = _orders(state)
     assert orders[REASONING_1] < orders[BODY_1] < orders[TOOL_1]
     assert orders[TOOL_1] == max(orders.values())
+
+
+def test_late_subagent_child_tool_appends_without_moving_stored_rows(tmp_path):
+    """pp 2026-12-04: parallel sub-agents interleave their rows. A child tool
+    row whose message group already has a stored row must append, not be
+    placed inside the group: the placement renumbered every stored row after
+    it (67 placements in 3 minutes in production, up to 12 movers each), and
+    each mover was a client reorder. The card orders its children itself."""
+
+    client = make_client(tmp_path)
+    _, access_token, session_id, headers = create_connector_and_session(
+        client, runtime="claude"
+    )
+    child_tool = _late_tool_item()
+    child_tool["content"] = {**child_tool["content"], "parentItemId": "card_a"}
+
+    def child_reasoning(order_seq: int) -> dict[str, Any]:
+        row = _reasoning_item(order_seq)
+        row["content"] = {**row["content"], "parentItemId": "card_a"}
+        return row
+
+    with client.websocket_connect(
+        "/connector/ws",
+        headers={"Authorization": f"Bearer {access_token}"},
+    ) as ws:
+        _send_sync(
+            ws,
+            session_id,
+            [
+                _user_item(USER_1, "first", 1),
+                child_reasoning(2),
+                # Another sub-agent's rows land right after it.
+                _assistant_item(BODY_2, "sibling agent", 3, MESSAGE_2_ID),
+                _user_item(USER_2, "later", 4),
+            ],
+        )
+        before = _orders(_wait_for_item(client, session_id, headers, USER_2))
+        ws.send_json(
+            {
+                "type": "notification",
+                "method": "timeline.itemUpsert",
+                "params": {
+                    "sessionId": session_id,
+                    "item": {**child_tool, "sessionId": session_id},
+                },
+            }
+        )
+        state = _wait_for_item(client, session_id, headers, TOOL_1)
+        assert state is not None, "the child tool row was never stored"
+
+    orders = _orders(state)
+    for item_id, order_seq in before.items():
+        assert orders[item_id] == order_seq, f"stored row {item_id} moved"
+    assert orders[TOOL_1] > max(before.values())
+    # Still after its own reasoning sibling, so the card's order holds.
+    assert orders[TOOL_1] > orders[REASONING_1]

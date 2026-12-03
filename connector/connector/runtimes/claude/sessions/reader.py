@@ -76,6 +76,7 @@ from connector.runtimes.claude.sessions.subagent_oracle import (
     verified_dispatch_tasks,
 )
 from connector.runtimes.claude.sessions.sync_state import ClaudeSessionSyncStateStore
+from connector.runtimes.claude.timeline.child_turn import adopt_parent_turns
 from connector.runtimes.claude.timeline.agent_calls import (
     AGENT_CARD_TERMINAL_STATUSES,
     DISPATCH_TOOL_NAME,
@@ -988,7 +989,12 @@ def _history_items_from_messages(
                     )
                 )
             items[fold_start:] = _adopt_published_turn_ids(session, items[fold_start:])
-    resequenced = _resequence_history_items(_dedupe_history_items(items))
+    # A sub-agent child keeps its Agent card's turn (pp 2026-12-04): rows a
+    # live in-turn projection stamped with a newer main turn are re-keyed to
+    # the card's, in the snapshot and therefore on the client.
+    resequenced = _resequence_history_items(
+        adopt_parent_turns(_dedupe_history_items(items), session.timeline_items)
+    )
     if oracle is None:
         result = resequenced
     else:

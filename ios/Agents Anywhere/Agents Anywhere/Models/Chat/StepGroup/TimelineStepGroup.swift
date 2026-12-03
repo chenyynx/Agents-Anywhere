@@ -402,13 +402,22 @@ nonisolated enum TimelineChatGrouping {
     ///   group like any other step; only a non-blocking (inline) card needs the
     ///   standalone row to live under (pp 2026-11-16). Defaults to
     ///   `interactionTargets` to keep the older one-set callers unchanged.
+    /// - Parameter splitsOnTurnChange: whether a declared `turnId` change
+    ///   closes the open step run / message. The main timeline keeps it on.
+    ///   The SubAgent panel turns it off: one card is one dispatched run, and
+    ///   the connector can stamp a child row with the main session's newer
+    ///   turn when the user sends while the sub-agent runs (pp 2026-12-04,
+    ///   prod: card fc1db8999400 rows 2723/2724 carried the main turn
+    ///   `…3064ca27` between `…8758dd0` neighbours, so one run drew as three
+    ///   step groups, subagent.units why=turn×2).
     static func units(items: [V2TimelineItem],
                       profile: CodeRuntimeProfile,
                       interactionTargets: Set<String>,
                       standaloneTargets: Set<String>? = nil,
                       cwd: String? = nil,
                       startingTurnID: V2TurnID? = nil,
-                      excludesSubAgentChildren: Bool = true) -> [TimelineChatUnit] {
+                      excludesSubAgentChildren: Bool = true,
+                      splitsOnTurnChange: Bool = true) -> [TimelineChatUnit] {
         var units: [TimelineChatUnit] = []
         var stepItems: [V2TimelineItem] = []
         var messageKey: String?
@@ -457,7 +466,7 @@ nonisolated enum TimelineChatGrouping {
                 units.append(.standalone(rowID: item.id))
                 continue
             }
-            if let declared = item.turnId {
+            if splitsOnTurnChange, let declared = item.turnId {
                 // An Agent card joins the step run it was dispatched from even
                 // when its own row declares another turn: the card is
                 // published by its own fold and can keep a turn id the message

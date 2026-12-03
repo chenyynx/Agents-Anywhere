@@ -675,6 +675,7 @@ struct V2SessionProjection {
         old: V2TimelineItem,
         trigger: String
     ) {
+        TimelineMoveCounter.bump()
         var detail: [String: String] = [
             "trigger": trigger,
             "id": item.id,

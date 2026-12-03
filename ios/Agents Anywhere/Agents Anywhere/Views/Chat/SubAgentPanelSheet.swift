@@ -587,7 +587,8 @@ struct SubAgentPanelSheet: View {
             TimelineChatGrouping.units(items: items,
                                        profile: profile,
                                        interactionTargets: [],
-                                       excludesSubAgentChildren: false)
+                                       excludesSubAgentChildren: false,
+                                       splitsOnTurnChange: false)
         }
         if result.rebuilt {
             // diag 2026-12-04: name what split the step run (subagent.units).

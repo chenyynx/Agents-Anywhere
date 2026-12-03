@@ -2806,6 +2806,9 @@ class TimelineRepositoryMixin:
             and row_id in known
             and known[row_id] != order_seq
         }
+        if movers and _is_subagent_child(item):
+            # No renumber for a sub-agent child: append (see the helper).
+            return None
         if movers:
             # Observability for the "is the integer order key still enough?"
             # question (2026-11-11): a late row that lands in a dense interval
@@ -3624,8 +3627,10 @@ def _live_item_may_join_group(item: TimelineItem | TimelineItemIn) -> bool:
     Tool and reasoning rows always belong to the assistant message that
     produced them. A body row normally starts a new message and appends; it is
     only a placement candidate when its group already has stored rows (a late
-    body), which the helper decides from the loaded group. Subagent child rows
-    are excluded: they render inside their card, not the main timeline.
+    body), which the helper decides from the loaded group. Subagent child body
+    rows are excluded: they render inside their card, not the main timeline.
+    Child tool/reasoning rows stay candidates, but ``_plan_live_sibling_order``
+    only places them into a free slot (see ``_is_subagent_child``).
     """
 
     kind = _intra_message_kind(item.type, item.content)
@@ -3633,8 +3638,22 @@ def _live_item_may_join_group(item: TimelineItem | TimelineItemIn) -> bool:
         return True
     if kind != "message" or item.role != "assistant":
         return False
+    return not _is_subagent_child(item)
+
+
+def _is_subagent_child(item: TimelineItem | TimelineItemIn) -> bool:
+    """A sub-agent child row (``content.parentItemId``).
+
+    The live placement never renumbers stored rows for one (pp 2026-12-04,
+    sess_WkjBN-8hrFjxvQ 20:14–20:16 UTC: 67 placements in 3 minutes while
+    sub-agents ran in parallel, up to 12 movers each, each mover a client
+    ``timeline.row.moved`` and a regroup). A child takes a free integer inside
+    its message when one exists, else it appends: the card orders its own
+    children, and its rows never sit between main-timeline rows anyway.
+    """
+
     content = item.content
-    return not (isinstance(content, Mapping) and content.get("parentItemId"))
+    return isinstance(content, Mapping) and bool(content.get("parentItemId"))
 
 
 #: How many stored rows the live placement reads above the insertion floor.

@@ -42,6 +42,8 @@ struct WikiRootView: View {
     @State private var prepared = false
     @State private var path: [WikiRoute] = []
     @State private var showsFirstRun = false
+    /// First-run flow is on its setup stage: the bar shows back, not the drawer.
+    @State private var firstRunAtSetup = false
     @State private var showsFlow = false
     @State private var flowAtSetup = false
     @State private var composeTarget: WikiComposeTarget?
@@ -69,9 +71,11 @@ struct WikiRootView: View {
                     // title would draw a second copy of it.
                     title: hasVaultMenu ? "" : String(localized: "Wiki"),
                     leadingTitle: vaultTitleMenu,
-                    onMenu: onMenu
+                    onMenu: onMenu,
+                    showsMenuButton: !firstRunBackShown
                 )
             )
+            .toolbar { firstRunBackToolbar }
             .toolbar { trailingToolbar }
             .navigationDestination(for: WikiRoute.self) { route in
                 if let model {
@@ -214,6 +218,23 @@ struct WikiRootView: View {
         )
     }
 
+    private var firstRunBackShown: Bool { showsFirstRun && firstRunAtSetup }
+
+    /// One leading control at a time: on the first-run setup stage the
+    /// drawer button gives way to back (2026-12-03 screenshot showed both).
+    @ToolbarContentBuilder private var firstRunBackToolbar: some ToolbarContent {
+        if firstRunBackShown {
+            ToolbarItem(placement: .topBarLeading) {
+                Button {
+                    firstRunAtSetup = false
+                } label: {
+                    Image(systemName: "chevron.left")
+                }
+                .accessibilityLabel(String(localized: "返回"))
+            }
+        }
+    }
+
     @ToolbarContentBuilder private var trailingToolbar: some ToolbarContent {
         if let model, model.current != nil {
             ToolbarItemGroup(placement: .topBarTrailing) {
@@ -246,6 +267,7 @@ struct WikiRootView: View {
                 connectors: appState.connectors,
                 startAtSetup: false,
                 canClose: false,
+                inlineSetup: $firstRunAtSetup,
                 onCreated: handleCreated
             )
         } else if model.current == nil {
@@ -360,6 +382,7 @@ struct WikiRootView: View {
     private func handleCreated(_ vault: WikiVault) {
         showsFlow = false
         showsFirstRun = false
+        firstRunAtSetup = false
         // The scaffold scan happened before the agent wrote anything; do not
         // show an empty vault as "fresh" when the user comes back.
         model?.invalidateScanFreshness()

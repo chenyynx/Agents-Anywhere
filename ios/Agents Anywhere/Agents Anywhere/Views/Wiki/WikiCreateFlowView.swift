@@ -85,6 +85,11 @@ struct WikiCreateFlowView: View {
     let model: WikiModel
     let connectors: [V2Connector]
     let canClose: Bool
+    /// Inline in the Wiki tab (first run): the host's navigation bar owns the
+    /// leading slot, so this view draws no top bar of its own. It mirrors
+    /// "setup is showing" here; the host swaps the drawer button for a back
+    /// button while true and sets it false to go back to the intro.
+    var inlineSetup: Binding<Bool>?
     var onCreated: (WikiVault) -> Void
 
     @Environment(AppState.self) private var appState
@@ -122,8 +127,10 @@ struct WikiCreateFlowView: View {
         connectors: [V2Connector],
         startAtSetup: Bool = false,
         canClose: Bool = false,
+        inlineSetup: Binding<Bool>? = nil,
         onCreated: @escaping (WikiVault) -> Void = { _ in }
     ) {
+        self.inlineSetup = inlineSetup
         self.model = model
         self.connectors = connectors
         self.canClose = canClose
@@ -140,7 +147,7 @@ struct WikiCreateFlowView: View {
                 .onTapGesture { focusedField = nil }
 
             VStack(spacing: 0) {
-                if canClose || stage == .setup {
+                if canClose || (stage == .setup && inlineSetup == nil) {
                     topBar
                 }
 
@@ -203,6 +210,14 @@ struct WikiCreateFlowView: View {
             }
         }
         .interactiveDismissDisabled(creating)
+        .onChange(of: stage, initial: true) { _, newStage in
+            guard let inlineSetup else { return }
+            let atSetup = newStage == .setup
+            if inlineSetup.wrappedValue != atSetup { inlineSetup.wrappedValue = atSetup }
+        }
+        .onChange(of: inlineSetup?.wrappedValue ?? false) { _, atSetup in
+            if !atSetup, stage == .setup { go(.intro) }
+        }
     }
 
     // MARK: Chrome

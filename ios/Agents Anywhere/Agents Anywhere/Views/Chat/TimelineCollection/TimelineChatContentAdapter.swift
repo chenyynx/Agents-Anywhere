@@ -604,6 +604,14 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
     /// Set by the bridge for the in-flight history read. `refresh` uses it to
     /// decide which prompt owns the shared model flag.
     var historyLoadDirection: TimelineHistoryLoadDirection?
+    /// Sticky resident band (b1935 device log 2026-12-03 08:27): the last
+    /// older page flipped `canLoadOlder` to false one refresh before its rows
+    /// landed, so the 36 pt band was removed in an apply of its own and the
+    /// whole transcript moved up 36 pt (`mover scroll -149 → -113`), then the
+    /// page arrived 60 ms later — a visible jump at every conversation's
+    /// start (5 of 5 sessions paged to the end). Once this page has shown
+    /// the band, it stays as the 36 pt top of the transcript; the spinner in
+    /// it still draws only while a request runs.
     private var keepsOlderPrompt = false
     var onLoadOlder: (() -> Void)?
     var onLoadLatest: (() -> Void)?
@@ -782,7 +790,7 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
     private var olderPromptIsLoading: Bool { isLoadingOlder || isLoadingLatest }
 
     private var olderPromptIsResident: Bool {
-        TimelineTopSpinnerPlacement.enabled && model.session.canLoadOlder
+        TimelineTopSpinnerPlacement.enabled && (model.session.canLoadOlder || keepsOlderPrompt)
     }
 
     func estimateKind(for item: TimelineListItem) -> TimelineHeightEstimateKind {
@@ -2318,6 +2326,9 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
             controller?.historyLayout(anchorRowID: request.anchorRowID, edge: request.edge)
         }
         let loadingHistory = model.session.isLoadingHistory
+        if TimelineTopSpinnerPlacement.enabled, model.session.canLoadOlder {
+            keepsOlderPrompt = true
+        }
         switch historyLoadDirection {
         case .some(.older):
             isLoadingOlder = loadingHistory

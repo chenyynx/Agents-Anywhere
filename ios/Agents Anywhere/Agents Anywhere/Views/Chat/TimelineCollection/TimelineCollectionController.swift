@@ -382,6 +382,19 @@ final class TimelineCollectionController: UIViewController {
     /// only feeds it viewport facts and gestures.
     private var pagingPolicy = TimelinePagingPolicy()
     private var openingBottomDeadline: Task<Void, Never>?
+    /// Second, stricter opening latch (b1935 device log 2026-12-03 08:26):
+    /// every cold open with older history fired the near-top read at
+    /// off=-113 in the same layout pass that applied the first 300-row page,
+    /// before the bottom landing ran — the policy gate had already been
+    /// released (path not proven from the log; inferred: a release on the
+    /// empty placeholder window). The read pulled 3 extra pages (~1,200 rows,
+    /// 1-2 s) on every open and queued the reader's status-bar tap behind it
+    /// ("scrollToTop queued reason=paging", tap ran 2.1 s later).
+    /// This latch only opens on a fact that proves the reader is placed:
+    /// a measured landing on content taller than the viewport, a restored
+    /// anchor, a drag over real content, a status-bar tap, or the 2 s bound.
+    private var openingPlaced = true
+    private var openingPlacedDeadline: Task<Void, Never>?
     private var readerIntentGeneration: Int { pagingPolicy.readerIntentGeneration }
     // How close to the top edge starts an automatic older page:
     // `TimelinePagingPolicy.olderPrefetchDistance` (1.5 screens, at least
@@ -3159,6 +3172,7 @@ final class TimelineCollectionController: UIViewController {
         onViewportChanged?(next)
         publishScrollDownIndicator()
         noteOpeningBottomSettled(next)
+        noteOpeningPlaced(next)
         maybeAutoLoadOlder(next)
         maybeAutoLoadLatest(next)
     }
@@ -3649,6 +3663,7 @@ final class TimelineCollectionController: UIViewController {
         // 2026-10-31 03:10: the app opened at the top, paged history, and only
         // reached the newest rows 3.7 s later — "回来在页面中间").
         guard !pagingPolicy.openingBottomPending else { return }
+        guard openingPlaced else { return }
         let nearTop = viewport.offsetY + viewport.topInset
             <= olderAutoLoadDistance(viewport)
         guard nearTop else {
@@ -3887,6 +3902,7 @@ final class TimelineCollectionController: UIViewController {
     /// the near-top trigger waits for it, at most 2 s.
     func holdOlderAutoLoadForPlacement() {
         pagingPolicy.beginOpening()
+        holdOpeningPlaced()
         openingBottomDeadline?.cancel()
         openingBottomDeadline = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(2))
@@ -3900,9 +3916,39 @@ final class TimelineCollectionController: UIViewController {
     func releaseOlderAutoLoadHold() {
         openingBottomDeadline?.cancel()
         openingBottomDeadline = nil
+        markOpeningPlaced("restore")
         guard pagingPolicy.openingBottomPending else { return }
         pagingPolicy.openingFallbackExpired()
         if isViewLoaded { maybeAutoLoadOlder(viewport) }
+    }
+
+    private func holdOpeningPlaced() {
+        openingPlaced = false
+        openingPlacedDeadline?.cancel()
+        openingPlacedDeadline = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(2))
+            guard !Task.isCancelled, let self else { return }
+            self.markOpeningPlaced("timeout")
+            if self.isViewLoaded { self.maybeAutoLoadOlder(self.viewport) }
+        }
+    }
+
+    private func markOpeningPlaced(_ reason: String) {
+        guard !openingPlaced else { return }
+        openingPlaced = true
+        openingPlacedDeadline?.cancel()
+        openingPlacedDeadline = nil
+        ClientDiagnosticsLog.shared.record(
+            kind: "timeline.history.autoOlder", sessionID: diagnosticSessionID,
+            detail: ["action": "placed", "reason": reason], dedupe: false)
+    }
+
+    /// Opens `openingPlaced` on a measured landing over real content.
+    private func noteOpeningPlaced(_ viewport: TimelineViewport) {
+        guard !openingPlaced, !historyPaging, !historyAnchorSettling,
+              viewport.contentHeight > viewport.visibleHeight + 1,
+              viewport.measuredAtBottom else { return }
+        markOpeningPlaced("landed")
     }
 
     /// The opening's bottom landing was observed; the near-top trigger may
@@ -4613,6 +4659,11 @@ extension TimelineCollectionController: UICollectionViewDelegate {
         pagingPolicy.readerMoved()
         openingBottomDeadline?.cancel()
         openingBottomDeadline = nil
+        // A finger on the empty placeholder window proves nothing about
+        // where the reader will be once the page lands.
+        if viewport.isMeasured, viewport.contentHeight > viewport.visibleHeight + 1 {
+            markOpeningPlaced("drag")
+        }
         if historyAnchorSettling { endHistoryAnchorSettling() }
         // A real gesture is the reader's intent; it may retry a latest read
         // that a local-first page suppressed.
@@ -4778,6 +4829,7 @@ extension TimelineCollectionController: UICollectionViewDelegate {
         // return, re-arms one near-top shot and ends the opening claim in the
         // bridge.
         pagingPolicy.readerMoved()
+        markOpeningPlaced("tap")
         onReaderScrollToTop?()
         // Official interception (`0x101a3cb14 → 0x101a3d838`): UIKit's own
         // scroll-to-top is refused; the anchor model owns the motion.

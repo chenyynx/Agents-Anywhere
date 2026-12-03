@@ -1,13 +1,15 @@
 import SwiftUI
 
-/// Local cache controls: current usage, the user-selected budget, and a
-/// clear action that keeps user work (drafts, queued messages, notifications)
-/// and pinned sessions.
+/// Local cache controls: current usage, the user-selected budget (one menu
+/// row), and a clear action that keeps user work (drafts, queued messages,
+/// notifications) and pinned sessions.
 struct CacheSettingsView: View {
     @Environment(AppState.self) private var appState
     @Environment(\.colorScheme) private var colorScheme
     @State private var usage: LocalCacheUsage?
+    @State private var imageBytes: Int64?
     @State private var limit = LocalCachePolicy.current
+    @State private var freeBytes: Int64?
     @State private var confirmsClear = false
     @State private var isWorking = false
 
@@ -15,21 +17,40 @@ struct CacheSettingsView: View {
         appState.nativeChatServices?.localCache
     }
 
+    /// The byte budget the store enforces for the current choice.
+    private var budget: Int64 {
+        LocalCachePolicy.effectiveLimit(for: limit, freeBytes: freeBytes)
+    }
+
     private var usageText: String {
         guard let usage else { return "—" }
-        return "\(LocalCachePolicy.formatted(usage.bytes)) / \(limit.title)"
+        return "\(LocalCachePolicy.formatted(usage.bytes)) / \(LocalCachePolicy.formatted(budget))"
     }
 
     private var progress: Double {
-        guard let usage else { return 0 }
-        let budget = limit.bytes ?? LocalCachePolicy.hardSafetyCeiling
-        guard budget > 0 else { return 0 }
+        guard let usage, budget > 0 else { return 0 }
         return min(1, max(0, Double(usage.bytes) / Double(budget)))
+    }
+
+    private var imageUsageText: String {
+        guard let imageBytes else { return "—" }
+        let ceiling = service?.imageByteLimit ?? Int64(AttachmentImageCache.defaultByteLimit)
+        return "\(LocalCachePolicy.formatted(imageBytes)) / \(LocalCachePolicy.formatted(ceiling))"
+    }
+
+    private var limitSelection: Binding<String> {
+        Binding(
+            get: { String(limit.rawValue) },
+            set: { raw in
+                let option = LocalCacheLimit.resolve(storedRawValue: Int(raw))
+                guard option != limit else { return }
+                choose(option)
+            })
     }
 
     var body: some View {
         SettingsScreen(title: String(localized: "Cache")) {
-            SettingsSection(footer: String(localized: "Cached message rows, SubAgent activity and attachment previews.")) {
+            SettingsSection(footer: String(localized: "Sessions: cached message rows, SubAgent activity and attachment previews. Images: full-size attachment images you opened, kept separately up to 512 MB and not counted in the limit.")) {
                 SettingsRowContainer(verticalPadding: 14) {
                     VStack(alignment: .leading, spacing: 10) {
                         HStack(spacing: 8) {
@@ -51,25 +72,33 @@ struct CacheSettingsView: View {
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
-            }
-
-            SettingsSection(String(localized: "Cache limit"),
-                            footer: String(localized: "Fixed sessions are never cleared. Unlimited still respects the device's free space.")) {
-                ForEach(Array(LocalCacheLimit.allCases.enumerated()), id: \.element.id) { index, option in
-                    if index > 0 {
-                        SettingsRowDivider()
+                // These rows have no icon column, so the hairline starts
+                // at the row padding.
+                SettingsRowDivider(leading: SettingsStyle.rowPadding)
+                SettingsRowContainer(verticalPadding: 14) {
+                    HStack(spacing: 8) {
+                        Text(String(localized: "Image cache"))
+                            .font(SettingsStyle.text(16))
+                            .foregroundStyle(SettingsStyle.ink(colorScheme))
+                        Spacer(minLength: 8)
+                        Text(imageUsageText)
+                            .font(SettingsStyle.text(16))
+                            .foregroundStyle(SettingsStyle.secondary(colorScheme))
                     }
-                    SettingsSelectRow(title: option.title, isSelected: option == limit) {
-                        choose(option)
-                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
 
-            SettingsSection(footer: String(localized: "Takes effect on the next app launch. Turn off to fall back to the JSON archive.")) {
-                SettingsToggleRow(icon: "anthropicon.archive",
-                                  title: String(localized: "Local transcript cache (Beta)"),
-                                  isOn: Binding(get: { LocalTimelineStore.appEnabled },
-                                                set: { LocalTimelineStore.appEnabled = $0 }))
+            SettingsSection(footer: String(localized: "Automatic keeps up to 1 GB and never more than a fifth of the free space. Over the limit, the sessions opened longest ago are removed whole at launch or when the app goes to the background. Pinned, open and running sessions and sessions with a draft or queued message are kept.")) {
+                SettingsMenuRow(
+                    icon: "anthropicon.archive",
+                    title: String(localized: "Cache limit"),
+                    value: limit.title,
+                    options: LocalCacheLimit.allCases.map {
+                        SettingsMenuOption(id: String($0.rawValue), title: $0.title)
+                    },
+                    selection: limitSelection)
+                    .disabled(isWorking || service == nil)
             }
 
             SettingsSection(footer: String(localized: "Drafts, queued messages and notification state are kept.")) {
@@ -83,7 +112,7 @@ struct CacheSettingsView: View {
                             .font(SettingsStyle.text(16))
                         Spacer(minLength: 0)
                     }
-                    .foregroundStyle(.red)
+                    .foregroundStyle(SettingsStyle.danger(colorScheme))
                     .padding(.horizontal, SettingsStyle.rowPadding)
                     .padding(.vertical, 12)
                     .frame(minHeight: SettingsStyle.rowMinHeight)
@@ -101,13 +130,17 @@ struct CacheSettingsView: View {
             }
             Button(String(localized: "Cancel"), role: .cancel) {}
         } message: {
-            Text(String(localized: "This removes cached message rows, SubAgent activity and attachment previews. Drafts and queued messages stay."))
+            Text(String(localized: "This removes cached message rows, SubAgent activity, attachment previews and cached images. Drafts and queued messages stay."))
         }
     }
 
     private func refresh() async {
+        freeBytes = await Task.detached(priority: .utility) {
+            LocalCachePolicy.deviceFreeBytes()
+        }.value
         guard let service else { return }
         usage = await service.usage()
+        imageBytes = await service.imageUsage()
     }
 
     private func choose(_ option: LocalCacheLimit) {
@@ -125,6 +158,7 @@ struct CacheSettingsView: View {
         isWorking = true
         let before = usage
         usage = await service.clearCache()
+        imageBytes = await service.imageUsage()
         isWorking = false
         ClientDiagnosticsLog.shared.record(
             kind: "cache.clear",

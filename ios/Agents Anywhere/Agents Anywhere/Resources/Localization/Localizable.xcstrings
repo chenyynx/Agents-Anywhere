@@ -1,6 +1,91 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "Image cache": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Image cache"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "图片缓存"
+          }
+        }
+      }
+    },
+    "Sessions: cached message rows, SubAgent activity and attachment previews. Images: full-size attachment images you opened, kept separately up to 512 MB and not counted in the limit.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sessions: cached message rows, SubAgent activity and attachment previews. Images: full-size attachment images you opened, kept separately up to 512 MB and not counted in the limit."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "会话：已缓存的消息行、子智能体活动和附件预览。图片：打开过的原图，单独保留最多 512 MB，不计入缓存上限。"
+          }
+        }
+      }
+    },
+    "This removes cached message rows, SubAgent activity, attachment previews and cached images. Drafts and queued messages stay.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This removes cached message rows, SubAgent activity, attachment previews and cached images. Drafts and queued messages stay."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这会删除已缓存的消息行、子智能体活动、附件预览和图片缓存；草稿和排队消息会保留。"
+          }
+        }
+      }
+    },
+    "Automatic": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Automatic"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自动"
+          }
+        }
+      }
+    },
+    "Automatic keeps up to 1 GB and never more than a fifth of the free space. Over the limit, the sessions opened longest ago are removed whole at launch or when the app goes to the background. Pinned, open and running sessions and sessions with a draft or queued message are kept.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Automatic keeps up to 1 GB and never more than a fifth of the free space. Over the limit, the sessions opened longest ago are removed whole at launch or when the app goes to the background. Pinned, open and running sessions and sessions with a draft or queued message are kept."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "「自动」最多保留 1 GB，且不超过可用空间的五分之一。超出上限时，会在启动或退到后台时按最久未打开的顺序整段移除会话；固定、正在打开或运行中、有草稿或排队消息的会话会保留。"
+          }
+        }
+      }
+    },
     "部分文件未显示": {
       "extractionState": "manual",
       "localizations": {

@@ -1178,7 +1178,18 @@ final class AppState {
         cachedServices?.agentSetup.setActive(!background)
         if background {
             accountSyncID = UUID(); accountSyncTask?.cancel(); accountSyncTask = nil; isRetryingServerConnection = false
-            if let services = cachedServices { Task { await services.flushCache() } }
+            if let services = cachedServices {
+                // Drafts, queued sends and the last streamed rows are written
+                // before the app can be suspended or killed, then the cache
+                // limit is enforced. The assertion asks iOS for the few
+                // seconds this needs.
+                let selection = chatSelection
+                let assertion = BackgroundWorkAssertion(name: "aa.cache.background")
+                Task {
+                    await services.backgroundCacheMaintenance(selection: selection)
+                    assertion.end()
+                }
+            }
             // P3 常驻: hold the ladder and the long poll for the whole
             // background window, not only while a turn is live — a turn that
             // starts after the user leaves (scheduled task, another device)
@@ -1364,6 +1375,32 @@ final class AppState {
         UIDevice.current.name
         #else
         Host.current().localizedName ?? "Agents Anywhere iOS"
+        #endif
+    }
+}
+
+/// Keeps the app running for a short piece of work after it leaves the
+/// foreground (a cache flush). `end()` is idempotent, and iOS's expiry
+/// handler ends it too.
+@MainActor
+private final class BackgroundWorkAssertion {
+    #if os(iOS)
+    private var identifier: UIBackgroundTaskIdentifier = .invalid
+    #endif
+
+    init(name: String) {
+        #if os(iOS)
+        identifier = UIApplication.shared.beginBackgroundTask(withName: name) { [weak self] in
+            self?.end()
+        }
+        #endif
+    }
+
+    func end() {
+        #if os(iOS)
+        guard identifier != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(identifier)
+        identifier = .invalid
         #endif
     }
 }

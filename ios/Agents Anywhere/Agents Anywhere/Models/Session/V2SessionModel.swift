@@ -478,7 +478,7 @@ final class V2SessionModel: Identifiable {
                     sessionId: id, parentItemId: parentItemId, beforeOrderSeq: beforeOrderSeq, limit: 100)
             },
             onCacheChanged: { [weak repository] in
-                repository?.localWorkDidChange(sessionID: id)
+                repository?.activityCacheDidChange(sessionID: id)
             }
         )
         // An emptied editor means the user moved on: the restored draft is no

@@ -55,10 +55,16 @@ final class V2ClientServices {
         let policy = V2SessionCachePolicy()
         let cacheDirectory = URL.applicationSupportDirectory.appendingPathComponent("AgentsAnywhere/Offline/v1")
             .appendingPathComponent(V2RestorationStore.scopeKey(scope))
+        // The row store is always on (the Beta opt-out is retired); a
+        // device that had turned it off imports its JSON archives lazily on
+        // each session's first open.
+        LocalTimelineStore.retireOptOut()
         localStore = V2LocalStore(directory: cacheDirectory,
                                   maximumSessions: policy.maximumSessions,
-                                  timelineDatabaseEnabled: LocalTimelineStore.appEnabled)
-        localCache = LocalCacheService(store: localStore)
+                                  timelineDatabaseEnabled: true)
+        // The image cache is its own fixed 512 MB LRU; the cache page shows
+        // its usage beside the session cache and clears both.
+        attachmentImageCache = AttachmentImageCache()
         sessionPreparation = V2SessionPreparationService(connectorAPI: api.connectors)
         account = V2AccountService(accountAPI: api.account)
         dashboard = V2DashboardService(
@@ -80,10 +86,11 @@ final class V2ClientServices {
         )
         sessionCreation = V2SessionCreationService(sessionAPI: api.sessions)
         attachments = V2AttachmentService(attachmentAPI: api.attachments, transport: api.transport)
-        attachmentImageCache = AttachmentImageCache()
         attachmentImageLoader = AttachmentImageLoader(cache: attachmentImageCache, service: attachments)
         interactions = V2RuntimeInteractionService(runtimeAPI: api.runtime)
         sessionRepository = V2SessionRepository(scope: scope, detail: sessionDetail, interactions: interactions, policy: policy, localStore: localStore)
+        localCache = LocalCacheService(store: localStore, images: attachmentImageCache,
+                                       sessions: sessionRepository)
         devicePairing = V2DevicePairingService(connectorAPI: api.connectors)
         agentSetup = AgentSetupCoordinator(service: devicePairing)
         deviceManagement = V2DeviceManagementService(connectorAPI: api.connectors)
@@ -125,8 +132,8 @@ final class V2ClientServices {
             self?.onConnectivityChange?(status)
         }
         connectivity.start()
-        // Enforce the cache budget once per launch; saves are throttled.
-        Task { [localStore] in await localStore.trimIfNeeded() }
+        // The cache limit is enforced after the launch restore
+        // (`restoreCache`) and on entering the background, never on saves.
     }
 
     func agents(on connectorID: String) -> DeviceAgentModel {
@@ -157,6 +164,25 @@ final class V2ClientServices {
     func restoreCache(selection: ChatShellSelection) async {
         await dashboardRepository.restoreCache()
         if case .session(let id) = selection { await sessionRepository.restoreCachedSession(id: id) }
+        // Off the launch path: eviction can delete many rows, and the
+        // restored selection must be on screen first.
+        let protected = Self.protectedSessions(selection)
+        Task { [sessionRepository] in
+            await sessionRepository.enforceCacheLimit(protecting: protected)
+        }
+    }
+
+    /// Entering the background: every dirty session is written, then the
+    /// cache limit is enforced (the selection and every open, running or
+    /// dirty session are kept).
+    func backgroundCacheMaintenance(selection: ChatShellSelection) async {
+        await flushCache()
+        await sessionRepository.enforceCacheLimit(protecting: Self.protectedSessions(selection))
+    }
+
+    private static func protectedSessions(_ selection: ChatShellSelection) -> Set<V2SessionID> {
+        if case .session(let id) = selection { return [id] }
+        return []
     }
 
     func flushCache() async {

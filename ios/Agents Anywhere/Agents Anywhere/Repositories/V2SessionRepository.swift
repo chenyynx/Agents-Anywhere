@@ -4,7 +4,7 @@ nonisolated struct V2SessionCachePolicy {
     /// Sessions resident at once, sized to the recently active working set so
     /// returning to a session after a background or app switch is served from
     /// cache instead of the network. Disk use is bounded by the user's cache
-    /// limit (`LocalCachePolicy`) and the row store's per-session cap.
+    /// limit (`LocalCachePolicy`), enforced by whole-session eviction.
     /// Warm sessions in memory. The official app's in-process reference is 10
     /// (RE material; the audit lists the exact capacity as UNKNOWN), and ten
     /// 3000-row openings already reach ~230 MB of payload for large sessions —
@@ -50,6 +50,17 @@ nonisolated struct V2SessionCachePolicy {
     /// because the write itself was acknowledged.
     var echoHealAttempts = 3
     var catalogLifetime: TimeInterval = 30
+    /// Coalescing window for durable changes outside a streaming turn
+    /// (drafts, queue, metadata, an idle session's rows).
+    var persistenceDebounce: TimeInterval = 2.5
+    /// Queue, pending-send and creation changes are written this soon: they
+    /// are discrete user actions (not keystrokes) and cannot be recovered
+    /// from the server if the app is killed before the write.
+    var localWorkDebounce: TimeInterval = 0.25
+    /// While a turn streams, its rows are written at most this often (plus
+    /// at turn end, before a send and on entering the background), so a kill
+    /// loses at most this much locally; the server keeps the full history.
+    var streamingCheckpointInterval: TimeInterval = 30
 }
 
 /// The observed-session self-healing cadence. Doubling from `initial` up to
@@ -120,6 +131,16 @@ final class V2SessionRepository {
     private let interactions: V2RuntimeInteractionService
     private let localStore: V2LocalStore?
     private var persistenceTask: Task<Void, Never>?
+    /// When the scheduled `persistenceTask` fires; an earlier request
+    /// replaces it, a later one rides on it.
+    private var persistenceDeadline: Date?
+    /// Every flush runs after the previous one finished, so two checkpoints
+    /// never compute their row diffs against the same marks or land their
+    /// state blobs out of order.
+    private var flushTail: Task<Void, Never>?
+    /// Writes of entries that left memory, by session id, until they land
+    /// (see `saveLeaving`); a restore of that id waits for its write.
+    private var leavingSaves: [V2SessionID: (token: UUID, task: Task<Void, Never>)] = [:]
     private let policy: V2SessionCachePolicy
     private let now: () -> Date
     private let sleep: (Duration) async throws -> Void
@@ -252,6 +273,7 @@ final class V2SessionRepository {
         guard let entry = existingEntry(sessionId) else { return }
         guard !entry.acknowledgedNotifications.contains(noticeId) else { return }
         entry.acknowledgedNotifications.acknowledge(noticeId)
+        entry.userWorkDirty = true
         emit(entry)
     }
 
@@ -299,6 +321,7 @@ final class V2SessionRepository {
         let signpost = PerfSignpost.begin("session.open")
         defer { PerfSignpost.end("session.open", signpost) }
         let entry = entry(for: sessionId)
+        markOpened(entry)
         let cachedProjection = entry.projection
         ClientDiagnosticsLog.shared.record(
             kind: "session.open",
@@ -477,6 +500,10 @@ final class V2SessionRepository {
         // the old bind path below.
         if entries[response.session.id] == nil, let staged = entries.removeValue(forKey: localID) {
             staged.rename(to: response.session.id)
+            // The row store holds nothing under the server id yet: the next
+            // save writes the whole window under it.
+            staged.persistedRows = [:]
+            staged.persistedGeneration = nil
             // The placeholder carries the server identity from here on. Its
             // window is empty by construction, so no local row is lost.
             staged.projection = V2SessionProjection.placeholder(
@@ -527,9 +554,11 @@ final class V2SessionRepository {
             return
         }
         if entry.localReadTask == nil {
+            let leaving = leavingSaves[entry.id]?.task
             entry.localReadTask = Task {
-                await localStore.restoreSession(id, window: policy.openingWindow,
-                                                byteBudget: policy.openingByteBudget)
+                await leaving?.value
+                return await localStore.restoreSession(id, window: policy.openingWindow,
+                                                       byteBudget: policy.openingByteBudget)
             }
         }
         let signpost = PerfSignpost.begin("session.restore")
@@ -551,6 +580,8 @@ final class V2SessionRepository {
         guard let projection = try? archive.projection(items: saved.items,
                                                        maximumItems: policy.maximumTimelineItems, now: now) else { return }
         entry.projection = projection
+        noteStoredRows(entry, saved.items, generation: saved.rowGeneration)
+        entry.wasTurnInFlight = isStreaming(entry)
         // The row store keeps the session metadata when its rows are evicted;
         // an empty restored window must not inherit the saved newer flag (see
         // `settleEmptyWindow`). The flag tells `open` to take the bounded
@@ -573,31 +604,259 @@ final class V2SessionRepository {
         emit(entry, persist: false)
     }
 
-    /// Writes only sessions whose durable state changed since their last save.
-    /// Passing a session ID flushes just that session, e.g. before a send.
+    /// Writes every dirty session now: before a send, on entering the
+    /// background, and when a creation is staged. Passing a session ID
+    /// flushes just that session. A streaming session's rows are included —
+    /// this is a checkpoint, not the coalesced debounce.
     func flushCache(sessionID: V2SessionID? = nil) async {
-        if sessionID == nil { persistenceTask?.cancel(); persistenceTask = nil }
+        if sessionID == nil {
+            persistenceTask?.cancel(); persistenceTask = nil; persistenceDeadline = nil
+        }
+        await enqueueFlush(sessionID: sessionID, checkpoint: true)
+    }
+
+    /// Row-diff persistence. Each entry remembers what the row store holds
+    /// for it (`persistedRows`, keyed by row id) and the store's row
+    /// generation those marks belong to. A save writes only the rows whose
+    /// identity stamp changed, deletes the rows proven gone, and replaces the
+    /// state half (cursor, drafts, queue, notifications) in the same
+    /// transaction. Marks and dirty flags change only after the store
+    /// confirms the write; a failed write keeps them and retries.
+    private func enqueueFlush(sessionID: V2SessionID?, checkpoint: Bool) async {
+        let previous = flushTail
+        let task = Task { [weak self] in
+            await previous?.value
+            await self?.performFlush(sessionID: sessionID, checkpoint: checkpoint)
+        }
+        flushTail = task
+        await task.value
+    }
+
+    private func performFlush(sessionID: V2SessionID?, checkpoint: Bool) async {
         guard let localStore else { return }
         let dirty = entries.values.filter { $0.isDirty && (sessionID == nil || $0.id == sessionID) }
             .sorted { $0.lastAccess < $1.lastAccess }
+        var nextDue: Date?
         for entry in dirty {
-            guard let projection = entry.projection else { continue }
-            entry.isDirty = false
-            var archive = V2SessionArchive(data: projection.data, model: entry.model)
-            archive.recoveryDiagnostics = entry.recoveryDiagnostics.isEmpty ? nil : entry.recoveryDiagnostics
-            archive.acknowledgedNotifications = entry.acknowledgedNotifications.isEmpty ? nil : entry.acknowledgedNotifications
-            await localStore.saveSession(archive)
+            guard entry.projection != nil else { continue }
+            // The coalesced path leaves a streaming turn's rows in memory
+            // until its checkpoint is due; user work (a draft, the queue)
+            // never waits for that.
+            if !checkpoint, let due = streamingCheckpointDue(entry), due > now() {
+                nextDue = min(nextDue ?? due, due)
+                continue
+            }
+            await save(entry, to: localStore)
+        }
+        if let nextDue { schedulePersistence(at: nextDue) }
+    }
+
+    /// When a dirty streaming entry's rows are due, or nil when the entry is
+    /// not streaming (or carries user work) and so follows the debounce.
+    private func streamingCheckpointDue(_ entry: Entry) -> Date? {
+        guard isStreaming(entry), !entry.userWorkDirty else { return nil }
+        return (entry.dirtySince ?? now()).addingTimeInterval(policy.streamingCheckpointInterval)
+    }
+
+    private func isStreaming(_ entry: Entry) -> Bool {
+        entry.projection?.data.state?.status.isTurnInFlight == true
+    }
+
+    /// One prepared row-diff save: the request for the store plus what the
+    /// marks become once the store confirms it.
+    private struct PreparedSave {
+        let request: V2SessionSave
+        let stamps: [V2TimelineItemID: PersistedRowStamp]
+        let changedIDs: [V2TimelineItemID]
+        let deletedIDs: [V2TimelineItemID]
+        let savedID: V2SessionID
+        let hadUserWork: Bool
+        let dirtySince: Date?
+    }
+
+    private func save(_ entry: Entry, to localStore: V2LocalStore) async {
+        guard let prepared = prepareSave(entry) else { return }
+        let result = await localStore.saveSessionChanges(prepared.request)
+        finishSave(entry, prepared, result: result)
+    }
+
+    /// Builds the row diff on the main actor (stamp compares only; nothing
+    /// is encoded here) and clears the dirty flags. Clearing them before the
+    /// write means a change landing while it is in flight re-marks the
+    /// entry; `finishSave` restores them if the write fails.
+    private func prepareSave(_ entry: Entry) -> PreparedSave? {
+        guard let projection = entry.projection else { return nil }
+        let items = projection.data.items
+        let base = entry.persistedGeneration
+        var stamps: [V2TimelineItemID: PersistedRowStamp] = [:]
+        stamps.reserveCapacity(items.count)
+        var changed: [V2SessionRowChange] = []
+        for item in items {
+            let stamp = PersistedRowStamp(item)
+            stamps[item.id] = stamp
+            if base == nil || entry.persistedRows[item.id] != stamp {
+                changed.append(V2SessionRowChange(id: item.id, orderSeq: item.orderSeq,
+                                                  updatedSeq: item.updatedSeq, raw: item.raw))
+            }
+        }
+        // A row the store holds for this entry, inside the span the window
+        // covers, that the window no longer carries was deleted (or reset by
+        // an authoritative snapshot). Rows outside the span are merely not
+        // loaded and stay on disk. A window at the newest edge covers
+        // everything after its first row: a newer row it no longer carries
+        // is gone on the Server, not unloaded.
+        var deleted: [V2TimelineItemID] = []
+        if base != nil, let first = items.map(\.orderSeq).min(),
+           let newest = items.map(\.orderSeq).max() {
+            let last = projection.data.hasNewerItems ? newest : Int.max
+            for (id, stamp) in entry.persistedRows
+            where stamps[id] == nil && stamp.orderSeq >= first && stamp.orderSeq <= last {
+                deleted.append(id)
+            }
+        }
+        var archive = V2SessionArchive(data: projection.data, model: entry.model)
+        archive.recoveryDiagnostics = entry.recoveryDiagnostics.isEmpty ? nil : entry.recoveryDiagnostics
+        archive.acknowledgedNotifications = entry.acknowledgedNotifications.isEmpty ? nil : entry.acknowledgedNotifications
+        let prepared = PreparedSave(
+            request: V2SessionSave(archive: archive, changedRows: changed,
+                                   deletedRowIDs: deleted, baseGeneration: base,
+                                   lastOpened: entry.lastOpenedAt?.timeIntervalSince1970),
+            stamps: stamps, changedIDs: changed.map(\.id), deletedIDs: deleted,
+            savedID: entry.id, hadUserWork: entry.userWorkDirty, dirtySince: entry.dirtySince)
+        entry.isDirty = false
+        entry.userWorkDirty = false
+        entry.dirtySince = nil
+        return prepared
+    }
+
+    /// Moves the marks only on a confirmed write; a failed write re-marks
+    /// the entry dirty (keeping its oldest change time) and retries.
+    private func finishSave(_ entry: Entry, _ prepared: PreparedSave, result: V2SessionSaveResult?) {
+        guard let result else {
+            entry.isDirty = true
+            entry.userWorkDirty = entry.userWorkDirty || prepared.hadUserWork
+            entry.dirtySince = [entry.dirtySince, prepared.dirtySince].compactMap { $0 }.min() ?? now()
+            if isCurrent(entry) { schedulePersistence(for: entry) }
+            return
+        }
+        // A rename (creation handoff) while the write was in flight reset
+        // the marks for the new id; these belong to the old one.
+        guard entry.id == prepared.savedID else { return }
+        if result.wroteAllRows {
+            entry.persistedRows = prepared.stamps
+        } else {
+            for id in prepared.changedIDs { entry.persistedRows[id] = prepared.stamps[id] }
+            for id in prepared.deletedIDs { entry.persistedRows.removeValue(forKey: id) }
+        }
+        entry.persistedGeneration = result.generation
+    }
+
+    /// Saves an entry that is leaving memory (LRU eviction) without waiting.
+    /// The request is built now, before the entry is disposed; the write
+    /// joins the flush chain like any other.
+    private func saveLeaving(_ entry: Entry) {
+        guard entry.isDirty, let localStore, let prepared = prepareSave(entry) else { return }
+        let previous = flushTail
+        let id = prepared.savedID
+        let token = UUID()
+        let write = Task { [weak self] in
+            await previous?.value
+            _ = await localStore.saveSessionChanges(prepared.request)
+            if self?.leavingSaves[id]?.token == token { self?.leavingSaves.removeValue(forKey: id) }
+        }
+        flushTail = write
+        // A reopen of this session must read the store after this write, or
+        // it would restore the state the write is about to replace.
+        leavingSaves[id] = (token, write)
+    }
+
+    /// The user opened the session: it moves to the back of the eviction
+    /// order. A session the store does not hold yet gets the time with its
+    /// first save.
+    private func markOpened(_ entry: Entry) {
+        let openedAt = now()
+        entry.lastOpenedAt = openedAt
+        guard let localStore else { return }
+        let id = entry.id
+        Task { await localStore.markOpened(id, at: openedAt) }
+    }
+
+    /// Sessions whose rows the cache limit must not evict now: open
+    /// (observed), streaming, carrying local work or unsaved changes, or
+    /// with a read in flight (a restore, history or latest paging).
+    private func cacheProtectedSessionIDs() -> Set<V2SessionID> {
+        Set(entries.values.filter { entry in
+            !entry.observers.isEmpty || isStreaming(entry) || entry.isDirty
+                || entry.model.hasLocalWork || entry.loadTask != nil
+                || entry.localReadTask != nil || entry.historyTask != nil
+                || entry.latestRefreshTask != nil || entry.latestFillTask != nil
+                || entry.recoveryTask != nil
+        }.map(\.id))
+    }
+
+    /// Enforces the cache limit by whole-session eviction, oldest opened
+    /// first, never touching a protected session (see
+    /// `cacheProtectedSessionIDs`) or `extra` (the launch selection). Runs
+    /// behind any queued save, so a write that is about to land is never
+    /// raced. `limitBytes` overrides the user's setting (tests).
+    @discardableResult
+    func enforceCacheLimit(protecting extra: Set<V2SessionID> = [],
+                           limitBytes: Int64? = nil) async -> LocalCacheUsage? {
+        guard let localStore else { return nil }
+        await flushTail?.value
+        let protected = cacheProtectedSessionIDs().union(extra.map { resolvedID($0) })
+        return await localStore.enforceCacheLimit(protecting: protected, limitBytes: limitBytes)
+    }
+
+    /// Records rows that came straight from the row store (a restore, a
+    /// local page), so the next save does not write them back.
+    private func noteStoredRows(_ entry: Entry, _ items: [V2TimelineItem], generation: Int?) {
+        guard let generation, entry.persistedGeneration == nil || entry.persistedGeneration == generation
+        else { return }
+        entry.persistedGeneration = generation
+        for item in items { entry.persistedRows[item.id] = PersistedRowStamp(item) }
+    }
+
+    /// Marks a durable change and schedules its write.
+    private func markDirty(_ entry: Entry, userWork: Bool = false) {
+        entry.isDirty = true
+        if entry.dirtySince == nil { entry.dirtySince = now() }
+        if userWork { entry.userWorkDirty = true }
+        schedulePersistence(for: entry)
+    }
+
+    /// A durable change outside a streaming turn is written after the
+    /// debounce; a streaming turn's rows wait for their checkpoint.
+    private func schedulePersistence(for entry: Entry? = nil) {
+        if let entry, let due = streamingCheckpointDue(entry) {
+            schedulePersistence(at: due)
+        } else {
+            schedulePersistence(at: now().addingTimeInterval(policy.persistenceDebounce))
         }
     }
 
-    /// Streaming emits several times per second; a 2.5 s window coalesces them
-    /// into one archive write per session instead of one per batch.
-    private func schedulePersistence() {
-        guard localStore != nil, persistenceTask == nil else { return }
+    private func schedulePersistence(at deadline: Date) {
+        guard localStore != nil else { return }
+        if persistenceTask != nil, let current = persistenceDeadline, current <= deadline { return }
+        persistenceTask?.cancel()
+        persistenceDeadline = deadline
+        let delay = max(0, deadline.timeIntervalSince(now()))
         persistenceTask = Task { [weak self] in
-            do { try await Task.sleep(for: .milliseconds(2500)) } catch { return }
-            await self?.flushCache()
+            do { try await Task.sleep(for: .milliseconds(Int(delay * 1000))) } catch { return }
+            guard let self, !Task.isCancelled else { return }
+            self.persistenceTask = nil
+            self.persistenceDeadline = nil
+            await self.enqueueFlush(sessionID: nil, checkpoint: false)
         }
+    }
+
+    /// A turn that just ended is a checkpoint: its rows are final now.
+    private func checkpointTurnEnd(_ entry: Entry) {
+        let inFlight = isStreaming(entry)
+        defer { entry.wasTurnInFlight = inFlight }
+        guard entry.wasTurnInFlight, !inFlight, entry.isDirty, localStore != nil else { return }
+        let id = entry.id
+        Task { [weak self] in await self?.enqueueFlush(sessionID: id, checkpoint: true) }
     }
 
     /// Multiple observers share one socket; removing the last observer closes it.
@@ -735,6 +994,7 @@ final class V2SessionRepository {
                     excludesAgentChildren: data.windowExcludesAgentChildren)
                 entry.projection?.applyHistory(page, anchorOrderSeq: anchorOrderSeq)
                 entry.projection?.setLocalOlderAvailable(local.hasMore)
+                noteStoredRows(entry, local.items, generation: local.rowGeneration)
                 emit(entry)
                 return entry.projection!.data
             }
@@ -777,7 +1037,11 @@ final class V2SessionRepository {
               let more = await localStore.olderRows(sessionID: sessionID,
                                                     beforeOrderSeq: oldest, limit: limit),
               !more.items.isEmpty {
-            page = V2LocalTimelinePage(items: more.items + page.items, hasMore: more.hasMore)
+            // Both reads must come from one row generation for the merged
+            // page to count as stored rows (see `noteStoredRows`).
+            let generation = page.rowGeneration == more.rowGeneration ? page.rowGeneration : nil
+            page = V2LocalTimelinePage(items: more.items + page.items, hasMore: more.hasMore,
+                                       rowGeneration: generation)
             extra += 1
         }
         if extra > 0 { noteTurnComplete(sessionID, source: "disk", extra: extra, items: page.items) }
@@ -954,6 +1218,7 @@ final class V2SessionRepository {
             deferredActivity: entry.projection?.data.windowDeferredActivity)
         entry.projection?.applyLatest(page, hasNewerAfterApply: !localIsCurrent)
         entry.projection?.setLocalOlderAvailable(local.hasMore)
+        noteStoredRows(entry, local.items, generation: local.rowGeneration)
         emit(entry)
         if !localIsCurrent {
             startLatestReconcile(entry, limit: limit, version: version)
@@ -1301,12 +1566,28 @@ final class V2SessionRepository {
     }
 
     func draftDidChange(sessionID: V2SessionID) {
-        existingEntry(sessionID)?.isDirty = true
-        schedulePersistence()
+        guard let entry = existingEntry(sessionID) else { return }
+        markDirty(entry, userWork: true)
     }
 
+    /// A queue, pending-send or creation change: user work that cannot be
+    /// re-fetched from the server, so it is written within
+    /// `policy.localWorkDebounce` instead of the idle debounce.
     func localWorkDidChange(sessionID: V2SessionID) {
-        if let entry = existingEntry(sessionID) { emit(entry) }
+        guard let entry = existingEntry(sessionID) else { return }
+        entry.userWorkDirty = true
+        emit(entry)
+        if entry.isDirty {
+            schedulePersistence(at: now().addingTimeInterval(policy.localWorkDebounce))
+        }
+    }
+
+    /// The SubAgent activity cache changed (a panel read landed). It is
+    /// re-fetchable cache, not user work, so it rides the normal debounce
+    /// and never pulls a streaming turn's checkpoint forward.
+    func activityCacheDidChange(sessionID: V2SessionID) {
+        guard let entry = existingEntry(sessionID) else { return }
+        emit(entry)
     }
 
     func send(sessionId: V2SessionID, content: String, attachmentIDs: [V2AttachmentID] = [], clientMessageID: String) async throws -> V2RuntimeActionResponse {
@@ -1590,7 +1871,7 @@ final class V2SessionRepository {
 
     /// Cancellation plus identity checks prevent late responses from repopulating a signed-out cache.
     func reset() {
-        persistenceTask?.cancel(); persistenceTask = nil
+        persistenceTask?.cancel(); persistenceTask = nil; persistenceDeadline = nil
         let old = Array(entries.values)
         entries.removeAll()
         renamedIDs.removeAll()
@@ -2550,8 +2831,7 @@ final class V2SessionRepository {
         // mark the entry dirty even on the sub-threshold path that returns
         // without publishing. Otherwise an entry whose dirty flag a prior flush
         // just cleared would drop the first diagnostic of a failure streak.
-        entry.isDirty = true
-        schedulePersistence()
+        markDirty(entry)
     }
 
     private func requireRecoveryEpoch(_ entry: Entry, epoch: UUID) throws {
@@ -2636,9 +2916,9 @@ final class V2SessionRepository {
         entry.model.update(observation(entry), network: network)
         for observer in entry.observers.values { observer.yield(observation(entry)) }
         if persist, entry.projection != nil {
-            entry.isDirty = true
-            schedulePersistence()
+            markDirty(entry)
         }
+        checkpointTurnEnd(entry)
     }
 
 #if AA_TIMELINE_PROBE
@@ -2740,6 +3020,9 @@ final class V2SessionRepository {
             .sorted { $0.lastAccess < $1.lastAccess }
         for entry in candidates where entries.count > max(1, policy.maximumSessions) {
             entries.removeValue(forKey: entry.id)
+            // Its unsaved rows (a turn that streamed while it was in the
+            // background, say) are written before it goes.
+            saveLeaving(entry)
             dispose(entry)
         }
     }
@@ -2763,6 +3046,24 @@ private final class Entry {
     var deferredWindowUnsupported = false
     var hasReadLocal = false
     var isDirty = false
+    /// The dirty change includes user work (draft, queue, pending,
+    /// notification acknowledgement), which is never held back for a
+    /// streaming checkpoint.
+    var userWorkDirty = false
+    /// When the oldest unsaved change happened; a streaming turn's
+    /// checkpoint is due `streamingCheckpointInterval` after it.
+    var dirtySince: Date?
+    /// The identity stamps of the rows the row store holds for this entry,
+    /// as of the last successful save (or read from the store).
+    var persistedRows: [V2TimelineItemID: PersistedRowStamp] = [:]
+    /// The store's row generation `persistedRows` belongs to; nil before the
+    /// first save or read, which makes the next save write every row.
+    var persistedGeneration: Int?
+    /// Whether the last emit saw a turn in flight (turn-end checkpoint).
+    var wasTurnInFlight = false
+    /// When the user last opened this session in this process (eviction
+    /// order; see `V2LocalStore.markOpened`).
+    var lastOpenedAt: Date?
     var emitScheduled = false
     var localReadTask: Task<V2SessionRestore?, Never>?
     var projection: V2SessionProjection?
@@ -2892,5 +3193,31 @@ private enum CacheError: LocalizedError, Equatable {
         case .superseded: String(localized: "The session recovery was superseded by a newer connection lifecycle.")
         case .connectionClosed: String(localized: "The session connection closed.")
         }
+    }
+}
+
+/// What makes two versions of one row different on disk. Every field the
+/// projection's own equality and supersede rule read, plus the deferred flag
+/// (a summary row and its full payload share revision and sequence). Kept
+/// apart from the item so the marks never retain row payloads.
+nonisolated struct PersistedRowStamp: Equatable, Sendable {
+    let orderSeq: Int
+    let updatedSeq: Int
+    let revision: Int
+    let contentHash: String
+    let status: V2TimelineItemStatus
+    let updatedAt: String
+    let completedAt: String?
+    let deferred: Bool
+
+    init(_ item: V2TimelineItem) {
+        orderSeq = item.orderSeq
+        updatedSeq = item.updatedSeq
+        revision = item.revision
+        contentHash = item.contentHash
+        status = item.status
+        updatedAt = item.updatedAt
+        completedAt = item.completedAt
+        deferred = item.isDeferred
     }
 }

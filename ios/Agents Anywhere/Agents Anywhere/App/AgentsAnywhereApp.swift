@@ -23,6 +23,9 @@ struct AgentsAnywhereApp: App {
         // One-time migration of the retired collection-timeline Bool into the
         // render-mode enum, before any view reads the mode.
         TimelineRenderModeSwitch.migrateIfNeeded()
+        // Retired cache-limit choices (256 MB, Unlimited) map onto the
+        // current menu before any Settings row decodes the stored value.
+        LocalCachePolicy.migrateStoredValue()
         // BackgroundTasks requires the launch handler before the app finishes
         // launching (P0 probe; see Background/ContinuedRun.swift).
         ContinuedRun.registerAtLaunch()
@@ -34,6 +37,14 @@ struct AgentsAnywhereApp: App {
         // Tees stdout so frame windows can name the input SwiftUI says
         // re-ran a shell body (`body.changes`).
         BodyChangeTap.shared.start()
+        // Export folders (`tmp/aa-file-*`) are deleted by their owner's
+        // deinit, which never runs if the process died with a share sheet
+        // up. No export of this process exists yet, so every one found now
+        // is a leftover. Off the main thread: it is a directory scan.
+        let launchedAt = Date()
+        Task.detached(priority: .utility) {
+            WorkspaceDownloadedFile.sweepLeftovers(createdBefore: launchedAt)
+        }
     }
 
     var body: some Scene {

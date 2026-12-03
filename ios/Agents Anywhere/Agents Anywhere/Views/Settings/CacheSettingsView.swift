@@ -83,7 +83,7 @@ struct CacheSettingsView: View {
                             .font(SettingsStyle.text(16))
                         Spacer(minLength: 0)
                     }
-                    .foregroundStyle(.red)
+                    .foregroundStyle(SettingsStyle.danger(colorScheme))
                     .padding(.horizontal, SettingsStyle.rowPadding)
                     .padding(.vertical, 12)
                     .frame(minHeight: SettingsStyle.rowMinHeight)

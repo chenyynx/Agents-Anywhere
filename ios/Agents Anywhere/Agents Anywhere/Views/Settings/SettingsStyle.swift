@@ -64,6 +64,17 @@ nonisolated enum SettingsStyle {
     static func controlTint(_ scheme: ColorScheme) -> Color {
         AppTheme.pickerCheckmark(scheme)
     }
+
+    /// Destructive rows (sign out, clear cache, clear diagnostics, remove
+    /// photo). The official `danger00` token: sRGB light
+    /// (0.557, 0.149, 0.149) = #8E2626, dark (0.957, 0.671, 0.671) = #F4ABAB —
+    /// the same pair as `CodePageTheme.danger00Color` and
+    /// `ConnectorStyle.dangerInk`, never the system red.
+    static func danger(_ scheme: ColorScheme) -> Color {
+        scheme == .dark
+            ? Color(.sRGB, red: 0.957, green: 0.671, blue: 0.671)
+            : Color(.sRGB, red: 0.557, green: 0.149, blue: 0.149)
+    }
 }
 
 /// The scrolling page behind every settings screen: paper background, inline

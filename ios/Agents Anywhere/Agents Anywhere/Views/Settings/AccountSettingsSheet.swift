@@ -306,13 +306,17 @@ struct AccountSettingsSheet: View {
                 confirmsSignOut = true
             } label: {
                 HStack(spacing: SettingsStyle.iconGap) {
-                    AppSymbol("anthropicon.arrowOutSquare", size: 18)
+                    // The official sign-out glyph: SF Symbols' door-style
+                    // box with an arrow leaving it, not the external-link
+                    // square the row drew before.
+                    Image(systemName: "rectangle.portrait.and.arrow.right")
+                        .font(.system(size: 16, weight: .regular))
                         .frame(width: SettingsStyle.iconFrame)
                     Text(String(localized: "Sign out"))
                         .font(SettingsStyle.text(16))
                     Spacer(minLength: 0)
                 }
-                .foregroundStyle(.red)
+                .foregroundStyle(SettingsStyle.danger(colorScheme))
                 .padding(.horizontal, SettingsStyle.rowPadding)
                 .padding(.vertical, 12)
                 .frame(minHeight: SettingsStyle.rowMinHeight)

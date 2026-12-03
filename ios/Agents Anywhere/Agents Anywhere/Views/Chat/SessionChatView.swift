@@ -87,7 +87,7 @@ struct SessionChatView: View, Equatable {
     private let fileService: V2WorkspaceFilesService
     private let detailService: V2SessionDetailService
     private enum SessionSheet: Identifiable {
-        case notices, details, files, contextUsage, outline
+        case notices, details, files, contextUsage, outline, changes
         /// The hidden animation lab, opened by the composer's `/1013`.
         case animationLab
         /// The SubAgent panel: the anchor card id plus its entry point. The
@@ -108,6 +108,7 @@ struct SessionChatView: View, Equatable {
             case .files: "files"
             case .contextUsage: "contextUsage"
             case .outline: "outline"
+            case .changes: "changes"
             case .animationLab: "animationLab"
             case .subagents(let cardID, let fromCapsule): "subagents:\(fromCapsule ? "capsule" : "card"):\(cardID)"
             case .preview(let reference, let root): "file:\(root ?? ""):\(reference.id)"
@@ -537,9 +538,29 @@ struct SessionChatView: View, Equatable {
         shellTabBarActive && !keyboardOnScreen ? ShellTabBarMetrics.composerGap : 0
     }
 
+    /// The official end-of-turn band sits between the reply's action row and
+    /// the composer; it is data for the latest settled turn, never a timeline
+    /// row. Running turns produce nil above, so it appears only after the turn
+    /// settles. Kept out of `composerDockArea`'s body: that chain is already at
+    /// the type checker's budget.
+    @ViewBuilder private func turnSummaryBand(_ stat: TurnDiffStat?) -> some View {
+        if !showsQuestionCard, let stat {
+            Button {
+                sheet = .changes
+            } label: {
+                TurnSummaryBand(stat: stat)
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint(String(localized: "打开本轮变更"))
+            .transition(.move(edge: .bottom).combined(with: .opacity))
+            .traceChatLayout("turn-summary-band")
+        }
+    }
+
     private func composerDockArea(maximumEditorHeight: CGFloat,
                                   maximumCardHeight: CGFloat) -> some View {
-        VStack(spacing: 0) {
+        let turnStat = model.turnDiffStat
+        return VStack(spacing: 0) {
             // The SubAgent entry is no longer a dock row: it moved to the
             // navigation bar as its own circular item (pp 2026-11-18,
             // `SubAgentToolbarButton`), so the composer keeps every point of
@@ -548,6 +569,7 @@ struct SessionChatView: View, Equatable {
                 onShowAll: { expandedNoticeID = $0; sheet = .notices },
                 maximumCardHeight: maximumCardHeight)
                 .traceChatLayout("interaction-dock")
+            turnSummaryBand(turnStat)
             if !showsQuestionCard {
                 ChatComposerDock(draft: session.composer, settings: model.settings,
                 maximumEditorHeight: maximumEditorHeight, controls: controls,
@@ -577,6 +599,9 @@ struct SessionChatView: View, Equatable {
             }
         }
         .animation(.smooth(duration: 0.32), value: showsQuestionCard)
+        // The official pill band enters/leaves on easeInOut(0.15); an
+        // unrelated dock change must not animate it.
+        .animation(.easeInOut(duration: 0.15), value: turnStat)
         .frame(maxWidth: ChatControlMetrics.maximumContentWidth).frame(maxWidth: .infinity)
         // Native safe-area layout owns both the visible scroll
         // region and the dock's space; do not add a second margin.
@@ -599,6 +624,7 @@ struct SessionChatView: View, Equatable {
         case .details: SessionDetailsSheet(chat: model, service: detailService)
         case .contextUsage: ContextUsageSheet(chat: model, sessionID: session.id)
         case .outline: ConversationOutlineSheet(chat: model, jump: outlineJump)
+        case .changes: SessionChangesSheet(chat: model)
         case .animationLab: AnimationLabView()
         case .subagents(let cardID, let fromCapsule):
             SubAgentPanelSheet(chat: model, deviceName: deviceName, fallbackRuntimeName: fallbackRuntimeName,

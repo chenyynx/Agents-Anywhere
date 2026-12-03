@@ -23,6 +23,32 @@ struct V2SessionDetailService {
         )
     }
 
+    /// The workspace's branch diff for the Changes sheet. Unwraps the RPC
+    /// envelope once, so every caller sees either a payload or an error.
+    func changes(
+        sessionId: V2SessionID,
+        base: String? = nil,
+        head: String? = nil
+    ) async throws -> V2SessionChanges {
+        let response: V2SessionChangesResponse
+        do {
+            response = try await sessionAPI.sessionChanges(
+                sessionId: sessionId,
+                base: base,
+                head: head
+            )
+        } catch let error as HTTPError where error.statusCode == 404 {
+            // A server that predates the endpoint answers 404; say so instead
+            // of surfacing a bare "Not Found".
+            throw SessionChangesUnavailable()
+        }
+        if let error = response.error, !response.ok { throw error }
+        guard response.ok, let result = response.result else {
+            throw SessionChangesUnavailable()
+        }
+        return result
+    }
+
     func loadOlderItems(
         sessionId: V2SessionID,
         beforeOrderSeq: Int,

@@ -522,10 +522,10 @@ def _timeline_source_payload(item: RuntimeTimelineItem) -> dict[str, Any]:
             # clients decode `source.turnId` (the interrupted-turn marker
             # dedupes by it), but this serializer used to drop it — every
             # stored row lost the turn boundary the connector had declared.
-            # Read only the declared source: Claude and Codex put the id in
-            # `TimelineSource.turn_id`; DSH does not, and inventing one from
-            # the top-level field would change its live rows but not its
-            # durable/itemUpsert rows (that path keeps only `source.turnId`).
+            # Read only the declared source: Claude, Codex (its serializer
+            # copies `turn_id` into `source`) and DSH v5 all declare it there.
+            # Never invent one from the top-level field: the live and durable
+            # rows must carry the same mapping.
             "turnId": source.get("turnId"),
             "itemId": source.get("itemId") or item.id,
             "itemType": source.get("itemType") or source.get("rawType"),

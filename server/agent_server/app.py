@@ -41,6 +41,7 @@ from agent_server.api import (
     projects,
     service,
     sessions,
+    sessions_changes,
     sessions_fs,
     sessions_terminal,
     shares,
@@ -555,6 +556,7 @@ def create_app(
     app.include_router(pairing.router, prefix=API_V2_PREFIX)
     app.include_router(projects.router, prefix=API_V2_PREFIX)
     app.include_router(sessions.router, prefix=API_V2_PREFIX)
+    app.include_router(sessions_changes.router, prefix=API_V2_PREFIX)
     app.include_router(sessions_fs.router, prefix=API_V2_PREFIX)
     app.include_router(sessions_terminal.router, prefix=API_V2_PREFIX)
 

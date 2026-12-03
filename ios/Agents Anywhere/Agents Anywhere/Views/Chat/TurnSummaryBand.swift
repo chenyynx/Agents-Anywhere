@@ -1,0 +1,68 @@
+import SwiftUI
+
+/// The official end-of-turn "Diff" pill.
+///
+/// It is deliberately not a timeline row: the chat page hosts it in the
+/// composer dock, above the capsule and below the reply's action row, and only
+/// for the latest settled turn (`TurnChangesSummary` decides when there is
+/// one). The counts are the turn's tool-call contributions, not the whole
+/// branch diff the Changes sheet will show.
+struct TurnSummaryBand: View {
+    let stat: TurnDiffStat
+
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.displayScale) private var displayScale
+    @ScaledMetric(relativeTo: .caption) private var badgeFontSize: CGFloat = 13
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Text(verbatim: "Diff")
+                .font(.custom(CodePageTheme.sansFontName, size: 15, relativeTo: .body))
+                .foregroundStyle(CodePageTheme.text400Color.resolved(for: colorScheme))
+            if stat.isComplete, stat.hasCounts {
+                HStack(spacing: 6) {
+                    Text(verbatim: "+\(stat.added)")
+                        .foregroundStyle(CodePageTheme.diffIndicatorAddText.resolved(for: colorScheme))
+                    Text(verbatim: "−\(stat.removed)")
+                        .foregroundStyle(CodePageTheme.diffIndicatorRemoveText.resolved(for: colorScheme))
+                }
+                .font(.system(size: badgeFontSize, weight: .semibold).monospacedDigit())
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        // Official CodePillLabel: 6 pt vertical padding around a 21 pt line
+        // box → a 33 pt capsule. The row's 44 pt hit target arrives with the
+        // Changes sheet (M2); this milestone shows the counts only.
+        .frame(minHeight: 33)
+        .background(Capsule().fill(fill))
+        .overlay(
+            Capsule().strokeBorder(
+                Color.primary.opacity(0.08),
+                lineWidth: 1 / max(displayScale, 1)
+            )
+        )
+        .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.30 : 0.06),
+                radius: 4, y: 1)
+        .frame(maxWidth: .infinity)
+        // The visual capsule is 33 pt; the row carries the official 44 pt
+        // hit target, now that tapping opens the Changes sheet.
+        .frame(minHeight: 44)
+        .contentShape(Rectangle())
+        .padding(.bottom, 8)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(accessibilityText)
+    }
+
+    private var fill: Color {
+        // Solid fill, matching the official pill chrome (not a material).
+        Color(uiColor: .secondarySystemBackground)
+    }
+
+    private var accessibilityText: String {
+        if stat.isComplete, stat.hasCounts {
+            return "Diff +\(stat.added) −\(stat.removed)"
+        }
+        return String(localized: "Diff") + "，" + String(localized: "部分变更未计入")
+    }
+}

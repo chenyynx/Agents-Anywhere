@@ -6,6 +6,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from typing import Any
 
+from connector.changes import line_stat_payload
 from connector.runtime_protocol import TimelineSource
 from connector.runtimes.codex.domain.sessions import (
     first_string_from_mapping,
@@ -19,6 +20,11 @@ from connector.runtimes.codex.timeline.agent_calls import (
 )
 from connector.runtimes.codex.timeline.content import (
     codex_timeline_content_from_mapping,
+)
+from connector.runtimes.codex.timeline.diff_stats import (
+    annotate_changes,
+    codex_custom_tool_content,
+    codex_file_change_stat,
 )
 from connector.runtimes.codex.timeline.events import raw_item_from_notification
 from connector.runtimes.codex.timeline.identity import (
@@ -298,6 +304,9 @@ class CodexTimelineProjection:
                 "query": query_from_arguments(arguments),
                 "arguments": arguments,
             }
+        file_change = codex_custom_tool_content(name, arguments)
+        if file_change is not None:
+            return file_change
         return {
             "kind": "mcp",
             "server": "function",
@@ -355,12 +364,9 @@ class CodexTimelineProjection:
 
     def custom_tool_call_content(self) -> Mapping[str, Any]:
         name = self.name or "custom_tool"
-        if name in {"apply_patch", "file_change"}:
-            return {
-                "kind": "file_change",
-                "tool": name,
-                "changes": self.input_value,
-            }
+        file_change = codex_custom_tool_content(name, self.input_value)
+        if file_change is not None:
+            return file_change
         return {
             "kind": "mcp",
             "server": "custom",
@@ -379,12 +385,20 @@ class CodexTimelineProjection:
         }
 
     def file_change_content(self) -> Mapping[str, Any]:
+        changes = normalized_file_changes(annotate_changes(self.changes))
+        stat = codex_file_change_stat(
+            changes=changes,
+            patch=self.patch,
+            action=self.action,
+        )
+        payload = line_stat_payload(stat) or {"uncounted": True}
         return {
             "kind": "file_change",
             "path": self.path,
             "action": self.action or "unknown",
             "patch": self.patch,
-            "changes": normalized_file_changes(self.changes),
+            "changes": changes,
+            "lineStat": payload,
         }
 
     def raw_metadata(self) -> Mapping[str, Any]:

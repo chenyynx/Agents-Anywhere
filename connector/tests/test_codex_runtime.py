@@ -177,7 +177,11 @@ def test_codex_timeline_item_maps_native_type_to_platform_parent_type() -> None:
         "itemId": "native_agent",
         "derivedKey": "agentMessage-native_agent",
         "clientMessageId": "cm_1",
+        "turnId": "turn_1",
     }
+    from connector.server.runtime_host import _timeline_item_payload
+
+    assert _timeline_item_payload(platform_item)["source"]["turnId"] == "turn_1"
 
 
 def test_codex_unpositioned_user_message_uses_client_id_before_native_id() -> None:
@@ -4775,6 +4779,7 @@ async def _test_codex_runtime_reduces_file_change_patch_as_artifact() -> None:
         "path": "app.py",
         "action": "modify",
         "patch": "+print('hi')",
+        "lineStat": {"addedLineCount": 1, "removedLineCount": 0},
     }
 
 

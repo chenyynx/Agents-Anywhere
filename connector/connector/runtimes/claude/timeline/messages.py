@@ -10,6 +10,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from typing import Any, Literal
 
+from connector.changes import line_stat_payload
 from connector.logging import logger
 from connector.runtime_protocol import (
     AgentCallToolContent,
@@ -43,6 +44,11 @@ from connector.runtimes.claude.domain.session import ClaudeSession
 from connector.runtimes.claude.timeline.block_order import (
     MessageBlockOrder,
     thinking_key,
+)
+from connector.runtimes.claude.timeline.diff_stats import (
+    CLAUDE_FILE_CHANGE_TOOLS,
+    claude_call_stat,
+    claude_result_stat,
 )
 from connector.runtimes.claude.sdk.tasks import is_task_notification_text
 from connector.runtimes.claude.sdk.title_tool import is_title_tool_name
@@ -2961,12 +2967,20 @@ def _tool_call_content(
                 ),
             },
         )
-    if tool_name in {"Edit", "Write", "MultiEdit", "NotebookEdit"}:
+    if tool_name in CLAUDE_FILE_CHANGE_TOOLS:
         return FileChangeToolContent(
             input=dict(tool_input),
             metadata={
                 **common,
                 "changes": _file_changes(tool_name, tool_input),
+                **(
+                    {"lineStat": payload}
+                    if (payload := line_stat_payload(
+                        claude_call_stat(tool_name, tool_input)
+                    ))
+                    is not None
+                    else {}
+                ),
             },
         )
     if tool_name in {"WebFetch", "WebSearch"}:
@@ -3108,6 +3122,29 @@ def _tool_result_content(
             value = details.get(key)
             if value is not None:
                 result_metadata[key] = value
+    if call is not None and call.tool_name in CLAUDE_FILE_CHANGE_TOOLS:
+        # The call-time count is provisional (an Edit may run with
+        # replace_all, a Write may overwrite). The result's structuredPatch /
+        # fileWriteKind is authoritative; `complete_tool_content` merges this
+        # payload over the call's, so the settled row carries the final value.
+        call_input = call.tool_input if isinstance(call.tool_input, Mapping) else {}
+        if block.is_synthetic:
+            # The result row was reconstructed because the transcript lost it:
+            # the call may or may not have landed. Never publish the call-time
+            # estimate as an exact settled count.
+            stat_payload = {"uncounted": True}
+        else:
+            stat_payload = line_stat_payload(
+                claude_result_stat(
+                    call.tool_name,
+                    call_input,
+                    details,
+                    output,
+                    is_error=block.is_error,
+                )
+            )
+        if stat_payload is not None:
+            result_metadata["lineStat"] = stat_payload
     call_content = (
         _tool_call_content(call, parent_item_id=parent_item_id)
         if call is not None

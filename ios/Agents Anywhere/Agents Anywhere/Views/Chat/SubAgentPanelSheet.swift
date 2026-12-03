@@ -483,6 +483,9 @@ struct SubAgentPanelSheet: View {
                                                interactionTargets: [],
                                                excludesSubAgentChildren: false)
         let rowsByID = Dictionary(uniqueKeysWithValues: rows.map { ($0.id, $0) })
+        // diag 2026-12-04: name what split the step run (subagent.units).
+        let _ = SubAgentGroupingSplit.noteIfSplit(units: units, items: rows.map(\.value),
+                                                  cardID: card.id, sessionID: chat.session.id)
         let lastStepGroupID: String? = {
             guard card.phase.isActive, let last = units.last else { return nil }
             if case let .stepGroup(group, _) = last { return group.id }

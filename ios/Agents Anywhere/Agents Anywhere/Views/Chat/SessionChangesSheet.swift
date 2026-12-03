@@ -32,9 +32,12 @@ struct SessionChangesSheet: View {
                     loadedState(payload)
                 }
             }
-            .navigationTitle(String(localized: "Changes"))
+            .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItem(placement: .principal) {
+                    changesTitle
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
                         dismiss()
@@ -50,6 +53,24 @@ struct SessionChangesSheet: View {
         .presentationDragIndicator(.visible)
         .presentationBackground(Color(uiColor: CodePageTheme.pageBackgroundUIColor))
         .task { await changes.reload() }
+    }
+
+    /// Official `DiffChangesPageTitle`: the title IS the summary
+    /// ("N files changed +A −D"), not the word "Changes".
+    @ViewBuilder private var changesTitle: some View {
+        switch changes.phase {
+        case let .loaded(payload):
+            HStack(spacing: 8) {
+                Text(String(localized: "\(payload.fileCount) 个文件已变更"))
+                    .font(.system(size: 15, weight: .semibold))
+                if payload.added > 0 || payload.removed > 0 {
+                    DiffCountLabel(added: payload.added, removed: payload.removed)
+                }
+            }
+        default:
+            Text(String(localized: "Changes"))
+                .font(.system(size: 15, weight: .semibold))
+        }
     }
 
     @ViewBuilder private func loadedState(_ payload: V2SessionChanges) -> some View {
@@ -73,7 +94,6 @@ struct SessionChangesSheet: View {
     private func changeList(_ payload: V2SessionChanges) -> some View {
         ScrollView {
             LazyVStack(spacing: 0, pinnedViews: [.sectionHeaders]) {
-                summary(payload)
                 ForEach(payload.files) { file in
                     ChangesFileSection(file: file)
                         .id("\(changes.revision)-\(file.path)")
@@ -90,20 +110,6 @@ struct SessionChangesSheet: View {
         }
     }
 
-    private func summary(_ payload: V2SessionChanges) -> some View {
-        HStack(spacing: 8) {
-            Text(String(localized: "\(payload.fileCount) 个文件已变更"))
-                .font(.system(size: 14, weight: .medium))
-                .foregroundStyle(.secondary)
-            Spacer(minLength: 8)
-            if payload.added > 0 || payload.removed > 0 {
-                DiffCountLabel(added: payload.added, removed: payload.removed)
-            }
-        }
-        .padding(.horizontal, 16)
-        .padding(.top, 4)
-        .padding(.bottom, 8)
-    }
 
     private func emptyState(icon: String, title: String, message: String) -> some View {
         VStack(spacing: 10) {

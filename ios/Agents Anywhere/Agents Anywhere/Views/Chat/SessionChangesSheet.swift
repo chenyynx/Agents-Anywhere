@@ -245,9 +245,12 @@ private struct ChangesFileHeader: View {
         HStack(spacing: 8) {
             // Official DiffChangesHeaderIcon is a file-type icon, not a
             // status pencil/plus; the status is the text badge on the right.
-            AppSymbol(fileIcon, size: 16)
+            Image(fileIcon)
+                .renderingMode(.template)
+                .resizable()
+                .scaledToFit()
                 .foregroundStyle(.secondary)
-                .frame(width: 16)
+                .frame(width: 16, height: 16)
             VStack(alignment: .leading, spacing: 1) {
                 Text(file.path)
                     .font(.system(size: 13, weight: .medium, design: .monospaced))

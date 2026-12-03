@@ -20,13 +20,12 @@ import ipaddress
 import re
 import secrets
 import socket
+from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Protocol
 from urllib.parse import parse_qs, urlencode, urlparse
 
 import httpx
-from fastapi import Request
-from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from loguru import logger
 
 from agent_server.core.auth import create_signed_token, verify_signed_token
@@ -50,6 +49,39 @@ CIMD_TIMEOUT_SECONDS = 5.0
 
 class MCPOAuthError(ValueError):
     """A user-correctable OAuth error (bad client, redirect or scope)."""
+
+
+class RequestLike(Protocol):
+    """The request surface this service reads (FastAPI Request satisfies it)."""
+
+    headers: Mapping[str, str]
+    cookies: Mapping[str, str]
+    url: Any
+
+
+class ResponseLike(Protocol):
+    """The response surface this service mutates."""
+
+    def set_cookie(self, key: str, value: str, **kwargs: Any) -> None: ...
+
+    def delete_cookie(self, key: str, **kwargs: Any) -> None: ...
+
+
+@dataclass(frozen=True, slots=True)
+class HtmlPage:
+    """A rendered page; the API layer wraps it in the framework response."""
+
+    content: str
+    headers: Mapping[str, str]
+    status_code: int = 200
+
+
+@dataclass(frozen=True, slots=True)
+class RedirectTarget:
+    """A redirect the API layer turns into the framework response."""
+
+    url: str
+    status_code: int = 303
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,7 +108,7 @@ class AuthorizeRequest:
         }
 
 
-def public_origin(request: Request) -> str:
+def public_origin(request: RequestLike) -> str:
     forwarded_proto = request.headers.get("x-forwarded-proto")
     forwarded_host = request.headers.get("x-forwarded-host")
     scheme = forwarded_proto or request.url.scheme
@@ -88,7 +120,7 @@ def prm_path(resource_path: str) -> str:
     return f"/.well-known/oauth-protected-resource{resource_path}"
 
 
-def prm_url(request: Request, resource_path: str) -> str:
+def prm_url(request: RequestLike, resource_path: str) -> str:
     return f"{public_origin(request)}{prm_path(resource_path)}"
 
 
@@ -232,7 +264,7 @@ def make_session_cookie(user_id: str) -> str:
     return create_signed_token(MCP_SESSION_KIND, {"sub": user_id}, MCP_SESSION_TTL_SECONDS)
 
 
-def read_session_user(request: Request) -> str | None:
+def read_session_user(request: RequestLike) -> str | None:
     value = request.cookies.get(MCP_SESSION_COOKIE)
     if not value:
         return None
@@ -243,7 +275,9 @@ def read_session_user(request: Request) -> str | None:
     return subject if isinstance(subject, str) and subject else None
 
 
-def set_session_cookie(response: Response, request: Request, user_id: str) -> None:
+def set_session_cookie(
+    response: ResponseLike, request: RequestLike, user_id: str
+) -> None:
     response.set_cookie(
         MCP_SESSION_COOKIE,
         make_session_cookie(user_id),
@@ -256,17 +290,19 @@ def set_session_cookie(response: Response, request: Request, user_id: str) -> No
     )
 
 
-def clear_session_cookie(response: Response) -> None:
+def clear_session_cookie(response: ResponseLike) -> None:
     response.delete_cookie(MCP_SESSION_COOKIE, path="/api/v2/oauth")
 
 
-def redirect_with_error(request: AuthorizeRequest, error: str, description: str) -> RedirectResponse:
+def redirect_with_error(
+    request: AuthorizeRequest, error: str, description: str
+) -> RedirectTarget:
     params: dict[str, str] = {"error": error, "error_description": description}
     if request.state is not None:
         params["state"] = request.state
     separator = "&" if "?" in request.redirect_uri else "?"
-    return RedirectResponse(
-        f"{request.redirect_uri}{separator}{urlencode(params)}", status_code=303
+    return RedirectTarget(
+        url=f"{request.redirect_uri}{separator}{urlencode(params)}"
     )
 
 
@@ -527,7 +563,7 @@ _SUBMIT_GUARD = """
 
 def _page(
     title: str, body: str, *, form_actions: tuple[str, ...] = ()
-) -> HTMLResponse:
+) -> HtmlPage:
     nonce = secrets.token_urlsafe(16)
     document = f"""<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8">
@@ -536,8 +572,8 @@ def _page(
 <title>{html.escape(title)}</title><style>{_PAGE_STYLE}</style></head>
 <body><main class="page">{body}</main>
 <script nonce="{nonce}">{_SUBMIT_GUARD}</script></body></html>"""
-    return HTMLResponse(
-        document,
+    return HtmlPage(
+        content=document,
         headers={
             "Content-Security-Policy": (
                 "default-src 'none'; style-src 'unsafe-inline'; "
@@ -606,7 +642,7 @@ def render_login_page(
     tx: str,
     client_name: str,
     error: str | None = None,
-) -> HTMLResponse:
+) -> HtmlPage:
     name = html.escape(client_name)
     error_html = (
         f'<p class="form-error" role="alert">{html.escape(error)}</p>' if error else ""
@@ -649,7 +685,7 @@ def render_consent_page(
     scopes: tuple[str, ...],
     vaults: list[WikiVault],
     sensitive_allowed: bool,
-) -> HTMLResponse:
+) -> HtmlPage:
     write_requested = SCOPE_WIKI_WRITE in scopes
     read_requested = SCOPE_WIKI_READ in scopes or write_requested
     persona_requested = SCOPE_PERSONA_READ in scopes
@@ -731,7 +767,7 @@ def render_consent_page(
     )
 
 
-def render_error_page(title: str, message: str) -> HTMLResponse:
+def render_error_page(title: str, message: str) -> HtmlPage:
     body = f"""
 {_top("Wiki Anywhere")}
 {_banner(_ILL_ERROR)}

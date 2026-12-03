@@ -55,6 +55,10 @@ struct SessionChatView: View, Equatable {
     @State private var replayCueTick = 0
     @State private var sheet: SessionSheet?
     @State private var expandedNoticeID: String?
+    /// The end-of-turn band is state-derived, so opening an old session
+    /// rebuilds it. Only a live turn-end should animate it in; the initial
+    /// opening presentation lands statically.
+    @State private var turnBandAnimationArmed = false
     /// Whether the transcript must ignore keyboard-driven bottom insets. The
     /// outline panel's search field raises the window keyboard, which reaches
     /// this page's safe area too; an at-bottom transcript then followed it,
@@ -600,8 +604,16 @@ struct SessionChatView: View, Equatable {
         }
         .animation(.smooth(duration: 0.32), value: showsQuestionCard)
         // The official pill band enters/leaves on easeInOut(0.15); an
-        // unrelated dock change must not animate it.
-        .animation(.easeInOut(duration: 0.15), value: turnStat)
+        // unrelated dock change must not animate it. Disarm the first 1.2 s
+        // so a session open places the rebuilt band without a pop; a live
+        // turn-end after that keeps the animation.
+        .animation(turnBandAnimationArmed ? .easeInOut(duration: 0.15) : nil,
+                   value: turnStat)
+        .task {
+            guard !turnBandAnimationArmed else { return }
+            try? await Task.sleep(for: .seconds(1.2))
+            turnBandAnimationArmed = true
+        }
         .frame(maxWidth: ChatControlMetrics.maximumContentWidth).frame(maxWidth: .infinity)
         // Native safe-area layout owns both the visible scroll
         // region and the dock's space; do not add a second margin.

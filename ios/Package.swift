@@ -24,7 +24,11 @@ let package = Package(
         ),
         .testTarget(
             name: "ClientCoreTests",
-            dependencies: ["ClientCore"],
+            dependencies: [
+                "ClientCore",
+                // Row-store tests inject failures and inspect rows with SQL.
+                .product(name: "GRDB", package: "GRDB.swift"),
+            ],
             path: "Tests/ClientCoreTests",
             resources: [.copy("Fixtures")],
             swiftSettings: [.defaultIsolation(MainActor.self)]

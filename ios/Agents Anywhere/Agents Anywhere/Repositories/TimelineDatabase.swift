@@ -24,6 +24,9 @@ nonisolated struct TimelineSnapshot: Sendable {
     let cacheBytes: Int64
     let stateBlob: Data
     let rows: [TimelineRow]
+    /// Rows the window proved deleted (absent inside the span it covers).
+    /// Removed in the same transaction as the upsert.
+    var deletedRowIDs: [String] = []
 }
 
 nonisolated struct TimelineMeta: Sendable {
@@ -133,10 +136,18 @@ nonisolated final class TimelineDatabase {
         }
     }
 
-    /// Normal save: upsert the window's rows and metadata without deleting
-    /// rows that are merely outside the current in-memory window.
+    /// Normal save: upsert the snapshot's rows and metadata without deleting
+    /// rows that are merely outside the current in-memory window. A row-diff
+    /// save carries only the changed rows plus the rows proven deleted; the
+    /// metadata (cursor, state) lands in the same transaction as the rows it
+    /// covers, so a kill can never leave a cursor ahead of its rows.
     func upsert(_ snapshot: TimelineSnapshot) throws {
         try pool.write { db in
+            for id in snapshot.deletedRowIDs {
+                try db.execute(sql: """
+                    DELETE FROM timeline_items WHERE session_id = ? AND item_id = ?
+                    """, arguments: [snapshot.sessionID, id])
+            }
             try Self.upsertRows(db, snapshot)
             try Self.upsertMeta(db, snapshot)
             try Self.updateCacheBytes(db, sessionID: snapshot.sessionID)
@@ -291,28 +302,6 @@ nonisolated final class TimelineDatabase {
                     updatedSeq: row["updated_seq"], payload: row["payload"])
     }
 
-    /// True when the store holds at least one row older than `beforeOrderSeq`.
-    /// The window read only returns the newest rows; this is the cheap
-    /// `EXISTS` query the paging path uses to know whether to read disk next.
-    /// The state-only archive (draft/pending/queue/notifications) for a
-    /// session whose cached rows were cleared. Used to keep the JSON rollback
-    /// path useful after a cache clear/eviction.
-    func stateArchive(sessionID: String) throws -> V2SessionArchive? {
-        try pool.read { db in
-            guard let state = try Data.fetchOne(db, sql: """
-                SELECT state_blob FROM session_meta WHERE session_id = ?
-                """, arguments: [sessionID]),
-                  var archive = try? JSONDecoder().decode(V2SessionArchive.self, from: state) else {
-                return nil
-            }
-            // The rows are gone; an online open must fetch the bounded
-            // snapshot rather than present an empty window (the repository
-            // keys its evicted-window branch on this flag).
-            archive.hasOlderItems = true
-            return archive
-        }
-    }
-
     func setPinned(sessionID: String, pinned: Bool) throws {
         try pool.write { db in
             try db.execute(sql: """
@@ -329,6 +318,9 @@ nonisolated final class TimelineDatabase {
         }
     }
 
+    /// True when the store holds at least one row older than `beforeOrderSeq`.
+    /// The window read only returns the newest rows; this is the cheap
+    /// `EXISTS` query the paging path uses to know whether to read disk next.
     func hasOlderRows(sessionID: String, beforeOrderSeq: Int) throws -> Bool {
         try pool.read { db in
             try Bool.fetchOne(db, sql: """

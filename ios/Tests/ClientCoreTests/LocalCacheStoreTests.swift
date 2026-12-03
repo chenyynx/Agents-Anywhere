@@ -70,7 +70,10 @@ import Testing
         await store.close(removing: true)
     }
 
-    @Test func trimKeepsTheStateJSONForEvictedSessions() async throws {
+    /// The row store is the only on-disk home: an evicted session keeps its
+    /// metadata (draft, queue) in the database, and no JSON file is written
+    /// for it — neither on save nor on eviction.
+    @Test func trimKeepsEvictedMetadataInTheDatabaseAndWritesNoJSON() async throws {
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("aa-cache-trim-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: url) }
@@ -80,23 +83,27 @@ import Testing
             let data = V2SessionData(snapshot: try snapshot(id: id, items: (1...5).map {
                 try itemObject(id: "\(id)-\($0)", sessionID: id, order: $0)
             }))
-            await store.saveSession(V2SessionArchive(data: data, model: probe.session(id: id)))
+            let session = probe.session(id: id)
+            session.draft = "draft \(id)"
+            await store.saveSession(V2SessionArchive(data: data, model: session))
         }
+        func jsonFiles() throws -> [String] {
+            try FileManager.default.contentsOfDirectory(atPath: url.path)
+                .filter { $0.hasPrefix("session-") || $0.hasPrefix("state-") }
+        }
+        #expect(try jsonFiles().isEmpty)
 
         let evicted = await store.trimCache(to: 0)
         #expect(Set(evicted) == Set(["a", "b"]))
-        let files = try FileManager.default.contentsOfDirectory(atPath: url.path)
-        #expect(!files.contains { $0.hasPrefix("session-") })
-        let stateFiles = files.filter { $0.hasPrefix("state-") }
-        #expect(stateFiles.count == 2)
-        for file in stateFiles {
-            let data = try Data(contentsOf: url.appendingPathComponent(file))
-            let object = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
-            let value = try #require(object["value"] as? [String: Any])
-            #expect((value["items"] as? [Any])?.isEmpty == true)
-        }
+        #expect(try jsonFiles().isEmpty)
         let usage = await store.cacheUsage()
         #expect(usage.bytes == 0)
+        for id in ["a", "b"] {
+            let restored = await store.restoreSession(id)
+            #expect(restored?.items.isEmpty == true)
+            #expect(restored?.archive.hasOlderItems == true)
+            #expect(restored?.archive.draft == "draft \(id)")
+        }
 
         probe.reset()
         await store.close(removing: true)

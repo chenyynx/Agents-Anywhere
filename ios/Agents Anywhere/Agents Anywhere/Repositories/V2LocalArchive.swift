@@ -242,20 +242,43 @@ extension V2SessionArchive {
         return copy
     }
 
-    /// A P1 shadow snapshot: every row is decoded lossily so one malformed row
-    /// cannot fail the whole session. `cacheBytes` counts timeline payload only;
-    /// previews/activity accounting arrives with the cache limit in P3.
+    /// A full snapshot: every row is decoded lossily so one malformed row
+    /// cannot fail the whole session. Used for the lazy JSON import and for
+    /// a row-diff save whose base generation is stale (rows were evicted or
+    /// cleared since the caller's last save).
     nonisolated func timelineSnapshot(now: Date = Date()) -> TimelineSnapshot {
         var rows: [TimelineRow] = []
         rows.reserveCapacity(items.count)
-        var cacheBytes: Int64 = 0
         for raw in items {
             guard let item = try? V2TimelineItem(json: raw),
                   let payload = try? JSONEncoder().encode(raw) else { continue }
             rows.append(TimelineRow(id: item.id, orderSeq: item.orderSeq,
                                     updatedSeq: item.updatedSeq, payload: payload))
-            cacheBytes += Int64(payload.count)
         }
+        return makeTimelineSnapshot(rows: rows, deletedRowIDs: [], now: now)
+    }
+
+    /// A row-diff snapshot: only the rows that changed since the last
+    /// successful save, plus the rows proven deleted. The metadata half
+    /// (cursor, state, drafts) is always complete.
+    nonisolated func deltaTimelineSnapshot(changedRows: [V2SessionRowChange],
+                                           deletedRowIDs: [String],
+                                           now: Date = Date()) -> TimelineSnapshot {
+        var rows: [TimelineRow] = []
+        rows.reserveCapacity(changedRows.count)
+        for change in changedRows {
+            guard let payload = try? JSONEncoder().encode(change.raw) else { continue }
+            rows.append(TimelineRow(id: change.id, orderSeq: change.orderSeq,
+                                    updatedSeq: change.updatedSeq, payload: payload))
+        }
+        return makeTimelineSnapshot(rows: rows, deletedRowIDs: deletedRowIDs, now: now)
+    }
+
+    /// `cacheBytes` here is only a first estimate; the database recomputes
+    /// it from the stored rows in the same transaction.
+    private nonisolated func makeTimelineSnapshot(rows: [TimelineRow], deletedRowIDs: [String],
+                                                  now: Date) -> TimelineSnapshot {
+        var cacheBytes = rows.reduce(Int64(0)) { $0 + Int64($1.payload.count) }
         let stateBlob = (try? JSONEncoder().encode(withoutItems())) ?? Data()
         if let activity = subAgentActivity,
            let bytes = try? JSONEncoder().encode(activity) {
@@ -270,8 +293,40 @@ extension V2SessionArchive {
                                 excludesAgentChildren: excludesAgentChildren ?? false,
                                 pinned: session.pinned,
                                 lastAccess: now.timeIntervalSince1970,
-                                cacheBytes: cacheBytes, stateBlob: stateBlob, rows: rows)
+                                cacheBytes: cacheBytes, stateBlob: stateBlob, rows: rows,
+                                deletedRowIDs: deletedRowIDs)
     }
+}
+
+/// One changed timeline row, carried from the main actor with the fields the
+/// row store keys on already decoded, so the store never re-decodes it.
+nonisolated struct V2SessionRowChange {
+    let id: String
+    let orderSeq: Int
+    let updatedSeq: Int
+    let raw: JSONValue
+}
+
+/// A row-diff save (see `V2SessionRepository`'s persistence checkpoints).
+nonisolated struct V2SessionSave {
+    /// The whole archive. Its state half is always written. Its `items` are
+    /// written whole only when the store's row generation moved past
+    /// `baseGeneration` (rows evicted or cleared since the caller's last
+    /// save) or when the row store is unavailable (JSON fallback).
+    var archive: V2SessionArchive
+    let changedRows: [V2SessionRowChange]
+    let deletedRowIDs: [String]
+    /// The store generation the caller's persisted-row marks belong to; nil
+    /// means it has none (a new or renamed entry), which forces a full write.
+    let baseGeneration: Int?
+}
+
+/// What a row-diff save wrote. `generation` is the store's row generation
+/// the caller's marks now belong to; `wroteAllRows` says the store wrote the
+/// archive's whole window instead of just the changed rows.
+nonisolated struct V2SessionSaveResult: Equatable {
+    let generation: Int
+    let wroteAllRows: Bool
 }
 
 /// An archive plus its timeline and SubAgent activity already decoded by the
@@ -284,6 +339,9 @@ nonisolated struct V2SessionRestore {
     let localHasOlderRows: Bool
     /// Raw payload bytes read for `items` (the opening byte budget).
     var payloadBytes: Int = 0
+    /// The store's row generation at the read; nil when the rows did not
+    /// come from (or were not imported into) the row store.
+    var rowGeneration: Int? = nil
 }
 
 /// A page read from the local row store. `hasMore` means the store holds
@@ -295,12 +353,16 @@ nonisolated struct V2LocalTimelinePage {
     let hasMore: Bool
     var cursor: String = ""
     var hasNewerRows = false
+    /// The store's row generation at the read (see `V2SessionRestore`).
+    var rowGeneration: Int? = nil
 
-    init(items: [V2TimelineItem], hasMore: Bool, cursor: String = "", hasNewerRows: Bool = false) {
+    init(items: [V2TimelineItem], hasMore: Bool, cursor: String = "", hasNewerRows: Bool = false,
+         rowGeneration: Int? = nil) {
         self.items = items
         self.hasMore = hasMore
         self.cursor = cursor
         self.hasNewerRows = hasNewerRows
+        self.rowGeneration = rowGeneration
     }
 }
 

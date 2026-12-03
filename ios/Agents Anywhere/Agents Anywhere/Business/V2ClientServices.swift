@@ -55,9 +55,13 @@ final class V2ClientServices {
         let policy = V2SessionCachePolicy()
         let cacheDirectory = URL.applicationSupportDirectory.appendingPathComponent("AgentsAnywhere/Offline/v1")
             .appendingPathComponent(V2RestorationStore.scopeKey(scope))
+        // The row store is always on (the Beta opt-out is retired); a
+        // device that had turned it off imports its JSON archives lazily on
+        // each session's first open.
+        LocalTimelineStore.retireOptOut()
         localStore = V2LocalStore(directory: cacheDirectory,
                                   maximumSessions: policy.maximumSessions,
-                                  timelineDatabaseEnabled: LocalTimelineStore.appEnabled)
+                                  timelineDatabaseEnabled: true)
         // The image cache is its own fixed 512 MB LRU; the cache page shows
         // its usage beside the session cache and clears both.
         attachmentImageCache = AttachmentImageCache()

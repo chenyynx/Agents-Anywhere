@@ -39,8 +39,8 @@ struct SessionChangesSheet: View {
                     Button {
                         dismiss()
                     } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 15, weight: .semibold))
+                        AppSymbol("xmark", size: 15)
+                            .foregroundStyle(.primary)
                     }
                     .accessibilityLabel(String(localized: "关闭"))
                 }
@@ -191,6 +191,9 @@ private struct ChangesFileSection: View {
             }
             kept.append(line)
         }
+        // `components(separatedBy:)` yields an empty final segment for the
+        // trailing newline; TimelineDiff renders it as a numbered blank row.
+        if kept.last == "" { kept.removeLast() }
         return kept.joined(separator: "\n")
     }
 
@@ -240,8 +243,9 @@ private struct ChangesFileHeader: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            Image(systemName: icon)
-                .font(.system(size: 12, weight: .semibold))
+            // Official DiffChangesHeaderIcon is a file-type icon, not a
+            // status pencil/plus; the status is the text badge on the right.
+            AppSymbol(fileIcon, size: 16)
                 .foregroundStyle(.secondary)
                 .frame(width: 16)
             VStack(alignment: .leading, spacing: 1) {
@@ -273,13 +277,24 @@ private struct ChangesFileHeader: View {
         }
     }
 
-    private var icon: String {
-        switch file.status {
-        case "added": "plus"
-        case "deleted": "minus"
-        case "renamed": "arrow.right"
-        default: "pencil"
+    /// AA's Lucide file artwork by extension (same grouping `AppFileSymbol`
+    /// uses for the Files page), not a status glyph.
+    private var fileIcon: String {
+        let ext = file.path.lowercased().split(separator: ".").last.map(String.init) ?? ""
+        if ["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "ico"].contains(ext) {
+            return "aa-ImageFile"
         }
+        if ["zip", "tar", "gz", "7z", "rar"].contains(ext) { return "aa-FileArchive" }
+        if ["mp3", "wav", "ogg", "aac", "m4a"].contains(ext) { return "aa-FileAudio" }
+        if ["mp4", "mov", "webm", "avi"].contains(ext) { return "aa-FileVideo" }
+        if ["csv", "xlsx", "xls"].contains(ext) { return "aa-FileSpreadsheet" }
+        if ["diff", "patch"].contains(ext) { return "aa-FileDiff" }
+        if ["ts", "tsx", "js", "jsx", "json", "py", "rs", "go", "java", "c", "cpp",
+            "h", "css", "html", "vue", "sh", "yaml", "yml", "toml", "swift"].contains(ext) {
+            return "aa-FileCode"
+        }
+        if ["md", "mdx", "txt", "log", "pdf"].contains(ext) { return "aa-FileText" }
+        return "aa-File"
     }
 
     private var statusBadge: some View {

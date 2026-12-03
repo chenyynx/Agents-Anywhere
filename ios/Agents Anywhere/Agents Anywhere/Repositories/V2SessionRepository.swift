@@ -689,10 +689,13 @@ final class V2SessionRepository {
         // A row the store holds for this entry, inside the span the window
         // covers, that the window no longer carries was deleted (or reset by
         // an authoritative snapshot). Rows outside the span are merely not
-        // loaded and stay on disk.
+        // loaded and stay on disk. A window at the newest edge covers
+        // everything after its first row: a newer row it no longer carries
+        // is gone on the Server, not unloaded.
         var deleted: [V2TimelineItemID] = []
         if base != nil, let first = items.map(\.orderSeq).min(),
-           let last = items.map(\.orderSeq).max() {
+           let newest = items.map(\.orderSeq).max() {
+            let last = projection.data.hasNewerItems ? newest : Int.max
             for (id, stamp) in entry.persistedRows
             where stamps[id] == nil && stamp.orderSeq >= first && stamp.orderSeq <= last {
                 deleted.append(id)

@@ -70,9 +70,11 @@ class _Quarantine:
 
 # Projection versions this Connector ingests. v2/v3 are the original item
 # vocabulary; v4 adds `content.turnInterrupted` on a user-stopped turn's last
-# main row. Item content is forwarded opaquely, so v4 needs no parser change —
-# only the gate (dsh-bridge-next history.ts PROJECTION_VERSION, 2026-11-14).
-SUPPORTED_PROJECTION_VERSIONS = (2, 3, 4)
+# main row; v5 puts the turn id in every item's `source.turnId` (clients scope
+# turn diff stats by it). Item content/source are forwarded opaquely, so both
+# need no parser change — only the gate (dsh-bridge-next history.ts
+# PROJECTION_VERSION, 2026-12-04).
+SUPPORTED_PROJECTION_VERSIONS = (2, 3, 4, 5)
 
 
 def _checkpoint(value: Any) -> dict[str, Any] | None:

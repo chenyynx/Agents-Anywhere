@@ -529,6 +529,15 @@ nonisolated struct CodeToolLabelPlan: Hashable, Sendable {
         let content = item.raw["content"] ?? .object([:])
         let output = content["output"]?.objectValue
         let stat = output?["lineStat"]?.objectValue
+        // The connector's normalized verdict (diff-stats projection): an
+        // uncounted call must not fall through to prefix-counting the raw
+        // `changes[].diff`, and a skipped one (failed, or a Write that
+        // replaced an existing file) contributes no lines by rule.
+        let verdict = stat ?? content["lineStat"]?.objectValue
+        if verdict?["skipped"]?.boolValue == true
+            || verdict?["uncounted"]?.boolValue == true {
+            return nil
+        }
         let added = stat?["addedLineCount"]?.intValue
             ?? stat?["added"]?.intValue
             ?? output?["addedLineCount"]?.intValue

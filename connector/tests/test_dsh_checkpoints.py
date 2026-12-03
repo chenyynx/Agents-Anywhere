@@ -33,21 +33,22 @@ def timeline_notice():
 
 @pytest.mark.parametrize(
     ("projection_version", "accepted"),
-    [(2, True), (3, True), (4, True), (5, False), (99, False)],
+    [(2, True), (3, True), (4, True), (5, True), (6, False), (99, False)],
 )
 def test_checkpoint_accepts_supported_projections_and_rejects_unknown(
     projection_version: int, accepted: bool
 ) -> None:
     # v4 (dsh-bridge-next 2026-11-14) adds `content.turnInterrupted` on a
-    # user-stopped turn's last main row. Item content is forwarded opaquely,
-    # so accepting it is a gate change only; a future version still fails
-    # explicitly instead of being ingested blind.
+    # user-stopped turn's last main row; v5 (2026-12-04) puts the turn id in
+    # every item's `source.turnId`. Item content/source are forwarded
+    # opaquely, so accepting them is a gate change only; a future version
+    # still fails explicitly instead of being ingested blind.
     value = _checkpoint({**CHECKPOINT, "projectionVersion": projection_version})
     assert (value is not None) is accepted
 
 
 @pytest.mark.parametrize("fail", [False, True])
-@pytest.mark.parametrize("projection_version", [2, 3, 4])
+@pytest.mark.parametrize("projection_version", [2, 3, 4, 5])
 def test_ingestion_precedes_checkpoint_and_ack_and_json_survives_restart(tmp_path, fail, projection_version):
     checkpoint = {**CHECKPOINT, "projectionVersion": projection_version}
     async def run():

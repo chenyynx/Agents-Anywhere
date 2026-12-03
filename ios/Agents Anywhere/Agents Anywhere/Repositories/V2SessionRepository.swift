@@ -292,6 +292,19 @@ final class V2SessionRepository {
         entry.acknowledgedNotifications.retain(open)
     }
 
+    /// The session workspace's branch diff (Changes sheet). Not cached: the
+    /// worktree changes while the reader looks at it, and the sheet is an
+    /// explicit, foreground read.
+    func changes(
+        sessionId: V2SessionID,
+        base: String? = nil,
+        head: String? = nil
+    ) async throws -> V2SessionChanges {
+        try requireNetwork()
+        let id = resolvedID(sessionId)
+        return try await detail.changes(sessionId: id, base: base, head: head)
+    }
+
     /// Returns cached durable content immediately. Observe to keep live facts fresh.
     func load(sessionId: V2SessionID) async throws -> V2SessionData {
         let entry = entry(for: sessionId)

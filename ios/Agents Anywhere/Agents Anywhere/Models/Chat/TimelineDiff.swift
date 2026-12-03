@@ -14,15 +14,21 @@ nonisolated struct TimelineDiff {
     private static let hunkHeader = try? NSRegularExpression(pattern: "^@@\\s+-(\\d+)(?:,\\d+)?\\s+\\+(\\d+)(?:,\\d+)?\\s+@@")
     init(_ code: String) {
         var oldLine: Int?, newLine: Int?
+        var inHunk = false
         lines = code.components(separatedBy: "\n").enumerated().map { index, text in
             let kind: Line.Kind
             if text.hasPrefix("@@") {
                 kind = .hunk
+                inHunk = true
                 let ns = text as NSString
                 let match = Self.hunkHeader?.firstMatch(in: text, range: NSRange(location: 0, length: ns.length))
                 oldLine = match.flatMap { Int(ns.substring(with: $0.range(at: 1))) }
                 newLine = match.flatMap { Int(ns.substring(with: $0.range(at: 2))) }
-            } else if ["diff --git", "index ", "--- ", "+++ "].contains(where: text.hasPrefix) {
+            } else if text.hasPrefix("diff --git") {
+                kind = .file
+                inHunk = false
+                oldLine = nil; newLine = nil
+            } else if !inHunk && ["index ", "--- ", "+++ "].contains(where: text.hasPrefix) {
                 kind = .file
                 oldLine = nil; newLine = nil
             } else if text.hasPrefix("\\") { kind = .annotation }

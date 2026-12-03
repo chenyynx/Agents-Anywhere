@@ -48,9 +48,26 @@ protocol V2SessionAPIProtocol {
         beforeOrderSeq: Int?,
         limit: Int
     ) async throws -> V2SessionTimelinePage
+    /// The session workspace's read-only branch diff (`scope=branch`). The
+    /// server proxies to the connector's fixed-subcommand git service.
+    func sessionChanges(
+        sessionId: V2SessionID,
+        base: String?,
+        head: String?
+    ) async throws -> V2SessionChangesResponse
 }
 
 extension V2SessionAPIProtocol {
+    /// Test doubles and pre-Changes conformers have no workspace diff; the
+    /// sheet shows its unavailable state instead of inventing rows.
+    func sessionChanges(
+        sessionId: V2SessionID,
+        base: String?,
+        head: String?
+    ) async throws -> V2SessionChangesResponse {
+        throw SessionChangesUnavailable()
+    }
+
     /// Test doubles and older conformers answer the plain page, which is
     /// exactly what a server without `pageBy=turn` does.
     func timelineHistoryByTurn(
@@ -274,6 +291,26 @@ struct V2SessionAPI: V2SessionAPIProtocol {
         let request = HTTPRequest<EmptyRequestBody, V2SessionTimelinePage>(
             method: .get,
             path: sessionPath(sessionId, suffix: "timeline"),
+            queryItems: queryItems
+        )
+        return try await transport.send(request)
+    }
+
+    func sessionChanges(
+        sessionId: V2SessionID,
+        base: String?,
+        head: String?
+    ) async throws -> V2SessionChangesResponse {
+        var queryItems: [URLQueryItem] = [URLQueryItem(name: "scope", value: "branch")]
+        if let base, !base.isEmpty {
+            queryItems.append(URLQueryItem(name: "base", value: base))
+        }
+        if let head, !head.isEmpty {
+            queryItems.append(URLQueryItem(name: "head", value: head))
+        }
+        let request = HTTPRequest<EmptyRequestBody, V2SessionChangesResponse>(
+            method: .get,
+            path: sessionPath(sessionId, suffix: "changes"),
             queryItems: queryItems
         )
         return try await transport.send(request)

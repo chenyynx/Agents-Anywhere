@@ -10,7 +10,11 @@ import { json, record, wellFormedJson, type Data, type ItemStatus, type ItemType
 // Bump when replay semantics change so old checkpoints rebuild their timeline.
 // v4: a user-stopped turn carries `content.turnInterrupted` on its last main
 // item, so the interrupted-response notice is a durable turn fact.
-export const PROJECTION_VERSION = 4
+// v5: every item's `source.turnId` carries the turn id (clients scope a turn's
+// rows with it; the platform filters turn.start/turn.end out of windows).
+// RELEASE: publishing v5 requires the paired connector (accepts 2-5); ship the
+// connector first and bump both packages to the same MINOR in that release.
+export const PROJECTION_VERSION = 5
 
 // Older persisted logs and fixtures can still carry the pre-rc.1 chunk vocabulary.
 type LegacyChunk = { type: 'assistant/chunk', seq: SessionEvent['seq'], time: number,
@@ -72,13 +76,19 @@ export function createProjection(externalId: string, platformId: string, fingerp
     role: string | null, content: Data, _index = 0, anchor = Number(event.seq)): TimelineItem {
     const id = itemId(externalId, kind, key)
     const previous = items.get(id)
+    const itemTurnId = previous ? previous.turnId : turnId
     const value: TimelineItem = {
-      id, sessionId: platformId, type, status, role, turnId: previous ? previous.turnId : turnId,
+      id, sessionId: platformId, type, status, role, turnId: itemTurnId,
       // The same native replay assigns dense positions in history and live mode.
       // This stays compatible with the backend's existing INTEGER order column.
       orderSeq: previous?.orderSeq ?? ++nextOrder,
       revision: Number(event.seq) + 1, contentHash: '', content,
+      // The source carries the turn id too: clients read `source.turnId`, and
+      // without it a DSH session cannot scope rows to a turn (the platform
+      // filters turn.start/turn.end out of timeline windows). Claude and Codex
+      // already declare it there.
       source: { runtime: 'dsh', sessionId: externalId, itemId: key, itemType: event.type,
+        turnId: itemTurnId,
         seq: previous?.source.seq ?? anchor, lastSeq: Number(event.seq), time: event.time },
     }
     needsHash.add(id)

@@ -34,6 +34,36 @@ from agent_server.services import mcp_oauth
 from agent_server.services.mcp_oauth import AuthorizeRequest
 
 router = APIRouter(tags=["oauth"])
+
+
+# The service renders framework-neutral pages/redirects; this module owns the
+# FastAPI response construction (the architecture boundary keeps `services/`
+# free of transport imports).
+def _html_response(page: mcp_oauth.HtmlPage) -> Response:
+    return Response(
+        content=page.content,
+        status_code=page.status_code,
+        headers=dict(page.headers),
+        media_type="text/html; charset=utf-8",
+    )
+
+
+def _render_login_page(*args, **kwargs) -> Response:
+    return _html_response(mcp_oauth.render_login_page(*args, **kwargs))
+
+
+def _render_consent_page(*args, **kwargs) -> Response:
+    return _html_response(mcp_oauth.render_consent_page(*args, **kwargs))
+
+
+def _render_error_page(*args, **kwargs) -> Response:
+    return _html_response(mcp_oauth.render_error_page(*args, **kwargs))
+
+
+def _redirect_with_error(*args, **kwargs) -> RedirectResponse:
+    target = mcp_oauth.redirect_with_error(*args, **kwargs)
+    return RedirectResponse(target.url, status_code=target.status_code)
+
 # MCP clients discover the authorization server at the issuer root. The same
 # metadata is also kept under /api/v2 for existing first-party clients.
 well_known_router = APIRouter(tags=["oauth"])
@@ -112,7 +142,7 @@ async def oauth_authorize(
     if tx:
         parsed = mcp_oauth.read_tx_token(tx)
         if parsed is None:
-            return mcp_oauth.render_error_page(
+            return _render_error_page(
                 "授权已过期", "这次授权请求已过期，请回到客户端重新发起。"
             )
     else:
@@ -147,26 +177,26 @@ async def oauth_authorize(
         client = await mcp_oauth.resolve_client(db, parsed.client_id)
         requested = mcp_oauth.validate_authorize_request(parsed, client)
     except mcp_oauth.MCPOAuthError as exc:
-        return mcp_oauth.render_error_page("无法授权", str(exc))
+        return _render_error_page("无法授权", str(exc))
     assert client is not None
     tx_token = tx or mcp_oauth.make_tx_token(parsed)
 
     user_id = mcp_oauth.read_session_user(request)
     if user_id is None:
-        return mcp_oauth.render_login_page(tx=tx_token, client_name=client.name)
+        return _render_login_page(tx=tx_token, client_name=client.name)
     try:
         user = await db.get_user(user_id)
     except KeyError:
-        response = mcp_oauth.render_login_page(
+        response = _render_login_page(
             tx=tx_token, client_name=client.name, error="登录状态已失效，请重新登录。"
         )
         mcp_oauth.clear_session_cookie(response)
         return response
     if user.disabled:
-        return mcp_oauth.render_error_page("账号不可用", "这个账号已被禁用。")
+        return _render_error_page("账号不可用", "这个账号已被禁用。")
 
     vaults = await db.list_wiki_vaults(user.userId)
-    return mcp_oauth.render_consent_page(
+    return _render_consent_page(
         tx=tx_token,
         client=client,
         scopes=requested,
@@ -185,27 +215,27 @@ async def oauth_authorize_login(
 ) -> Response:
     parsed = mcp_oauth.read_tx_token(tx)
     if parsed is None:
-        return mcp_oauth.render_error_page(
+        return _render_error_page(
             "授权已过期", "这次授权请求已过期，请回到客户端重新发起。"
         )
     client = await mcp_oauth.resolve_client(db, parsed.client_id)
     if client is None:
-        return mcp_oauth.render_error_page("无法授权", "客户端未注册或已失效。")
+        return _render_error_page("无法授权", "客户端未注册或已失效。")
     try:
         mcp_oauth.validate_authorize_request(parsed, client)
     except mcp_oauth.MCPOAuthError as exc:
-        return mcp_oauth.render_error_page("无法授权", str(exc))
+        return _render_error_page("无法授权", str(exc))
     _check_login_rate(request, email)
     user = await db.verify_email_user(email=email.strip(), password=password)
     if user is None:
-        return mcp_oauth.render_login_page(
+        return _render_login_page(
             tx=tx, client_name=client.name, error="邮箱或密码不正确。"
         )
     if user.disabled:
-        return mcp_oauth.render_error_page("账号不可用", "这个账号已被禁用。")
+        return _render_error_page("账号不可用", "这个账号已被禁用。")
     vaults = await db.list_wiki_vaults(user.userId)
     scopes = mcp_oauth.requested_scopes(client, parsed.scope)
-    response = mcp_oauth.render_consent_page(
+    response = _render_consent_page(
         tx=tx,
         client=client,
         scopes=scopes,
@@ -228,26 +258,26 @@ async def oauth_authorize_decision(
 ) -> Response:
     parsed = mcp_oauth.read_tx_token(tx)
     if parsed is None:
-        return mcp_oauth.render_error_page(
+        return _render_error_page(
             "授权已过期", "这次授权请求已过期，请回到客户端重新发起。"
         )
     user_id = mcp_oauth.read_session_user(request)
     if user_id is None:
-        return mcp_oauth.render_error_page("登录已失效", "请重新发起授权。")
+        return _render_error_page("登录已失效", "请重新发起授权。")
     try:
         user = await db.get_user(user_id)
     except KeyError:
-        return mcp_oauth.render_error_page("登录已失效", "请重新发起授权。")
+        return _render_error_page("登录已失效", "请重新发起授权。")
     client = await mcp_oauth.resolve_client(db, parsed.client_id)
     if client is None:
-        return mcp_oauth.render_error_page("无法授权", "客户端未注册或已失效。")
+        return _render_error_page("无法授权", "客户端未注册或已失效。")
     try:
         requested = mcp_oauth.validate_authorize_request(parsed, client)
     except mcp_oauth.MCPOAuthError as exc:
-        return mcp_oauth.render_error_page("无法授权", str(exc))
+        return _render_error_page("无法授权", str(exc))
 
     if decision != "allow":
-        return mcp_oauth.redirect_with_error(parsed, "access_denied", "user denied the request")
+        return _redirect_with_error(parsed, "access_denied", "user denied the request")
 
     selected_ids = vault_ids
     allow_write = allow_write == "1"
@@ -262,7 +292,7 @@ async def oauth_authorize_decision(
     vaults = {vault.id: vault for vault in await db.list_wiki_vaults(user.userId)}
     selected = [vaults[item] for item in selected_ids if item in vaults]
     if not selected:
-        return mcp_oauth.render_consent_page(
+        return _render_consent_page(
             tx=tx,
             client=client,
             scopes=requested,
@@ -270,14 +300,14 @@ async def oauth_authorize_decision(
             sensitive_allowed=SCOPE_PERSONA_READ in requested,
         )
     if any(vault.sensitive for vault in selected) and SCOPE_PERSONA_READ not in scopes:
-        return mcp_oauth.redirect_with_error(
+        return _redirect_with_error(
             parsed, "access_denied", "sensitive vault selected without persona:read"
         )
 
     canonical_resource = _canonical_resource(request)
     resource = (parsed.resource or canonical_resource).strip()
     if resource.rstrip("/") != canonical_resource.rstrip("/"):
-        return mcp_oauth.redirect_with_error(parsed, "invalid_target", "unknown resource")
+        return _redirect_with_error(parsed, "invalid_target", "unknown resource")
     scope_value = " ".join(scopes)
     code = await db.create_mcp_authorization_code(
         client_id=client.client_id,

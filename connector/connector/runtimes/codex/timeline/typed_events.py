@@ -373,13 +373,26 @@ def timeline_projection_from_response_item(
 
 
 def file_update_change_mapping(change: FileUpdateChange) -> dict[str, str]:
-    kind = enum_value(change.kind) or "unknown"
+    # `PatchChangeKind` is a pydantic RootModel around one of
+    # Add/Delete/UpdatePatchChangeKind; the discriminant lives on `.root.type`.
+    # Calling `enum_value` on the RootModel itself returns None, which used to
+    # turn every typed FileChange into `action: unknown` and made create/delete
+    # uncountable.
+    kind = patch_change_kind(change.kind)
     return {
         "kind": kind,
         "action": kind,
         "path": change.path,
         "diff": change.diff,
     }
+
+
+def patch_change_kind(value: object) -> str:
+    root = getattr(value, "root", value)
+    kind = getattr(root, "type", None)
+    if isinstance(kind, str) and kind:
+        return kind
+    return enum_value(root) or "unknown"
 
 
 def mcp_tool_call_result(item: McpToolCallThreadItem) -> object | None:

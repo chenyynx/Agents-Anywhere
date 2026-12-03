@@ -51,6 +51,11 @@ class CodexTimelineItem(BaseTimelineItem):
                 if self.client_message_id
                 else {}
             ),
+            # This serializer rebuilds `source` instead of copying
+            # `self.source`, so the turn id must be declared here explicitly:
+            # the host payload only forwards `source.turnId`, and clients use
+            # it to scope a turn's rows.
+            **({"turnId": self.turn_id} if self.turn_id else {}),
         }
         return RuntimeTimelineItem(
             id=self.id,

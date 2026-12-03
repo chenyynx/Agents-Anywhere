@@ -5,6 +5,7 @@ from typing import Any
 
 from connector.local.common import Notify
 from connector.local.file_ops import FileOps
+from connector.local.git_ops import GitBackend
 from connector.local.shell import ShellBackend, UnixShellBackend, WindowsShellBackend
 from connector.local.terminal import TerminalBackend, default_terminal_backend
 from connector.local.watch import WikiWatchManager
@@ -18,11 +19,13 @@ class LocalOps:
         shell: ShellBackend,
         terminal: TerminalBackend,
         watch: WikiWatchManager | None = None,
+        git: GitBackend | None = None,
     ) -> None:
         self.files = files
         self.shell = shell
         self.terminal = terminal
         self.watch = watch or WikiWatchManager()
+        self.git = git or GitBackend()
 
     @property
     def notify(self) -> Notify | None:
@@ -81,6 +84,9 @@ class LocalOps:
 
     async def fs_unwatch(self, params: dict[str, Any]) -> dict[str, Any]:
         return await self.watch.unwatch(params)
+
+    async def git_diff(self, params: dict[str, Any]) -> dict[str, Any]:
+        return await self.git.diff(params)
 
     async def shell_exec(self, params: dict[str, Any]) -> dict[str, Any]:
         return await self.shell.exec(params)

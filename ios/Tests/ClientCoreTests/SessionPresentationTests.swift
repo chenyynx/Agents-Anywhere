@@ -11,6 +11,17 @@ import Testing
         return try decode(value)
     }
 
+    /// Inside a hunk, a removed line whose content starts with `--` renders
+    /// as `--- …`; only outside a hunk is that a file header. Treating it as
+    /// one dropped the row from the Changes sheet and skewed the badge.
+    @Test func diffLinesWithTripleSignsStayContentInsideAHunk() {
+        let diff = TimelineDiff("@@ -1,1 +1,2 @@\n--- old comment\n+++ plus\n context")
+        #expect(diff.lines.filter { $0.kind == .file }.isEmpty)
+        #expect(diff.lines.filter { $0.kind == .delete }.count == 1)
+        #expect(diff.lines.filter { $0.kind == .add }.count == 1)
+        #expect(diff.lines.filter { $0.kind == .context }.count == 1)
+    }
+
     @Test func toolsParseCommandsMcpAndAgentActionsLikeWeb() throws {
         let command = try item(content: ["kind": "command", "input": ["cmd": ["rg", "needle", "src"]], "outputPreview": "src/main.swift:4"])
         let view = TimelineEntryPresentation(item: command, cwd: "/work")

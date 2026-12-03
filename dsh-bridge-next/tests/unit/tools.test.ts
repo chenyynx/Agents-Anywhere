@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { toolContent } from '../../src/host/dsh-runtime/tools.js'
+import { enrichToolResult, toolContent } from '../../src/host/dsh-runtime/tools.js'
 
 test('DSH delegation tools mark the background hand-off; control tools never do', () => {
   // subagent is the continuable delegation tool and subagent_fork is the same
@@ -30,4 +30,43 @@ test('DSH delegation tools mark the background hand-off; control tools never do'
   const bash = toolContent('bash', { command: 'sleep 1' })
   assert.equal(bash.kind, 'command')
   assert.equal('runInBackground' in bash, false)
+})
+
+test('a created write gets a counted line stat and per-file counts', () => {
+  const content = enrichToolResult({
+    kind: 'tool_call', toolName: 'write',
+    input: { file_path: '/work/a.ts', content: 'one\ntwo\n' },
+    output: '<path>/work/a.ts</path>\n<type>file</type>\n<content>\nCreated file\n</content>',
+  }, undefined)
+  assert.equal(content.kind, 'file_change')
+  assert.deepEqual(content.lineStat, { addedLineCount: 2, removedLineCount: 0 })
+  assert.deepEqual(content.changes, [{
+    path: '/work/a.ts', kind: 'add', diff: '+one\n+two',
+    addedLineCount: 2, removedLineCount: 0, contextual: false,
+  }])
+})
+
+test('a contextual edit counts only the lines that differ', () => {
+  const content = enrichToolResult({
+    kind: 'tool_call', toolName: 'edit',
+    input: { file_path: '/work/a.ts' },
+    output: 'Edited file',
+  }, {
+    diffs: [{ path: '/work/a.ts', oldText: 'one\nold\nthree', newText: 'one\nnew\nthree' }],
+  })
+  assert.equal(content.kind, 'file_change')
+  assert.deepEqual(content.lineStat, { addedLineCount: 1, removedLineCount: 1 })
+  assert.equal((content.changes as Array<Record<string, unknown>>)[0]!.addedLineCount, 1)
+})
+
+test('a written update is counted through its contextual diff', () => {
+  const content = enrichToolResult({
+    kind: 'tool_call', toolName: 'write',
+    input: { file_path: '/work/a.ts', content: 'one\nnew\n' },
+    output: '<path>/work/a.ts</path>\n<type>file</type>\n<content>\nUpdated file\n</content>',
+  }, {
+    diffs: [{ path: '/work/a.ts', oldText: 'one\nold\n', newText: 'one\nnew\n' }],
+  })
+  assert.equal(content.kind, 'file_change')
+  assert.deepEqual(content.lineStat, { addedLineCount: 1, removedLineCount: 1 })
 })

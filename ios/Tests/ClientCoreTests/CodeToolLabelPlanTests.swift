@@ -488,6 +488,37 @@ struct CodeToolLabelPlanTests {
         #expect(CodeToolLabelPlan.diffStat(for: [call]) == nil)
     }
 
+    /// The connector's normalized `lineStat` carries a verdict, not just
+    /// numbers: `skipped` (failed / Write-update) contributes nothing, and
+    /// `uncounted` must not fall through to prefix-counting the raw diff.
+    @Test func diffBadgeHonorsTheConnectorVerdict() throws {
+        let skipped: V2TimelineItem = try decode([
+            "id": "s1", "sessionId": "session", "type": "tool", "status": "done",
+            "content": [
+                "kind": "file_change", "toolName": "Edit",
+                "lineStat": ["skipped": true],
+                "changes": [["path": "a.swift", "action": "update",
+                             "diff": "-old\n+new"]],
+            ],
+            "source": ["itemId": "s1"],
+            "orderSeq": 1, "revision": 1, "updatedSeq": 1, "contentHash": "s1",
+        ])
+        #expect(CodeToolLabelPlan.diffStat(for: [CodeToolCall(item: skipped, kind: .edit)]) == nil)
+
+        let uncounted: V2TimelineItem = try decode([
+            "id": "u1", "sessionId": "session", "type": "tool", "status": "done",
+            "content": [
+                "kind": "file_change", "toolName": "Edit",
+                "lineStat": ["uncounted": true],
+                "changes": [["path": "a.swift", "action": "update",
+                             "diff": "-old\n+new"]],
+            ],
+            "source": ["itemId": "u1"],
+            "orderSeq": 2, "revision": 1, "updatedSeq": 2, "contentHash": "u1",
+        ])
+        #expect(CodeToolLabelPlan.diffStat(for: [CodeToolCall(item: uncounted, kind: .edit)]) == nil)
+    }
+
     /// Device report 2026-11-03: a created file's body can begin lines with
     /// `-`/`+` (Markdown bullets, front matter). `_file_diff` puts the whole
     /// file into `changes[].diff`, so those lines are additions, not removals.

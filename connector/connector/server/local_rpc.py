@@ -27,6 +27,7 @@ class LocalRpcHandler:
         "fs.readBytes",
         "fs.watch",
         "fs.unwatch",
+        "git.diff",
         "shell.exec",
         "shell.task.start",
         "shell.task.cancel",
@@ -89,6 +90,8 @@ class LocalRpcHandler:
             return await self.local_ops.fs_watch(params)
         if method == "fs.unwatch":
             return await self.local_ops.fs_unwatch(params)
+        if method == "git.diff":
+            return await self.local_ops.git_diff(params)
         if method == "shell.exec":
             return await self.local_ops.shell_exec(params)
         if method == "shell.task.start":

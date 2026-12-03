@@ -45,6 +45,7 @@ from connector.runtimes.claude.timeline.block_order import BlobLedger, blob_ledg
 from pathlib import Path
 from typing import Any, Literal
 
+
 from connector.logging import logger
 from connector.runtimes.claude.sdk.tasks import (
     ClaudeTaskEvent,
@@ -56,6 +57,10 @@ from connector.runtimes.claude.timeline.agent_calls import (
     agent_task_terminal_status,
     is_async_agent_receipt,
 )
+
+#: The raw scan is shared by the whole session; a structuredPatch larger than
+#: this is not retained (the call input still gives the Edit counts).
+MAX_CAPTURED_PATCH_CHARS = 512_000
 
 #: How a card was closed from engine evidence. Carried on the item's
 #: ``content.metadata`` so a closure is auditable next to the status the client
@@ -1057,9 +1062,9 @@ def _capture_tool_result_metadata(
     A ``user`` transcript row carries the CLI's structured
     ``toolUseResult``; the SDK's history reconstruction keeps only
     ``message``, so a sync rebuild would publish the same tool row without
-    the Read truncation footnote. Store ``{"file": ...}`` per answering
-    ``tool_result`` block — never the raw mapping, whose ``file.content``
-    repeats the whole file body.
+    the Read truncation footnote or the diff statistics. Store the useful
+    sub-objects per answering ``tool_result`` block — never the raw mapping,
+    whose ``file.content`` / ``originalFile`` repeat whole file bodies.
     """
 
     captured: dict[str, Any] = {}
@@ -1068,6 +1073,24 @@ def _capture_tool_result_metadata(
         trimmed = {key: value for key, value in file.items() if key != "content"}
         if trimmed:
             captured["file"] = trimmed
+    # Diff statistics need the CLI's own verdict for a Write (created vs
+    # replaced) and, for an Edit with replace_all, the authoritative hunks.
+    # Keep those two fields — never `content` / `originalFile`, which repeat
+    # whole file bodies. The SDK history view drops them, so a sync rebuild
+    # would otherwise fall back to a guess for every completed turn.
+    patch = tool_use_result.get("structuredPatch")
+    if isinstance(patch, list):
+        hunks = [hunk for hunk in patch if isinstance(hunk, Mapping)]
+        if hunks:
+            # A replacement of a very large file carries an equally large
+            # patch; the scan is shared by the whole session, so keep only a
+            # bounded one. The call input still provides the Edit counts.
+            encoded = json.dumps(hunks, ensure_ascii=False, default=str)
+            if len(encoded) <= MAX_CAPTURED_PATCH_CHARS:
+                captured["structuredPatch"] = hunks
+    write_kind = tool_use_result.get("type")
+    if isinstance(write_kind, str) and write_kind in {"create", "update"}:
+        captured["type"] = write_kind
     # AskUserQuestion: the answers card replays from the question row, and a
     # sync rebuild must not strip what the live interaction wrote.
     questions = tool_use_result.get("questions")

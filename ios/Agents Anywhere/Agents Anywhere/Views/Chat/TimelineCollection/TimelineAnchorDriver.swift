@@ -1008,13 +1008,11 @@ final class TimelineAnchorDriver {
         let target = state.placement.target(in: geometry()) ?? view.contentOffset.y
         let step = mover.step(target: target, dt: dt,
                               displayScale: view.traitCollection.displayScale)
-        // A content follow stays in range (see `writeOffset`: its overshoot
-        // past the bottom rang twice, 2026-10-31). An explicit fly is the
-        // reader's own back-to-top / back-to-bottom: the official spring
-        // (bounce 0.15) carries a few points past the edge and settles back —
-        // the small bounce the clamp was cutting off (user 2026-12-03 10:29).
-        // The slack still bounds it to one viewport.
-        writeOffset(step.position, allowSlack: mover.spring == .fly && !moverIsContent)
+        // Every sprung step stays in range. The official fly (bounce 0.15)
+        // reaches the edge and is clamped there, not carried past it: frame
+        // analysis of the official recordings (2026-12-03 10:36) shows no
+        // overshoot at either end, only the long ease-out tail.
+        writeOffset(step.position, allowSlack: false)
         if step.arrived {
             inputs.onMoverEvent?("arrived", [
                 "spring": springLabel(mover.spring),

@@ -143,3 +143,23 @@ struct TimelineBlankCoverageTests {
         #expect(hole.largestStart == 200)
     }
 }
+
+@MainActor
+struct TimelineOlderPrefetchBandTests {
+    @Test func browsingPrefetchesOneAndAHalfScreens() {
+        #expect(TimelinePagingPolicy.olderPrefetchDistance(visibleHeight: 700) == 1050)
+        #expect(TimelinePagingPolicy.olderAutoLoadDistance(visibleHeight: 700, readerAtBottom: false) == 1050)
+    }
+
+    @Test func neverBelowTheOldBand() {
+        #expect(TimelinePagingPolicy.olderPrefetchDistance(visibleHeight: 100) == 320)
+        #expect(TimelinePagingPolicy.olderPrefetchDistance(visibleHeight: 0) == 320)
+        #expect(TimelinePagingPolicy.olderPrefetchDistance(visibleHeight: .nan) == 320)
+    }
+
+    /// A short session opened at the bottom must not page (and lose the
+    /// bottom follow) just because it fits inside the prefetch band.
+    @Test func restingAtTheBottomKeepsTheOldBand() {
+        #expect(TimelinePagingPolicy.olderAutoLoadDistance(visibleHeight: 700, readerAtBottom: true) == 320)
+    }
+}

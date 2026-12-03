@@ -323,9 +323,8 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
     private var lastWidth: CGFloat = 0
     /// Reuses the chat profile's units across stream ticks.
     private var chatGroupingCache = TimelineChatGroupingCache()
-    /// Keeps step-group ids stable when history paging prepends older steps
-    /// to a group that straddled the page edge (see TimelineStepGroupIdentity).
-    private var chatGroupIdentity = TimelineStepGroupIdentity()
+    /// The carried-id count last written to `timeline.group.identity`.
+    private var lastLoggedCarriedCount = 0
     /// The last grouping shape written to diagnostics. A live turn changes it
     /// often; logging only changes keeps the trail useful without flooding it.
     private var lastGroupingSignature: String?
@@ -767,15 +766,23 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
     /// chat lists page (the reader stops on the spinner, the page fills in
     /// above an anchored transcript). It collapses once, when the last page
     /// has been read and there is nothing older.
+    ///
+    /// The resident row is an empty 36 pt band; the spinner itself draws only
+    /// while a request is in flight. A spinner bound to `canLoadOlder` would
+    /// spin forever when nothing loads (offline, a failed read, a list
+    /// shorter than the viewport that only a pull pages) — adversarial review
+    /// 2026-12-03. Gated by `TimelineTopSpinnerPlacement`: with that off the
+    /// top alignment ignores the sentinel, so a resident band would sit under
+    /// the title bar.
     func layoutFixedHeight(for item: TimelineListItem) -> CGFloat? {
         guard case .olderPrompt = item else { return nil }
-        return olderPromptShowsSpinner ? 36 : 0
+        return olderPromptIsLoading || olderPromptIsResident ? 36 : 0
     }
 
-    /// The top sentinel draws the spinner: a page is loading at either edge,
-    /// or there is older history the next near-top page will read.
-    private var olderPromptShowsSpinner: Bool {
-        isLoadingOlder || isLoadingLatest || model.session.canLoadOlder
+    private var olderPromptIsLoading: Bool { isLoadingOlder || isLoadingLatest }
+
+    private var olderPromptIsResident: Bool {
+        TimelineTopSpinnerPlacement.enabled && model.session.canLoadOlder
     }
 
     func estimateKind(for item: TimelineListItem) -> TimelineHeightEstimateKind {
@@ -1656,7 +1663,7 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
         switch item {
         case .olderPrompt:
             return AnyView(TimelineCollectionOlderPromptRow(
-                isLoading: olderPromptShowsSpinner))
+                isLoading: olderPromptIsLoading, isResident: olderPromptIsResident))
         case .latestPrompt:
             return AnyView(TimelineCollectionLatestPromptRow(
                 hasNewerItems: model.session.hasNewerItems,
@@ -2370,19 +2377,26 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
             // Incremental: a stream tick replaces the tail, so the units
             // before the change are reused (see TimelineChatGroupingCache).
             let timelineRows = model.timeline.rows.map(\.snapshot)
-            chatUnits = chatGroupIdentity.stabilize(chatGroupingCache.units(
+            // Step-group ids stay stable when history paging prepends older
+            // steps to a group that straddled the page edge. The map lives in
+            // the per-session memo, not this adapter: the saved scroll anchor
+            // (`g:<id>`) and cached heights outlive a view rebuild (tab
+            // switch), and a fresh map would rename the group back.
+            chatUnits = heightMemo.groupIdentity.stabilize(chatGroupingCache.units(
                 items: timelineRows,
                 profile: profile,
                 interactionTargets: interactionTargets,
                 standaloneTargets: standaloneTargets,
                 cwd: model.session.metadata?.cwd))
-            if chatGroupIdentity.lastCarriedCount > 0, chatGroupingCache.reusableUnitCount == 0 {
-                // Only a rebuild can move a group's first row (a prepend);
-                // a carried id there is the paging case this pass exists for.
+            let carried = heightMemo.groupIdentity.lastCarriedCount
+            if carried != lastLoggedCarriedCount {
+                // Carried ids persist, so log only when the count moves (a
+                // window with duplicate ids rebuilds every stream tick).
+                lastLoggedCarriedCount = carried
                 ClientDiagnosticsLog.shared.record(
                     kind: "timeline.group.identity",
                     sessionID: model.session.id,
-                    detail: ["carried": String(chatGroupIdentity.lastCarriedCount),
+                    detail: ["carried": String(carried),
                              "units": String(chatUnits.count)],
                     dedupe: false)
             }
@@ -4281,6 +4295,9 @@ private struct WorkingStatusRowHost: View {
 /// standard 5 pt row margin above and the paging row's zero list gap below.
 private struct TimelineCollectionOlderPromptRow: View {
     let isLoading: Bool
+    /// Older history exists: hold the 36 pt band empty so the spinner turns
+    /// on in place instead of pushing the transcript down.
+    var isResident = false
 
     var body: some View {
         if isLoading {
@@ -4296,6 +4313,11 @@ private struct TimelineCollectionOlderPromptRow: View {
                 .accessibilityLabel(Text(String(localized: "正在加载更早的消息")))
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 8)
+        } else if isResident {
+            Color.clear
+                .frame(maxWidth: .infinity)
+                .frame(height: 36)
+                .accessibilityHidden(true)
         }
     }
 }
@@ -4422,6 +4444,8 @@ struct TimelineCachedHeightRevision {
 final class TimelineAdapterHeightMemo {
     var heightRevision: [String: TimelineCachedHeightRevision] = [:]
     var codeEstimate: [Int: CGFloat] = [:]
+    /// Step-group ids carried across history pages (TimelineStepGroupIdentity).
+    var groupIdentity = TimelineStepGroupIdentity()
 
     private static var bySession: [String: TimelineAdapterHeightMemo] = [:]
     private static var order: [String] = []

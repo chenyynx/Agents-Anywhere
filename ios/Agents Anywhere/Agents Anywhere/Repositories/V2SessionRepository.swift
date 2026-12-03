@@ -772,6 +772,9 @@ final class V2SessionRepository {
         while extra < V2TurnBoundary.maximumExtraPages, page.hasMore,
               !V2TurnBoundary.edgeKeepsStepRunsWhole(page.items),
               let oldest = page.items.first?.orderSeq {
+            // A superseded read (refresh, session switch) stops here instead
+            // of paying for the remaining round trips.
+            try Task.checkCancellation()
             let more = try await detail.loadOlderItems(sessionId: sessionID, beforeOrderSeq: oldest,
                 limit: limit, excludeAgentChildren: true, deferActivity: true)
             guard !more.items.isEmpty else { break }

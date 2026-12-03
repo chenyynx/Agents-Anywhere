@@ -42,6 +42,13 @@ nonisolated struct TimelinePagingPolicy: Equatable, Sendable {
         return max(320, (visibleHeight * 1.5).rounded())
     }
 
+    /// The band the controller uses: the prefetch band while the reader is
+    /// browsing, the old 320 pt band while they rest at the bottom (a short
+    /// session must not page on open and lose the bottom follow).
+    static func olderAutoLoadDistance(visibleHeight: CGFloat, readerAtBottom: Bool) -> CGFloat {
+        readerAtBottom ? 320 : olderPrefetchDistance(visibleHeight: visibleHeight)
+    }
+
     /// The near-top trigger may fire. Pure: the caller owns the viewport.
     func mayAutoLoadOlder(contentIsTallerThanViewport: Bool) -> Bool {
         guard !openingBottomPending, !topFlyActive, olderArmed else { return false }

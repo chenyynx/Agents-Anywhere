@@ -3629,6 +3629,17 @@ final class TimelineCollectionController: UIViewController {
             + "items=\(currentItems.count) contentH=\(layout.contentHeight)")
     }
 
+    /// The near-top band. A reader resting at the bottom keeps the old 320 pt
+    /// band: with the 1.5-screen prefetch band any session up to ~2.5 screens
+    /// tall would page as soon as it opened, and `loadOlder` takes the reader
+    /// off the bottom follow (`disarmBottom`, reading placement) — a streaming
+    /// reply would then grow below the screen (adversarial review 2026-12-03).
+    private func olderAutoLoadDistance(_ viewport: TimelineViewport) -> CGFloat {
+        TimelinePagingPolicy.olderAutoLoadDistance(
+            visibleHeight: viewport.visibleHeight,
+            readerAtBottom: viewport.measuredAtBottom)
+    }
+
     private func maybeAutoLoadOlder(_ viewport: TimelineViewport) {
         guard viewport.isMeasured else { return }
         // The opening owns the position until it lands at the bottom. A cold
@@ -3639,7 +3650,7 @@ final class TimelineCollectionController: UIViewController {
         // reached the newest rows 3.7 s later — "回来在页面中间").
         guard !pagingPolicy.openingBottomPending else { return }
         let nearTop = viewport.offsetY + viewport.topInset
-            <= TimelinePagingPolicy.olderPrefetchDistance(visibleHeight: viewport.visibleHeight)
+            <= olderAutoLoadDistance(viewport)
         guard nearTop else {
             // The viewport moved off the top: the latch re-arms on its own
             // (no intent bump, so a layout change cannot void a bottom
@@ -4825,8 +4836,7 @@ extension TimelineCollectionController: UICollectionViewDelegate {
         guard isViewLoaded else { return }
         let added = layout.contentHeight - historyBeginContentHeight
         let nearTop = viewport.isMeasured
-            && viewport.offsetY + viewport.topInset
-                <= TimelinePagingPolicy.olderPrefetchDistance(visibleHeight: viewport.visibleHeight)
+            && viewport.offsetY + viewport.topInset <= olderAutoLoadDistance(viewport)
         let chained = pagingPolicy.noteHistoryPageSettled(
             addedHeight: added, visibleHeight: viewport.visibleHeight,
             readerStillNearTop: nearTop)

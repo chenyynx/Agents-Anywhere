@@ -1296,8 +1296,18 @@ enum AssistantMarkdownDocumentParser {
     /// punctuation looked swallowed by the capsule). A no-break space
     /// (U+00A0) has a real word-space advance and never breaks a line, so the
     /// neighbouring glyph physically moves away without a visible new
-    /// character. Whitespace already present in the source needs no extra
-    /// advance.
+    /// character.
+    ///
+    /// A bare space is not enough, though: the fill overhangs the run by the
+    /// chip's horizontal padding and a word space is only about 0.25 em wide,
+    /// so at body size the padding eats all but a fraction of a point of it
+    /// and the neighbouring glyph touched the capsule. Each side therefore
+    /// gets the padding as extra
+    /// `.kern` on top of the space, which leaves one clear word space between
+    /// the fill's edge and the neighbour. Whitespace already present in the
+    /// source gets the kern instead of a second character. Chip frames come
+    /// from the code run alone, so the kern on a neighbour never moves or
+    /// resizes the chip, and measurement sees the same attributed string.
     private static func padInlineCodeChips(_ output: NSMutableAttributedString) {
         let string = output.string as NSString
         let length = string.length
@@ -1320,27 +1330,46 @@ enum AssistantMarkdownDocumentParser {
                 merged.append(span)
             }
         }
-        var insertions: [Int] = []
+        // Characters to insert (with the kern they carry) and extra kern for
+        // whitespace the source already has. Both sides of a span get the
+        // chip's own padding; a space shared by two chips accumulates both.
+        var insertions: [(index: Int, kern: CGFloat)] = []
+        var whitespaceKerns: [Int: CGFloat] = [:]
+        func padding(of span: (start: Int, end: Int)) -> CGFloat {
+            (output.attribute(.assistantInlineCodeChipHorizontalPadding,
+                              at: span.start, effectiveRange: nil) as? NSNumber)
+                .map { CGFloat($0.doubleValue) }
+                ?? CodePageTheme.inlineCodeChipHorizontalPadding
+        }
+        func classify(_ index: Int, insertAt: Int, kern: CGFloat) {
+            guard let scalar = Unicode.Scalar(string.character(at: index)) else { return }
+            if !CharacterSet.whitespacesAndNewlines.contains(scalar) {
+                insertions.append((insertAt, kern))
+            } else if !CharacterSet.newlines.contains(scalar) {
+                // A chip that starts or ends a line keeps the overlay's room
+                // instead; only real inline whitespace carries the kern.
+                whitespaceKerns[index, default: 0] += kern
+            }
+        }
         for span in merged {
-            if span.start > 0 {
-                let prev = string.character(at: span.start - 1)
-                if let scalar = Unicode.Scalar(prev),
-                   !CharacterSet.whitespacesAndNewlines.contains(scalar) {
-                    insertions.append(span.start)
-                }
-            }
-            if span.end < length {
-                let next = string.character(at: span.end)
-                if let scalar = Unicode.Scalar(next),
-                   !CharacterSet.whitespacesAndNewlines.contains(scalar) {
-                    insertions.append(span.end)
-                }
-            }
+            let kern = padding(of: span)
+            if span.start > 0 { classify(span.start - 1, insertAt: span.start, kern: kern) }
+            if span.end < length { classify(span.end, insertAt: span.end, kern: kern) }
+        }
+        // Existing characters first: insertions below shift every later index.
+        for (index, kern) in whitespaceKerns {
+            let existing = (output.attribute(.kern, at: index, effectiveRange: nil) as? NSNumber)
+                .map { CGFloat($0.doubleValue) } ?? 0
+            output.addAttribute(
+                .kern, value: NSNumber(value: Double(existing + kern)),
+                range: NSRange(location: index, length: 1))
         }
         guard !insertions.isEmpty else { return }
         let font = output.attribute(.font, at: 0, effectiveRange: nil) as? UIFont
-        for index in insertions.sorted(by: >) {
-            var attributes: [NSAttributedString.Key: Any] = [:]
+        for (index, kern) in insertions.sorted(by: { $0.index > $1.index }) {
+            var attributes: [NSAttributedString.Key: Any] = [
+                .kern: NSNumber(value: Double(kern)),
+            ]
             if let font { attributes[.font] = font }
             output.insert(
                 NSAttributedString(string: "\u{00A0}", attributes: attributes),

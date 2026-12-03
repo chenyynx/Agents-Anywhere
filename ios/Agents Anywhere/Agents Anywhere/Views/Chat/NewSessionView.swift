@@ -39,7 +39,7 @@ struct NewSessionView: View, Equatable {
     @State private var keyboardOnScreen = false
     @State private var composerEditor = ComposerEditorController()
     @State private var showsCommandMenu = false
-    @AppStorage(ProjectSidebarPreferences.sessionListKey) private var showsSessionList = false
+    @AppStorage(ProjectSidebarPreferences.sessionListKey) private var showsSessionList = ProjectSidebarPreferences.sessionListDefault
     @ScaledMetric(relativeTo: .body) private var bodyLineHeight: CGFloat = 22
 
     /// The collection engine's composer keeps the official Code measurements

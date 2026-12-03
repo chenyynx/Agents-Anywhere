@@ -46,9 +46,9 @@ struct ChatSidebarView: View {
     @State private var showsArchives = false
     /// "Recent" shows a fixed ten rows (pp 2026-11-26).
     private static let recentPreviewLimit = 10
-    @AppStorage(ProjectSidebarPreferences.sessionListKey) private var showsSessionList = false
+    @AppStorage(ProjectSidebarPreferences.sessionListKey) private var showsSessionList = ProjectSidebarPreferences.sessionListDefault
     /// Flat list only: one line per session, without the project · device line.
-    @AppStorage(ProjectSidebarPreferences.compactSessionListKey) private var compactSessionList = false
+    @AppStorage(ProjectSidebarPreferences.compactSessionListKey) private var compactSessionList = ProjectSidebarPreferences.compactSessionListDefault
 
     /// Official sidebar content inset: 16pt (1.261109 screenshots: the
     /// selection block spans 16..304pt inside a 320pt drawer).

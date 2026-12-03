@@ -4,6 +4,12 @@ import Observation
 @MainActor @Observable final class ProjectSidebarPreferences {
     static let sessionListKey = "aa.native.sidebar.session-list"
     static let compactSessionListKey = "aa.native.sidebar.session-list.compact"
+    /// Defaults for the two keys above, read by every `@AppStorage` that
+    /// declares them so no view can disagree on a fresh install. Session-list
+    /// mode (project mode off) with single-line rows is the default
+    /// (2026-12-03); a value the user already toggled is stored and wins.
+    static let sessionListDefault = true
+    static let compactSessionListDefault = true
     var expandedProjects: Set<String> { didSet { persist() } }
     var projectsExpanded: Bool { didSet { persist() } }
     @ObservationIgnored private let defaults: UserDefaults

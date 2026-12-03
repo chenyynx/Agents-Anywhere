@@ -35,7 +35,7 @@ struct DeviceManagementView: View {
     var library: DashboardLibrary? = nil
 
     @State private var model = DeviceManagementModel()
-    @AppStorage(ProjectSidebarPreferences.sessionListKey) private var showsSessionList = false
+    @AppStorage(ProjectSidebarPreferences.sessionListKey) private var showsSessionList = ProjectSidebarPreferences.sessionListDefault
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.shellTabBarActive) private var shellTabBarActive
     @Environment(\.shellTabVisible) private var shellTabVisible

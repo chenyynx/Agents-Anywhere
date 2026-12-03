@@ -6,8 +6,8 @@ struct AccountSettingsSheet: View {
     @Environment(\.colorScheme) private var colorScheme
     @AppStorage(AppAppearance.storageKey) private var appearanceValue = AppAppearance.system.rawValue
     @AppStorage(AppAccent.storageKey) private var accentValue = AppAccent.storageDefault.rawValue
-    @AppStorage(ProjectSidebarPreferences.sessionListKey) private var showsSessionList = false
-    @AppStorage(ProjectSidebarPreferences.compactSessionListKey) private var compactSessionList = false
+    @AppStorage(ProjectSidebarPreferences.sessionListKey) private var showsSessionList = ProjectSidebarPreferences.sessionListDefault
+    @AppStorage(ProjectSidebarPreferences.compactSessionListKey) private var compactSessionList = ProjectSidebarPreferences.compactSessionListDefault
     @AppStorage(TimelineRenderModeSwitch.key)
     private var renderModeRaw = TimelineRenderMode.steps.rawValue
     @AppStorage(LocalCachePolicy.key)

@@ -6,7 +6,7 @@ struct ProjectSelectionSheet: View {
     /// Reads the local dashboard library when the switch is on; the legacy
     /// repository is the fallback.
     var library: DashboardLibrary? = nil
-    @AppStorage(ProjectSidebarPreferences.sessionListKey) private var showsSessionList = false
+    @AppStorage(ProjectSidebarPreferences.sessionListKey) private var showsSessionList = ProjectSidebarPreferences.sessionListDefault
     @State private var createsProject = false
     @State private var showsFiles = false
     @State private var selectionCompleted = false

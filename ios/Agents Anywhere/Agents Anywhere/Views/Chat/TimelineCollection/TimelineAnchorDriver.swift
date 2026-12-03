@@ -669,7 +669,12 @@ final class TimelineAnchorDriver {
 
     func requestStart() {
         guard let first = inputs.firstRowID(), state.motion != .dragging else { return }
-        fullDistanceMotion = true
+        // Official `askedForStart` is the same motion as back-to-bottom: jump
+        // to one viewport short, then the 0.36 s / 0.15 fly (CANONICAL
+        // 05 §9, 10 "状态栏回顶"). The three-screen glide flew three times
+        // the distance in the same 0.36 s and read as a rush, not the
+        // official settle (user 2026-12-03 10:29).
+        fullDistanceMotion = false
         perform(.askedForStart(id: first))
     }
 
@@ -1003,9 +1008,13 @@ final class TimelineAnchorDriver {
         let target = state.placement.target(in: geometry()) ?? view.contentOffset.y
         let step = mover.step(target: target, dt: dt,
                               displayScale: view.traitCollection.displayScale)
-        // A Mover step is in-range by construction; do not let it write into
-        // the emergency slack (see `writeOffset`).
-        writeOffset(step.position, allowSlack: false)
+        // A content follow stays in range (see `writeOffset`: its overshoot
+        // past the bottom rang twice, 2026-10-31). An explicit fly is the
+        // reader's own back-to-top / back-to-bottom: the official spring
+        // (bounce 0.15) carries a few points past the edge and settles back —
+        // the small bounce the clamp was cutting off (user 2026-12-03 10:29).
+        // The slack still bounds it to one viewport.
+        writeOffset(step.position, allowSlack: mover.spring == .fly && !moverIsContent)
         if step.arrived {
             inputs.onMoverEvent?("arrived", [
                 "spring": springLabel(mover.spring),

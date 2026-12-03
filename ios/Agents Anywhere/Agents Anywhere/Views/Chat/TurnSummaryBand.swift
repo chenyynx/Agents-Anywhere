@@ -18,7 +18,9 @@ struct TurnSummaryBand: View {
         HStack(spacing: 8) {
             Text(verbatim: "Diff")
                 .font(.custom(CodePageTheme.sansFontName, size: 15, relativeTo: .body))
-                .foregroundStyle(CodePageTheme.text400Color.resolved(for: colorScheme))
+                // Official CodePillLabel uses the primary text ink; text400 is
+                // the Code page's secondary grey and made the label look muted.
+                .foregroundStyle(.primary)
             if stat.isComplete, stat.hasCounts {
                 HStack(spacing: 6) {
                     Text(verbatim: "+\(stat.added)")
@@ -55,8 +57,10 @@ struct TurnSummaryBand: View {
     }
 
     private var fill: Color {
-        // Solid fill, matching the official pill chrome (not a material).
-        Color(uiColor: .secondarySystemBackground)
+        // The official pill is solid white on the light page (#F9F9F7) and
+        // the elevated dark surface in dark mode; secondarySystemBackground
+        // read as a grey, page-toned capsule in light mode.
+        Color(uiColor: .systemBackground)
     }
 
     private var accessibilityText: String {

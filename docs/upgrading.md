@@ -2,7 +2,7 @@
 
 ## 先区分三个版本
 
-本次产品版本为 **2.4.0**；当前源码中的数据库 revision 为 **`v2_52`**，schema version 为 **`2.52`**。各端的 PATCH 版本可以不同，数据库 revision 独立编号，不能用来推断兼容性，见[版本号规则](versioning.md)。
+本次产品版本为 **2.5.0**；当前源码中的数据库 revision 为 **`v2_52`**，schema version 为 **`2.52`**。各端的 PATCH 版本可以不同，数据库 revision 独立编号，不能用来推断兼容性，见[版本号规则](versioning.md)。
 
 `main` 现在承载 v2。本文所说的 **v1 / 旧主线** 指主线切换前的实现，源代码提交为 `6c47e419`，不再指当前 `main`。早期 [main-to-v2 文档](migrations/main-to-v2/README.md)保留作历史参考。
 

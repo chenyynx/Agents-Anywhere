@@ -115,7 +115,7 @@ import Testing
     }
 
     /// Every runtime that emits diff stats declares a turn id: Claude and
-    /// Codex on the source, DSH from 2.4.0 on. Without one the rows cannot be
+    /// Codex on the source, DSH from 2.5.0 on (projection v5). Without one the rows cannot be
     /// scoped, and showing another turn's numbers would be worse than hiding.
     @Test func rowsWithoutTurnIdsShowNoBand() throws {
         let items = [

@@ -926,7 +926,23 @@ final class TimelineAnchorDriver {
             // measured row over an unmoved neighbour (`timeline.row.overlap
             // source=explicit-return`). The Mover starts from the settled
             // offset (a row above the top grows upward during a fly).
-            if !contentMove { layoutRealizedRows() }
+            //
+            // The settle's own offset corrections belong to this jump, not to
+            // the reader: outside `isApplying` they reached
+            // `scrolledWithoutAHand` before the Mover ran, which rebound the
+            // placement to the row under the top edge, and the first tick
+            // read that as the target and reported `arrived` in place. The
+            // first back-to-top from the bottom jumped one screen short of
+            // the top and stopped there (b1950, 2026-12-04 03:14: start
+            // target -113, arrived position 505 target 505).
+            if !contentMove {
+                let wasApplying = isApplying
+                isApplying = true
+                layoutRealizedRows()
+                isApplying = wasApplying
+                lastObservedOffset = view.contentOffset.y
+                lastObservedContentHeight = inputs.contentHeight()
+            }
         }
         mover.start(at: view.contentOffset.y, spring: spring, usesPace: !contentMove)
         moverPlacement = state.placement
@@ -1071,6 +1087,7 @@ final class TimelineAnchorDriver {
                 "spring": springLabel(mover.spring),
                 "position": String(format: "%.1f", step.position),
                 "target": String(format: "%.1f", target),
+                "placement": String(describing: state.placement),
             ])
             stopMover(logsStop: false)
             state.motion = .resting

@@ -1,3 +1,4 @@
+import QuartzCore
 import SwiftUI
 import UIKit
 
@@ -49,6 +50,12 @@ struct SubAgentPanelSheet: View {
     @State private var liveStepGroups = TimelineLiveStepGroups()
     /// A tapped step group pushes the same detail sheet the chat timeline uses.
     @State private var stepGroupDetail: CodeStepGroupDetailRequest?
+    /// Grouping memo (pp 2026-12-04): the body re-runs on every published
+    /// flush of the session, so the card's units are rebuilt only when one of
+    /// its rows actually changed. Not observed; it only caches.
+    @State private var transcriptMemo = SubAgentTranscriptMemo()
+    /// The probe window this page opened (subagent.frame).
+    @State private var probeGeneration: Int?
     /// Silent pagination at the top of the detail (pp 2026-11-24): the manual
     /// 「加载更早的活动」 button is gone, matching Grok's windowed transcript.
     /// The cap and cooldown stop one long drag from chain-fetching a page per
@@ -81,12 +88,16 @@ struct SubAgentPanelSheet: View {
         self.opensFromCapsule = opensFromCapsule
     }
 
-    private var window: [V2TimelineItem] { chat.timeline.rows.map(\.value) }
+    /// The window as of this flush, read once per `flushRevision` through the
+    /// memo (pp 2026-12-04): the body then depends on `flushRevision` instead
+    /// of every row's observable `value`, and repeated reads are free.
+    private var windowRead: SubAgentTranscriptMemo.WindowRead { transcriptMemo.window(of: chat.timeline) }
+    private var window: [V2TimelineItem] { windowRead.items }
     private var sidecar: [V2ActiveAgentCard] { chat.session.activeAgentCards }
     /// The panel's whole source: every top-level card the session holds, from
     /// the same union the capsule counts (pp 2026-10-08: 不分回合).
     private var sessionCards: [SubAgentCard] {
-        SubAgentProgress.sessionCards(inWindow: window, activeCards: sidecar)
+        transcriptMemo.sessionCards(of: chat.timeline, sidecar: sidecar)
     }
     /// The list's set — the active subset in dispatch order. Empty for entry
     /// B, which shows one card's detail with no list.
@@ -196,28 +207,31 @@ struct SubAgentPanelSheet: View {
     /// The identity set of the window rows belonging to the shown card. The
     /// ids — not the row contents — drive the merge: a streaming token updates
     /// the live row model in place, and the panel renders that model anyway.
-    private var activityWindowRowSignature: [String] {
+    private var activityWindowRowSignature: Int {
         let lineage = activity.lineageIDs
-        guard !lineage.isEmpty else { return [] }
-        var signature: [String] = []
-        for row in chat.timeline.rows {
-            if case .agents(let parent) = row.structure.groupKind, lineage.contains(parent) {
-                // A live row can change status/content under the same id; the
-                // merged copy must follow so the activity filter never keeps a
-                // row the timeline now hides.
-                signature.append("\(row.id)#\(row.value.updatedSeq)")
-            }
+        guard !lineage.isEmpty else { return 0 }
+        // A hash, not a string per row (pp 2026-12-04): this runs on every
+        // body pass, and the old `id#seq` strings allocated one per child row
+        // each time. Count and order are part of the hash, as they were part
+        // of the array.
+        var hasher = Hasher()
+        var count = 0
+        for child in windowRead.children where lineage.contains(child.parent) {
+            // A live row can change status/content under the same id; the
+            // merged copy must follow so the activity filter never keeps a
+            // row the timeline now hides.
+            hasher.combine(child.item.id)
+            hasher.combine(child.item.updatedSeq)
+            count += 1
         }
-        return signature
+        hasher.combine(count)
+        return hasher.finalize()
     }
 
     private var liveActivityChildRows: [V2TimelineItem] {
         let lineage = activity.lineageIDs
         guard !lineage.isEmpty else { return [] }
-        return chat.timeline.rows.compactMap { row in
-            guard case .agents(let parent) = row.structure.groupKind, lineage.contains(parent) else { return nil }
-            return row.value
-        }
+        return windowRead.children.compactMap { lineage.contains($0.parent) ? $0.item : nil }
     }
 
     // MARK: Detail
@@ -260,6 +274,12 @@ struct SubAgentPanelSheet: View {
                 autoLoadOlderIfNeeded(card)
             }
         }
+        // subagent.frame (pp 2026-12-04): the detail page's own frame trail.
+        // `task(id:)` restarts the window when the shown card changes in place.
+        .task(id: card.id) {
+            probeGeneration = SubAgentPanelProbe.shared.begin(sessionID: chat.session.id, cardID: card.id)
+        }
+        .onDisappear { SubAgentPanelProbe.shared.end(cardID: card.id, generation: probeGeneration) }
         // The chat page's own page colour (#F9F9F7 / #151515); the list uses
         // the same value through the composer-sheet token.
         .background(Color(uiColor: CodePageTheme.pageBackgroundUIColor).ignoresSafeArea())
@@ -337,8 +357,11 @@ struct SubAgentPanelSheet: View {
                 notLoadedNotice
             }
             promptSection(card)
-            activitySection(card, in: items)
-            outputSection(card)
+            // One resolution per pass, shared by the list and the 「最终输出」
+            // duplicate check (both used to run their own scan).
+            let rows = timedActivityRows(of: card, in: items)
+            activitySection(card, rows: rows)
+            outputSection(card, rows: rows)
         }
     }
 
@@ -406,8 +429,7 @@ struct SubAgentPanelSheet: View {
     /// means a resume-alias card shows the original dispatch card's rows —
     /// through the same `isVisibleInChat` gate the chat applies, so hidden
     /// rows and empty reasoning never enter the panel.
-    @ViewBuilder private func activitySection(_ card: SubAgentCard, in items: [V2TimelineItem]) -> some View {
-        let rows = activityRows(of: card, in: items)
+    @ViewBuilder private func activitySection(_ card: SubAgentCard, rows: [ChatTimelineRowModel]) -> some View {
         // An empty, settled read renders nothing here (the not-loaded notice
         // already speaks for it); an empty VStack would still eat the outer
         // stack's spacing. An active card with nothing loaded yet shows the
@@ -478,14 +500,8 @@ struct SubAgentPanelSheet: View {
     @ViewBuilder private func chatTranscript(_ rows: [ChatTimelineRowModel],
                                              card: SubAgentCard) -> some View {
         let profile = chat.session.metadata.map { CodeRuntimeProfile(meta: $0) } ?? .generic
-        let units = TimelineChatGrouping.units(items: rows.map(\.value),
-                                               profile: profile,
-                                               interactionTargets: [],
-                                               excludesSubAgentChildren: false)
+        let units = transcriptUnits(rows, card: card, profile: profile, notesPass: true)
         let rowsByID = Dictionary(uniqueKeysWithValues: rows.map { ($0.id, $0) })
-        // diag 2026-12-04: name what split the step run (subagent.units).
-        let _ = SubAgentGroupingSplit.noteIfSplit(units: units, items: rows.map(\.value),
-                                                  cardID: card.id, sessionID: chat.session.id)
         let lastStepGroupID: String? = {
             guard card.phase.isActive, let last = units.last else { return nil }
             if case let .stepGroup(group, _) = last { return group.id }
@@ -546,6 +562,47 @@ struct SubAgentPanelSheet: View {
         }
     }
 
+    /// `activityRows` plus the probe's clock. The probe adds the memo's own
+    /// window-rebuild time (read earlier in the pass, by the card lookup), so
+    /// prepMs covers the window read, the row resolution and the grouping,
+    /// not only the memoised part.
+    private func timedActivityRows(of card: SubAgentCard, in items: [V2TimelineItem]) -> [ChatTimelineRowModel] {
+        let started = CACurrentMediaTime()
+        let rows = activityRows(of: card, in: items)
+        SubAgentPanelProbe.shared.notePrep(ms: (CACurrentMediaTime() - started) * 1000,
+                                           windowBuilds: transcriptMemo.windowBuilds,
+                                           windowSeconds: transcriptMemo.windowBuildSeconds)
+        return rows
+    }
+
+    /// The card's grouped units through the memo. A rebuild also runs the
+    /// split diagnostic (subagent.units), which only a new shape can change.
+    /// `notesPass` feeds the panel's frame probe from the body's own pass.
+    private func transcriptUnits(_ rows: [ChatTimelineRowModel], card: SubAgentCard,
+                                 profile: CodeRuntimeProfile,
+                                 notesPass: Bool) -> [TimelineChatUnit] {
+        let started = CACurrentMediaTime()
+        let items = rows.map(\.value)
+        let result = transcriptMemo.units(cardID: card.id, items: items, profile: profile) {
+            TimelineChatGrouping.units(items: items,
+                                       profile: profile,
+                                       interactionTargets: [],
+                                       excludesSubAgentChildren: false)
+        }
+        if result.rebuilt {
+            // diag 2026-12-04: name what split the step run (subagent.units).
+            SubAgentGroupingSplit.noteIfSplit(units: result.units, items: items,
+                                              cardID: card.id, sessionID: chat.session.id)
+        }
+        if notesPass {
+            SubAgentPanelProbe.shared.notePass(ms: (CACurrentMediaTime() - started) * 1000,
+                                               rebuilt: result.rebuilt,
+                                               rows: rows.count,
+                                               active: card.phase.isActive)
+        }
+        return result.units
+    }
+
     /// The step sheet reads this map while it is open: a running child group
     /// settles and appends steps without closing/reopening the sheet. The
     /// snapshot passed at tap time remains the fallback once the group leaves
@@ -553,10 +610,7 @@ struct SubAgentPanelSheet: View {
     private func publishLiveStepGroups(_ card: SubAgentCard) {
         let profile = chat.session.metadata.map { CodeRuntimeProfile(meta: $0) } ?? .generic
         let rows = activityRows(of: card, in: activityItems)
-        let units = TimelineChatGrouping.units(items: rows.map(\.value),
-                                               profile: profile,
-                                               interactionTargets: [],
-                                               excludesSubAgentChildren: false)
+        let units = transcriptUnits(rows, card: card, profile: profile, notesPass: false)
         var groups: [String: TimelineStepGroup] = [:]
         for case let .stepGroup(group, _) in units { groups[group.id] = group }
         liveStepGroups.publish(groups)
@@ -595,7 +649,7 @@ struct SubAgentPanelSheet: View {
         }
     }
 
-    @ViewBuilder private func outputSection(_ card: SubAgentCard) -> some View {
+    @ViewBuilder private func outputSection(_ card: SubAgentCard, rows: [ChatTimelineRowModel]) -> some View {
         // `finalOutputSummary` returns nil exactly while the activity stream
         // above already renders this same reply, so a finished card shows its
         // final answer once, not twice (pp 2026-10-15 真机). When the reply is
@@ -604,10 +658,13 @@ struct SubAgentPanelSheet: View {
         // `activityItems` (not `window`) is the body actually rendered above: a
         // main-only window carries no child rows, so reading `window` here
         // would miss the reply the on-demand read did load and render it twice.
-        if let summary = SubAgentProgress.finalOutputSummary(
-            of: card, in: activityItems,
-            lineage: activity.lineageIDs.isEmpty ? nil : activity.lineageIDs),
-           !card.phase.isActive {
+        // `rows` is `SubAgentProgress.activityRows` over `activityItems` with
+        // the same lineage, so this is `finalOutputSummary`'s own rule; the
+        // memo only skips the text scan while the rows and summary hold.
+        if !card.phase.isActive,
+           let summary = transcriptMemo.finalOutputSummary(summary: card.summary,
+                                                           cardID: card.id,
+                                                           items: rows.map(\.value)) {
             VStack(alignment: .leading, spacing: 8) {
                 sectionLabel(String(localized: "最终输出"))
                 ChatMarkdownView(text: summary)
@@ -629,12 +686,9 @@ struct SubAgentPanelSheet: View {
             of: card, in: items,
             lineage: activity.lineageIDs.isEmpty ? nil : activity.lineageIDs)
         guard !visible.isEmpty else { return [] }
-        // Index only the wanted rows: the window can hold a thousand rows, and
-        // building a dictionary of all of them on every body tick is waste.
-        let wanted = Set(visible.map(\.id))
-        var rowsByID: [V2TimelineItemID: ChatTimelineRowModel] = [:]
-        for row in chat.timeline.rows where wanted.contains(row.id) { rowsByID[row.id] = row }
-        return visible.map { rowsByID[$0.id] ?? activity.rowModel(for: $0) }
+        // The window's id index is built once per flush by the memo.
+        let models = windowRead.modelsByID
+        return visible.map { models[$0.id] ?? activity.rowModel(for: $0) }
     }
 
     private func sectionLabel(_ text: String) -> some View {

@@ -44,8 +44,28 @@ struct ChatSidebarView: View {
 
     @State private var isShowingPairing = false
     @State private var showsArchives = false
-    /// "Recent" shows a fixed ten rows (pp 2026-11-26).
-    private static let recentPreviewLimit = 10
+    /// The flat list keeps eleven session rows in view, pinned ones included
+    /// (pp 2026-12-04): each pinned row takes one of Recent's slots, so with
+    /// eleven or more pinned Recent shows none (its header and 「查看全部」
+    /// stay). Pinned rows are never cut. Replaces the fixed ten Recent rows
+    /// of pp 2026-11-26.
+    private static let visibleSessionBudget = 11
+    static func recentPreviewLimit(pinnedCount: Int) -> Int {
+        max(0, visibleSessionBudget - pinnedCount)
+    }
+    /// Recent's rows inside the budget. The open session stays reachable:
+    /// when it falls past the budget it takes the last slot, so the count
+    /// never grows past eleven.
+    static func recentPreview(_ recent: [ChatSidebarSession], limit: Int,
+                              selected: V2SessionID?) -> [ChatSidebarSession] {
+        guard limit > 0 else { return [] }
+        var shown = Array(recent.prefix(limit))
+        if let selected, !shown.contains(where: { $0.id == selected }),
+           let open = recent.first(where: { $0.id == selected }) {
+            shown[shown.count - 1] = open
+        }
+        return shown
+    }
     @AppStorage(ProjectSidebarPreferences.sessionListKey) private var showsSessionList = ProjectSidebarPreferences.sessionListDefault
     /// Flat list only: one line per session, without the project · device line.
     @AppStorage(ProjectSidebarPreferences.compactSessionListKey) private var compactSessionList = ProjectSidebarPreferences.compactSessionListDefault
@@ -140,7 +160,11 @@ struct ChatSidebarView: View {
                             Spacer()
                             ChatSidebarListMenu(showsSessionList: $showsSessionList,
                                 onShowArchives: { showsArchives = true }) {}
-                            if showsViewAll {
+                            // Pinned rows can use the whole budget; then
+                            // 「查看全部」 is Recent's only way in, also in
+                            // the shell that otherwise hides it.
+                            if showsViewAll || (Self.recentPreviewLimit(pinnedCount: pinned.count) == 0
+                                                && !recent.isEmpty) {
                                 Button(action: onShowAll) {
                                     HStack(spacing: 3) {
                                         Text(String(localized: "查看全部"))
@@ -160,19 +184,25 @@ struct ChatSidebarView: View {
                         // below; we drew 57.7/43.3 because the ⋯ menu's 44pt
                         // tap target centres the title 13pt low).
                         .padding(.horizontal, 10).padding(.top, 2).padding(.bottom, -5)
-                        ChatSidebarSessionSection(
-                            title: nil,
-                            sessions: Array(recent.prefix(Self.recentPreviewLimit)),
-                            selectedSessionId: selectedSessionId,
-                            isLoading: isLoadingSessions,
-                            emptyMessage: "No sessions yet",
-                            context: compactSessionList ? nil : { sessionContext($0, after: $1) },
-                            onOpen: onOpenSession,
-                            onRename: onRenameSession,
-                            onTogglePinned: onToggleSessionPinned,
-                            onArchive: onArchiveSession,
-                            onCopyId: onCopySessionId
-                        )
+                        // Pinned rows used up the budget: no rows, and no
+                        // 「No sessions yet」 either while Recent has sessions.
+                        let recentLimit = Self.recentPreviewLimit(pinnedCount: pinned.count)
+                        if recentLimit > 0 || recent.isEmpty {
+                            ChatSidebarSessionSection(
+                                title: nil,
+                                sessions: Self.recentPreview(recent, limit: recentLimit,
+                                                             selected: selectedSessionId),
+                                selectedSessionId: selectedSessionId,
+                                isLoading: isLoadingSessions,
+                                emptyMessage: "No sessions yet",
+                                context: compactSessionList ? nil : { sessionContext($0, after: $1) },
+                                onOpen: onOpenSession,
+                                onRename: onRenameSession,
+                                onTogglePinned: onToggleSessionPinned,
+                                onArchive: onArchiveSession,
+                                onCopyId: onCopySessionId
+                            )
+                        }
                     } else {
                         ChatSidebarProjects(repository: repository, library: library, showsSessionList: $showsSessionList,
                             selectedSessionID: selectedSessionId, onShowArchives: { showsArchives = true },

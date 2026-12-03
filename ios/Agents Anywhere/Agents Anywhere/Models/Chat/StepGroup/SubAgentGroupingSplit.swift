@@ -22,22 +22,22 @@ nonisolated enum SubAgentGroupingSplit {
     static func report(units: [TimelineChatUnit],
                        items: [V2TimelineItem]) -> Report {
         let byID = Dictionary(items.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
-        var report = Report(stepGroups: 0, messages: 0, standalones: 0, reasons: [])
+        var result = Report(stepGroups: 0, messages: 0, standalones: 0, reasons: [])
         var previous: TimelineChatUnit?
         for unit in units {
             switch unit {
             case let .stepGroup(_, rowIDs):
-                report.stepGroups += 1
-                if report.stepGroups > 1, let previous {
-                    report.reasons.append(reason(before: rowIDs.first,
+                result.stepGroups += 1
+                if result.stepGroups > 1, let previous {
+                    result.reasons.append(reason(before: rowIDs.first,
                                                  previous: previous, byID: byID))
                 }
-            case .message: report.messages += 1
-            case .standalone: report.standalones += 1
+            case .message: result.messages += 1
+            case .standalone: result.standalones += 1
             }
             previous = unit
         }
-        return report
+        return result
     }
 
     private static func reason(before firstRowID: String?,
@@ -92,12 +92,12 @@ extension SubAgentGroupingSplit {
     @discardableResult
     static func noteIfSplit(units: [TimelineChatUnit], items: [V2TimelineItem],
                             cardID: String, sessionID: String?) -> Report {
-        let report = report(units: units, items: items)
-        guard report.stepGroups > 1 else { return report }
-        var detail = detail(report, rows: items.count)
-        detail["card"] = String(cardID.suffix(12))
+        let found = Self.report(units: units, items: items)
+        guard found.stepGroups > 1 else { return found }
+        var fields = Self.detail(found, rows: items.count)
+        fields["card"] = String(cardID.suffix(12))
         ClientDiagnosticsLog.shared.record(kind: "subagent.units",
-                                           sessionID: sessionID, detail: detail)
-        return report
+                                           sessionID: sessionID, detail: fields)
+        return found
     }
 }

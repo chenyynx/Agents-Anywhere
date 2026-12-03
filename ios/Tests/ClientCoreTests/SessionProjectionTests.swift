@@ -141,18 +141,20 @@ import Testing
         #expect(projection.data.items.map(\.id) == ["1", "2", "3", "4"])
         #expect(!projection.data.hasOlderItems)
         #expect(!projection.data.hasNewerItems)
-        // A live create outside the anchored window is deferred as newer; it
-        // must not push the reading row out, and the caller must be told.
-        let deferred = try projection.apply(event("timeline.item_created", seq: 11, payload: ["item": itemObject(id: "5", order: 5, seq: 11)]))
-        #expect(deferred?.deferredNewer == true)
-        #expect(projection.data.items.map(\.id) == ["1", "2", "3", "4"])
-        #expect(projection.data.hasNewerItems)
+        // The anchored window is never trimmed and its newest edge is the
+        // server's: a contiguous live create appends below the reader (no
+        // deferral, no newer flag), so the return to the bottom is a scroll.
+        let appended = try projection.apply(event("timeline.item_created", seq: 11, payload: ["item": itemObject(id: "5", order: 5, seq: 11)]))
+        #expect(appended?.wasInserted == true)
+        #expect(appended?.deferredNewer == false)
+        #expect(projection.data.items.map(\.id) == ["1", "2", "3", "4", "5"])
+        #expect(!projection.data.hasNewerItems)
         projection.applyLatest(V2SessionTimelinePage(sessionId: "session", items: try recent.map { try decode($0) }, nextSeq: 11, hasMore: true, serverTime: nil))
-        // Returning to the newest edge resolves the newer side but keeps the
-        // history the reader already loaded (pp 2026-10-31: a full history
-        // must not collapse to the latest page). The idle ceiling (3 here)
-        // still bounds the window, so only the oldest loaded row is trimmed.
-        #expect(projection.data.items.map(\.id) == ["2", "3", "4"])
+        // An explicit latest page (the reader returned) keeps the loaded
+        // history; only the live-edge safety ceiling (3 here) drops the
+        // far-old side.
+        #expect(projection.data.items.map(\.id) == ["3", "4", "5"])
+        #expect(projection.data.hasOlderItems)
         #expect(!projection.data.hasNewerItems)
     }
 
@@ -423,6 +425,50 @@ import Testing
             nextSeq: 40, hasMore: true, serverTime: nil))
         #expect(projection.data.items.contains { $0.id == "item-9" })
         #expect(!projection.data.hasNewerItems)
+    }
+
+    /// 2026-12-03: paging history past the live-edge ceiling must keep the
+    /// newest rows; the old 10k browse budget dropped them and the return
+    /// to the bottom had to re-read the latest page.
+    @Test func historyPagingPastTheCeilingNeverDropsTheNewestEdge() throws {
+        let recent = try (41...50).map { try itemObject(id: "item-\($0)", order: $0) }
+        var projection = V2SessionProjection(snapshot: try snapshot(items: recent, hasMore: true),
+                                             maximumItems: 10)
+        for start in stride(from: 31, through: 1, by: -10) {
+            let page = try (start...(start + 9)).map {
+                try decode(itemObject(id: "item-\($0)", order: $0), as: V2TimelineItem.self)
+            }
+            projection.applyHistory(V2SessionTimelinePage(sessionId: "session", items: page,
+                nextSeq: 50, hasMore: start > 1, serverTime: nil), anchorOrderSeq: start + 10)
+        }
+        #expect(projection.data.items.map(\.orderSeq) == Array(1...50))
+        #expect(!projection.data.hasNewerItems)
+        #expect(!projection.data.hasOlderItems)
+        // A live row while browsing appends; still nothing to re-read.
+        try projection.apply(event("timeline.item_created", seq: 51, payload: [
+            "item": itemObject(id: "item-51", order: 51, seq: 51)]))
+        #expect(projection.data.items.last?.orderSeq == 51)
+        #expect(projection.data.items.count == 51)
+        #expect(!projection.data.hasNewerItems)
+    }
+
+    /// A window that already knows it is behind still defers live rows while
+    /// the reader browses: appending would leave a hole in the transcript.
+    @Test func anAnchoredWindowThatIsBehindStillDefersLiveRows() throws {
+        let recent = try (11...20).map { try itemObject(id: "item-\($0)", order: $0, seq: 20) }
+        var projection = V2SessionProjection(archive: try snapshot(items: recent, hasMore: true),
+                                             hasNewerItems: true, maximumItems: 100)
+        let older = try (1...10).map {
+            try decode(itemObject(id: "item-\($0)", order: $0, seq: 20), as: V2TimelineItem.self)
+        }
+        projection.applyHistory(V2SessionTimelinePage(sessionId: "session", items: older,
+            nextSeq: 20, hasMore: false, serverTime: nil), anchorOrderSeq: 12)
+        #expect(projection.data.hasNewerItems)
+        let outcome = try projection.apply(event("timeline.item_created", seq: 40, payload: [
+            "item": itemObject(id: "item-30", order: 30, seq: 40)]))
+        #expect(outcome?.deferredNewer == true)
+        #expect(!projection.data.items.contains { $0.id == "item-30" })
+        #expect(projection.data.hasNewerItems)
     }
 
     @Test func historyPagingNeverDropsTheNewestRowsUntilTheWindowIsFull() throws {

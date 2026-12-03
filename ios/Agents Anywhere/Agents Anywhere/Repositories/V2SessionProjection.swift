@@ -23,13 +23,14 @@ nonisolated struct V2TimelineWindowAnchor: Equatable, Sendable {
     let itemID: V2TimelineItemID?
 }
 
-/// Which side of the merged window a trim actually removed. `hasOlderItems` and
-/// `hasNewerItems` are page flags, not guesses: a history merge that drops the
-/// far-old end must still keep `hasOlderItems` true, while a merge that drops
-/// the newest tail is the only history case that sets `hasNewerItems`.
+/// Whether a merge dropped the far-old end of the window. Only the live-edge
+/// safety ceiling (`maximumItems`, applied while following latest) can drop
+/// rows, and only old ones, so `hasOlderItems` must stay true after it. No
+/// in-session merge ever drops the newest edge any more (2026-12-03): the
+/// official Code page never trims its transcript, so a return to the bottom
+/// is a pure scroll instead of a latest re-read.
 private struct V2TimelineWindowTrim {
     var droppedOlder = false
-    var droppedNewer = false
 }
 
 /// Reduces server projections without network I/O or UI state. Live projections may
@@ -37,9 +38,10 @@ private struct V2TimelineWindowTrim {
 struct V2SessionProjection {
     private(set) var data: V2SessionData
     private let maximumItems: Int
-    /// Non-nil while the reader is browsing history. Live creates outside this
-    /// window are deferred to the latest page and flagged as newer instead of
-    /// being allowed to push the anchor out.
+    /// Non-nil while the reader is browsing history. An anchored window is
+    /// never trimmed; live creates past its newest edge append as usual when
+    /// that edge is the server's newest, and are deferred only when the window
+    /// already knows it is behind (`hasNewerItems`).
     private var windowAnchor: V2TimelineWindowAnchor?
     private var eventIDs: Set<String> = []
     /// Fixed-size ring of recent durable event IDs; replacing the oldest slot
@@ -236,7 +238,8 @@ struct V2SessionProjection {
         }
         let trim = merge(page.items, history: true)
         data.hasOlderItems = page.hasMore || trim.droppedOlder
-        data.hasNewerItems = data.hasNewerItems || trim.droppedNewer
+        // An anchored merge keeps every row, so the newest edge the reader
+        // left behind is still held: `hasNewerItems` is untouched.
         // nextSeq is the server high watermark, not proof that intervening events were read.
         TimelineDiagnostics.validateOrder(
             sessionID: data.session.id, items: data.items)
@@ -326,9 +329,6 @@ struct V2SessionProjection {
             windowAnchor = heldAnchor
             let trim = merge(page.items, history: true)
             data.hasOlderItems = data.hasOlderItems || page.hasMore || trim.droppedOlder
-            // A browse window at its 10k ceiling can still drop the newest
-            // tail; the prompt must stay honest about the missing side.
-            data.hasNewerItems = data.hasNewerItems || trim.droppedNewer
         } else {
             replaceTimeline(page.items, hasMore: page.hasMore)
         }
@@ -350,8 +350,8 @@ struct V2SessionProjection {
     /// window anchor and trimmed to the idle `maximumItems`, so a snapshot
     /// landing right after a send collapsed a 498-item history view to 199 and
     /// jumped the viewport (device 2026-10-31 14:43: offset 88831 → 40145).
-    /// Keep the anchor across the replacement so the snapshot's own rows are
-    /// trimmed with the browse budget around the reader instead.
+    /// Keep the anchor across the replacement so the snapshot's rows are kept
+    /// whole around the reader (an anchored window is never trimmed).
     private mutating func applySnapshot(_ items: [V2TimelineItem]) {
         let heldAnchor = windowAnchor
         data.items = []
@@ -360,7 +360,6 @@ struct V2SessionProjection {
         windowAnchor = items.isEmpty ? nil : heldAnchor
         let trim = merge(items, history: true)
         data.hasOlderItems = trim.droppedOlder
-        data.hasNewerItems = trim.droppedNewer
         // A snapshot is the server's complete timeline: a deferred row it does
         // not carry was deleted/reset, not missed. Do not keep retrying it.
         uncoveredDeferredItem = nil
@@ -427,17 +426,17 @@ struct V2SessionProjection {
         let start = data.items.first?.orderSeq ?? 0
         let end = data.items.last?.orderSeq ?? 0
         if !data.items.isEmpty, windowAnchor != nil {
-            // While browsing history, a create outside the held window belongs
-            // to the tail the latest page restores; it must not push the
-            // reading anchor out. The newer flag keeps that page honest.
-            if item.orderSeq < start || item.orderSeq > end {
-                if item.orderSeq > end {
-                    data.hasNewerItems = true
-                    noteDeferred(item)
-                    return V2TimelineMergeOutcome(item: item, wasInserted: false,
-                                                  deferredNewer: true)
-                }
-                return nil
+            // While browsing history the window is never trimmed, so a create
+            // past the newest edge cannot push the reading anchor out. When
+            // that edge is the server's newest (no `hasNewerItems`), the row
+            // is contiguous and appends below the reader like any live row;
+            // the return to the bottom then needs no latest read. Only a
+            // window that already knows it is behind defers it.
+            if item.orderSeq < start { return nil }
+            if item.orderSeq > end, data.hasNewerItems {
+                noteDeferred(item)
+                return V2TimelineMergeOutcome(item: item, wasInserted: false,
+                                              deferredNewer: true)
             }
         } else {
             if data.hasOlderItems, item.orderSeq < start { return nil }
@@ -521,7 +520,6 @@ struct V2SessionProjection {
         // supersede rule); only rows the page does not carry are grafted back.
         let trim = merge(held, history: true)
         data.hasOlderItems = data.hasOlderItems || trim.droppedOlder
-        data.hasNewerItems = data.hasNewerItems || trim.droppedNewer
         return data.items.count - before
     }
 
@@ -540,7 +538,6 @@ struct V2SessionProjection {
         let before = data.items.count
         let trim = merge(page.items, history: true)
         data.hasOlderItems = data.hasOlderItems || page.hasMore || trim.droppedOlder
-        data.hasNewerItems = data.hasNewerItems || trim.droppedNewer
         TimelineDiagnostics.validateOrder(sessionID: data.session.id, items: data.items)
         return data.items.count - before
     }
@@ -606,9 +603,9 @@ struct V2SessionProjection {
         held.status.isActive && !incoming.status.isActive && incoming.status != .unknown
     }
 
-    /// Keeps `data.items` ordered by `(orderSeq, id)` and applies the viewport
-    /// window rule: anchored windows keep both sides of the reader, while a
-    /// latest window keeps the newest `maximumItems`.
+    /// Keeps `data.items` ordered by `(orderSeq, id)`. The window rule itself
+    /// is `applyWindow`: nothing is trimmed while browsing, and only the
+    /// far-old side beyond the safety ceiling while following latest.
     private func insertionIndex(for item: V2TimelineItem) -> Int {
         var low = 0
         var high = data.items.count
@@ -747,10 +744,11 @@ struct V2SessionProjection {
                 }
             } else {
                 if !history, anchored {
-                    if item.orderSeq < start || item.orderSeq > end {
-                        if item.orderSeq > end { data.hasNewerItems = true }
-                        continue
-                    }
+                    // Same rule as `mergeSingle`: an anchored window is never
+                    // trimmed, so a contiguous newer row appends; only a
+                    // window already behind keeps refusing it.
+                    if item.orderSeq < start { continue }
+                    if item.orderSeq > end, data.hasNewerItems { continue }
                 } else if !history, data.hasOlderItems, item.orderSeq < start {
                     continue // Recovery must not reinsert older rows outside the selected window.
                 } else if !history, data.hasNewerItems, item.orderSeq > end {
@@ -775,42 +773,28 @@ struct V2SessionProjection {
         let trim = applyWindow(to: sorted)
         if !history {
             data.hasOlderItems = data.hasOlderItems || trim.droppedOlder
-            data.hasNewerItems = data.hasNewerItems || trim.droppedNewer
         }
         return trim
     }
 
-    /// A reader browsing history must never lose the newer side. Mature
-    /// transcript UIs keep the whole loaded conversation and virtualize the
-    /// view; the idle/latest ceiling is not a reason to collapse the list
-    /// under the reader. Keep up to `browseMaximumItems` while an anchor
-    /// exists, and trim back only when the reader returns to the newest edge.
-    static let browseMaximumItems = 10_000
-
-    /// Replaces `data.items` with the bounded window and reports which side it
-    /// removed. With an anchor, the window is centred on the reader; without
-    /// one, the newest edge wins (the opening/latest rule).
+    /// The in-session window rule. The official Code page never trims its
+    /// transcript while a session is open (row derivation walks the full
+    /// count; `SessionMessageList.sourceMessages` is the whole list), and
+    /// memory is bounded by evicting whole sessions
+    /// (`V2SessionCachePolicy.maximumSessions`), not by cutting rows.
+    ///
+    /// - Anchored (the reader is paging history): keep every row. A prepend
+    ///   can never drop the newest edge, so the return to the bottom is a
+    ///   pure scroll with no latest re-read or window replacement.
+    /// - Following latest: keep every row up to `maximumItems`, a generous
+    ///   safety ceiling (`V2SessionCachePolicy.maximumTimelineItems`). Only
+    ///   past it, and only the far-OLD side, is dropped: the reader is at the
+    ///   newest edge, the dropped rows stay in the row store, and
+    ///   `hasOlderItems` brings them back by paging. The ceiling exists for
+    ///   jetsam and for the archive write, which re-encodes the whole held
+    ///   window on every coalesced save.
     private mutating func applyWindow(to sorted: [V2TimelineItem]) -> V2TimelineWindowTrim {
-        guard !sorted.isEmpty else {
-            data.items = []
-            return V2TimelineWindowTrim()
-        }
-        if let anchor = windowAnchor {
-            let browseLimit = max(maximumItems, Self.browseMaximumItems)
-            guard sorted.count > browseLimit else {
-                data.items = sorted
-                return V2TimelineWindowTrim()
-            }
-            let anchorIndex = windowAnchorIndex(in: sorted, anchor: anchor)
-            let half = browseLimit / 2
-            var lower = max(0, anchorIndex - half)
-            var upper = min(sorted.count, lower + browseLimit)
-            if upper - lower < browseLimit { lower = max(0, upper - browseLimit) }
-            data.items = Array(sorted[lower..<upper])
-            return V2TimelineWindowTrim(droppedOlder: lower > 0,
-                                        droppedNewer: upper < sorted.count)
-        }
-        guard sorted.count > maximumItems else {
+        guard windowAnchor == nil, sorted.count > maximumItems else {
             data.items = sorted
             return V2TimelineWindowTrim()
         }
@@ -819,23 +803,11 @@ struct V2SessionProjection {
     }
 
     private mutating func applyWindowTrim() {
+        // The common live insert: nothing to trim, skip the window rebuild.
+        guard windowAnchor == nil, data.items.count > maximumItems else { return }
         let trim = applyWindow(to: data.items)
         data.hasOlderItems = data.hasOlderItems || trim.droppedOlder
-        data.hasNewerItems = data.hasNewerItems || trim.droppedNewer
     }
-
-    private func windowAnchorIndex(in items: [V2TimelineItem],
-                                   anchor: V2TimelineWindowAnchor) -> Int {
-        if let itemID = anchor.itemID, let index = items.firstIndex(where: { $0.id == itemID }) {
-            return index
-        }
-        if let index = items.firstIndex(where: { $0.orderSeq >= anchor.orderSeq }) {
-            return index
-        }
-        return max(0, items.count - 1)
-    }
-
-
 
     private func item(_ key: String, in event: V2SessionEvent) throws -> V2TimelineItem {
         guard let raw = event.payload[key] else {

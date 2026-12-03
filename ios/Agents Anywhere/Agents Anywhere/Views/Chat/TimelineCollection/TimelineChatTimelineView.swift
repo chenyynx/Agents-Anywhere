@@ -884,9 +884,9 @@ final class TimelineChatBridge: ObservableObject {
         // A history load is a browsing action; a bottom follow target left
         // from an earlier state must not fight the prepend's anchor.
         controller.disarmBottom()
-        // A prepend that trims the far-newest edge bumps `windowRevision`;
-        // the opening re-assert must not pull a reader who is browsing history
-        // back to the bottom.
+        // A browsing reader owns the viewport: a later window replacement
+        // (recovery snapshot, `windowRevision` bump) must not re-assert the
+        // opening return and pull them back to the bottom.
         readerDidTakeOver()
         guard let anchor = controller.visibleAnchorRowID(),
               let before = adapter.firstRowID else {

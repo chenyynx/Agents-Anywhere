@@ -7,17 +7,25 @@ nonisolated struct V2SessionCachePolicy {
     /// limit (`LocalCachePolicy`) and the row store's per-session cap.
     /// Warm sessions in memory. The official app's in-process reference is 10
     /// (RE material; the audit lists the exact capacity as UNKNOWN), and ten
-    /// 3000-row windows already reach ~230 MB of payload for large sessions —
-    /// twenty was too much now that each window is capped at 3000 rows.
+    /// 3000-row openings already reach ~230 MB of payload for large sessions —
+    /// twenty was too much. This, not a row cap, bounds memory across sessions.
     var maximumSessions = 10
-    /// Kept rows per session. 3000 covers the measured multi-thousand-event
-    /// sessions (`sess_qosxGz-dnnK4jw`: 2575 items / 23 MB payload) while the
-    /// opening byte budget bounds the decoded memory.
-    var maximumTimelineItems = 3000
-    /// Restore the same window the app keeps resident. Reading only 300 of
-    /// the rows the session was holding made a re-opened session look like it
-    /// had lost its loaded history (pp 2026-11-05: switching away and back
-    /// re-loaded pages the disk already had).
+    /// Safety ceiling on rows held by one open session while it follows the
+    /// live edge; never applied while the reader browses history (see
+    /// `V2SessionProjection.applyWindow`). It is not a window size: in-session
+    /// paging keeps every loaded row, like the official Code page, so a
+    /// return to the bottom never re-reads. Opening from disk is bounded
+    /// separately (`openingWindow` / `openingByteBudget`), and memory across
+    /// sessions by `maximumSessions`. 20 000 rows is ~7x the measured heavy
+    /// session (`sess_qosxGz-dnnK4jw`: 2575 items / 23 MB payload); past it
+    /// only the far-old side is dropped, to keep one runaway session (days
+    /// of streaming, or a very deep read-back) from jetsam and from an
+    /// archive save that re-encodes the whole window every 2.5 s.
+    var maximumTimelineItems = 20_000
+    /// Rows restored from the local store when a session opens. Reading only
+    /// 300 made a re-opened session look like it had lost its loaded history
+    /// (pp 2026-11-05: switching away and back re-loaded pages the disk
+    /// already had). Older rows page in from disk on demand.
     static let defaultOpeningWindow = 3000
     /// Rows read from the local store when a session opens.
     var openingWindow = Self.defaultOpeningWindow
@@ -909,8 +917,8 @@ final class V2SessionRepository {
     /// Applies the store's newest page when it reaches the held window's end.
     /// Returns nil when the disk page cannot stand in for a latest read.
     ///
-    /// `>=`, not `>`: browsing history keeps both sides of the reader
-    /// (V2SessionProjection.browseMaximumItems), so the projection's last
+    /// `>=`, not `>`: browsing history keeps every loaded row
+    /// (V2SessionProjection.applyWindow), so the projection's last
     /// row can already be the store's newest row. Requiring a strictly
     /// newer local row sent that equal-end case to the network and made
     /// the return-to-bottom block on it (and hang when the read was held).

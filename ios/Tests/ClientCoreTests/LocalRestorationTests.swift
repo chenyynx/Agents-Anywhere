@@ -71,12 +71,16 @@ import Testing
         #expect(restored.session(id: "session").draft == "Keep my draft")
         restored.reset(); first.reset(); await store.close(removing: true)
     }
-    /// The product opens a session with the same number of rows it is allowed
-    /// to keep resident; restoring less made a re-opened session look like it
-    /// had lost its loaded history (pp 2026-11-05).
-    @Test func productOpeningWindowMatchesTheResidentCap() {
+    /// The disk opening stays bounded (newest 3000 rows / 64 MB) while the
+    /// in-session ceiling is far above it: paging never trims, so the live
+    /// safety ceiling must never be the thing that cuts an opening
+    /// (2026-12-03).
+    @Test func productOpeningWindowStaysBoundedBelowTheLiveCeiling() {
         let policy = V2SessionCachePolicy()
-        #expect(policy.openingWindow == policy.maximumTimelineItems)
+        #expect(policy.openingWindow == 3000)
+        #expect(policy.openingByteBudget == 64 * 1024 * 1024)
+        #expect(policy.maximumSessions == 10)
+        #expect(policy.maximumTimelineItems > policy.openingWindow)
     }
 
     @Test func dbRestoreReadsTheOpeningWindowAndReportsLocalOlder() async throws {

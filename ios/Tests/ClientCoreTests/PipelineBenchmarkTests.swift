@@ -88,9 +88,9 @@ import Testing
                 anchorOrderSeq: anchorOrder)
             let elapsed = clock.now - start
             print("BENCH historyWindow recent=\(recentCount) older=\(olderCount) merge=\(milliseconds(elapsed))ms rows=\(projection.data.items.count)")
-            // Browsing keeps both sides past the idle window; the merge is
-            // bounded by the browse budget, not the latest-page ceiling.
-            #expect(projection.data.items.count <= V2SessionProjection.browseMaximumItems)
+            // Browsing keeps every loaded row: the 1000-row opening window
+            // plus the whole older page, nothing trimmed on either side.
+            #expect(projection.data.items.count == min(recentCount, 1000) + olderCount)
             #expect(projection.data.items.contains { $0.orderSeq == anchorOrder })
         }
     }

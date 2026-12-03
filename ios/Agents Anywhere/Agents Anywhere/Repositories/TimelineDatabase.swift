@@ -27,6 +27,10 @@ nonisolated struct TimelineSnapshot: Sendable {
     /// Rows the window proved deleted (absent inside the span it covers).
     /// Removed in the same transaction as the upsert.
     var deletedRowIDs: [String] = []
+    /// When the user last opened the session (seconds since 1970), or nil
+    /// when the writer does not know. Stored as the max of the old and new
+    /// value; a new row without one starts at `lastAccess`.
+    var lastOpened: Double? = nil
 }
 
 nonisolated struct TimelineMeta: Sendable {
@@ -120,6 +124,15 @@ nonisolated final class TimelineDatabase {
                 table.column("value", .text).notNull()
             }
         }
+        migrator.registerMigration("v3_last_opened") { db in
+            // Whole-session eviction orders by when the user last opened a
+            // session, not by when a save last touched it. Existing rows
+            // start from their last access.
+            try db.alter(table: "session_meta") { table in
+                table.add(column: "last_opened", .double).notNull().defaults(to: 0)
+            }
+            try db.execute(sql: "UPDATE session_meta SET last_opened = last_access")
+        }
         return migrator
     }
 
@@ -180,10 +193,12 @@ nonisolated final class TimelineDatabase {
         try db.execute(sql: """
             INSERT INTO session_meta
                 (session_id, cursor, has_older, has_newer,
-                 excludes_agent_children, last_access, pinned, cache_bytes, state_blob)
+                 excludes_agent_children, last_access, pinned, cache_bytes, state_blob,
+                 last_opened)
             VALUES
                 (:sessionID, :cursor, :hasOlder, :hasNewer,
-                 :excludesAgentChildren, :lastAccess, :pinned, :cacheBytes, :stateBlob)
+                 :excludesAgentChildren, :lastAccess, :pinned, :cacheBytes, :stateBlob,
+                 COALESCE(:lastOpened, :lastAccess))
             ON CONFLICT(session_id) DO UPDATE SET
                 cursor = excluded.cursor,
                 has_older = excluded.has_older,
@@ -192,7 +207,9 @@ nonisolated final class TimelineDatabase {
                 last_access = excluded.last_access,
                 pinned = excluded.pinned,
                 cache_bytes = excluded.cache_bytes,
-                state_blob = excluded.state_blob
+                state_blob = excluded.state_blob,
+                last_opened = MAX(session_meta.last_opened,
+                                  COALESCE(:lastOpened, session_meta.last_opened))
             """, arguments: [
                 "sessionID": snapshot.sessionID,
                 "cursor": snapshot.cursor,
@@ -203,6 +220,7 @@ nonisolated final class TimelineDatabase {
                 "pinned": snapshot.pinned,
                 "cacheBytes": snapshot.cacheBytes,
                 "stateBlob": snapshot.stateBlob,
+                "lastOpened": snapshot.lastOpened,
             ])
     }
 
@@ -310,6 +328,25 @@ nonisolated final class TimelineDatabase {
         }
     }
 
+    /// Records that the user opened the session. Only ever moves forward,
+    /// and never touches `last_access` (the JSON-vs-database freshness check
+    /// reads that one).
+    func markOpened(sessionID: String, at timestamp: Double) throws {
+        try pool.write { db in
+            try db.execute(sql: """
+                UPDATE session_meta SET last_opened = MAX(last_opened, ?) WHERE session_id = ?
+                """, arguments: [timestamp, sessionID])
+        }
+    }
+
+    func lastOpened(sessionID: String) throws -> Double? {
+        try pool.read { db in
+            try Double.fetchOne(db, sql: """
+                SELECT last_opened FROM session_meta WHERE session_id = ?
+                """, arguments: [sessionID])
+        }
+    }
+
     func touch(sessionID: String, at timestamp: Double) throws {
         try pool.write { db in
             try db.execute(sql: """
@@ -344,28 +381,47 @@ nonisolated final class TimelineDatabase {
         }
     }
 
-    /// Evicts whole unpinned sessions from least-recently-used to most
-    /// recent until the byte budget fits. There is no per-session row cap: a
-    /// session is cached whole or not at all, so its oldest pages never
-    /// silently vanish from disk while the window still says they exist.
-    /// Returns the session IDs whose rows were evicted so the caller can
-    /// remove their legacy JSON cache too.
+    /// `evict(toFit:protecting:)` with nothing protected by the caller.
     func trim(to limitBytes: Int64) throws -> [String] {
+        try evict(toFit: limitBytes, protecting: [])
+    }
+
+    /// Evicts whole sessions, the one opened longest ago first (falling back
+    /// to the last access for a session never marked opened), until the byte
+    /// budget fits. There is no per-session row cap: a session is cached
+    /// whole or not at all, so its oldest pages never silently vanish from
+    /// disk while the window still says they exist.
+    ///
+    /// Never evicted: pinned sessions, the `protected` ids (open, streaming,
+    /// dirty or loading sessions the caller knows about), and sessions whose
+    /// saved state holds user work — a draft, draft attachments, a pending or
+    /// a queued send — whose attachment previews eviction would strip.
+    /// Eviction drops rows, SubAgent activity and previews; the metadata
+    /// (drafts, queue, notification state) stays. Returns the evicted ids.
+    func evict(toFit limitBytes: Int64, protecting protected: Set<String>) throws -> [String] {
         try pool.write { db in
             var total = try Int64.fetchOne(db, sql: """
                 SELECT COALESCE(SUM(cache_bytes), 0) FROM session_meta
                 """) ?? 0
             guard total > limitBytes else { return [] }
+            // Ids and sizes only: the state blobs are read one at a time for
+            // the sessions actually considered.
             let candidates = try Row.fetchAll(db, sql: """
                 SELECT session_id, cache_bytes FROM session_meta
                 WHERE pinned = 0 AND cache_bytes > 0
-                ORDER BY last_access ASC
+                ORDER BY CASE WHEN last_opened > 0 THEN last_opened ELSE last_access END ASC,
+                         last_access ASC, session_id ASC
                 """)
             var evicted: [String] = []
             for row in candidates {
                 guard total > limitBytes else { break }
                 let id: String = row["session_id"]
                 let bytes: Int64 = row["cache_bytes"]
+                guard !protected.contains(id) else { continue }
+                let state = try Data.fetchOne(db, sql: """
+                    SELECT state_blob FROM session_meta WHERE session_id = ?
+                    """, arguments: [id])
+                if let state, Self.holdsUserWork(state) { continue }
                 try Self.stripCacheableState(db, sessionID: id)
                 try db.execute(sql: "DELETE FROM timeline_items WHERE session_id = ?",
                                arguments: [id])
@@ -381,6 +437,26 @@ nonisolated final class TimelineDatabase {
             }
             return evicted
         }
+    }
+
+    /// The fields of a saved `V2SessionArchive` that carry user work. Every
+    /// one is optional here so a blob that predates a field (or is not an
+    /// archive at all) decodes as "no user work".
+    private nonisolated struct UserWorkProbe: Decodable {
+        let draft: String?
+        let draftAttachments: [JSONValue]?
+        let pending: [JSONValue]?
+        let queued: [JSONValue]?
+    }
+
+    static func holdsUserWork(_ state: Data) -> Bool {
+        guard let probe = try? JSONDecoder().decode(UserWorkProbe.self, from: state) else {
+            return false
+        }
+        return !(probe.draft ?? "").isEmpty
+            || !(probe.draftAttachments ?? []).isEmpty
+            || !(probe.pending ?? []).isEmpty
+            || !(probe.queued ?? []).isEmpty
     }
 
     /// Drops cached rows, activity and previews while keeping drafts, queued

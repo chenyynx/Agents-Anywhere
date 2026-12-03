@@ -319,6 +319,9 @@ nonisolated struct V2SessionSave {
     /// The store generation the caller's persisted-row marks belong to; nil
     /// means it has none (a new or renamed entry), which forces a full write.
     let baseGeneration: Int?
+    /// When the user last opened the session in this process (seconds
+    /// since 1970), stored as the max with the saved value.
+    var lastOpened: Double? = nil
 }
 
 /// What a row-diff save wrote. `generation` is the store's row generation

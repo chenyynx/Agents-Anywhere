@@ -1,4 +1,5 @@
 import Foundation
+import GRDB
 import Testing
 @testable import ClientCore
 
@@ -67,14 +68,121 @@ import Testing
     }
 
     private func cacheSnapshot(sessionID: String, pinned: Bool,
-                               lastAccess: Double, cacheBytes: Int64) -> TimelineSnapshot {
+                               lastAccess: Double, cacheBytes: Int64,
+                               lastOpened: Double? = nil,
+                               state: String = "state") -> TimelineSnapshot {
         TimelineSnapshot(
             sessionID: sessionID, cursor: "seq:1", hasOlderItems: false,
             hasNewerItems: false, excludesAgentChildren: false, pinned: pinned,
             lastAccess: lastAccess, cacheBytes: cacheBytes,
-            stateBlob: Data("state".utf8),
+            stateBlob: Data(state.utf8),
             rows: [TimelineRow(id: "item-\(sessionID)", orderSeq: 1, updatedSeq: 1,
-                               payload: Data(repeating: 0x78, count: 100))])
+                               payload: Data(repeating: 0x78, count: 100))],
+            lastOpened: lastOpened)
+    }
+
+    /// Whole sessions go oldest-opened first (a session never marked opened
+    /// falls back to its last access), and only until the budget fits.
+    /// Pinned and caller-protected sessions and every kind of saved user
+    /// work — a draft, draft attachments, a pending or a queued send — stay.
+    @Test func evictionFollowsLastOpenedAndKeepsEveryExemption() throws {
+        let path = temporaryPath()
+        let database = try TimelineDatabase(path: path.path)
+        defer { try? database.close() }
+        let sessions: [(id: String, lastAccess: Double, lastOpened: Double?, pinned: Bool, state: String)] = [
+            ("recentlySaved", 100, 1, false, "{}"),
+            ("neverOpened", 2, nil, false, "{}"),
+            ("openedLater", 1, 5, false, "{}"),
+            ("emptyWork", 100, 0.3, false, #"{"draft":"","pending":[],"queued":null}"#),
+            ("pinned", 100, 0.1, true, "{}"),
+            ("protected", 100, 0.1, false, "{}"),
+            ("draft", 100, 0.1, false, #"{"draft":"keep me"}"#),
+            ("attachments", 100, 0.1, false, #"{"draft":"","draftAttachments":[{"id":"a"}]}"#),
+            ("pending", 100, 0.1, false, #"{"pending":[{"id":"p"}]}"#),
+            ("queued", 100, 0.1, false, #"{"queued":[{"id":"q"}]}"#),
+        ]
+        for session in sessions {
+            try database.replace(cacheSnapshot(sessionID: session.id, pinned: session.pinned,
+                                               lastAccess: session.lastAccess, cacheBytes: 100,
+                                               lastOpened: session.lastOpened, state: session.state))
+        }
+        #expect(try database.cacheUsage().bytes == 1_000)
+
+        let first = try database.evict(toFit: 850, protecting: ["protected"])
+        #expect(first == ["emptyWork", "recentlySaved"])
+        #expect(try database.cacheUsage().bytes == 800)
+
+        let second = try database.evict(toFit: 0, protecting: ["protected"])
+        #expect(second == ["neverOpened", "openedLater"])
+        for kept in ["pinned", "protected", "draft", "attachments", "pending", "queued"] {
+            #expect(try database.rowCount(sessionID: kept) == 1, "\(kept) must keep its rows")
+        }
+        // An evicted session keeps its metadata row.
+        #expect(try database.read(sessionID: "recentlySaved", limit: 10) != nil)
+    }
+
+    @Test func userWorkProbeReadsARealArchive() throws {
+        let probe = repository(transport: TestHTTPTransport())
+        let data = V2SessionData(snapshot: try snapshot(items: [try itemObject()]))
+        let session = probe.session(id: "session")
+        let idle = try JSONEncoder().encode(V2SessionArchive(data: data, model: session).withoutItems())
+        #expect(!TimelineDatabase.holdsUserWork(idle))
+        session.draft = "draft"
+        let drafted = try JSONEncoder().encode(V2SessionArchive(data: data, model: session).withoutItems())
+        #expect(TimelineDatabase.holdsUserWork(drafted))
+        session.draft = ""
+        session.stage(.init(id: "client", content: "pending", attachmentIDs: []))
+        let pending = try JSONEncoder().encode(V2SessionArchive(data: data, model: session).withoutItems())
+        #expect(TimelineDatabase.holdsUserWork(pending))
+        #expect(!TimelineDatabase.holdsUserWork(Data("not json".utf8)))
+        probe.reset()
+    }
+
+    @Test func lastOpenedOnlyMovesForward() throws {
+        let path = temporaryPath()
+        let database = try TimelineDatabase(path: path.path)
+        defer { try? database.close() }
+        try database.upsert(cacheSnapshot(sessionID: "s", pinned: false, lastAccess: 1,
+                                          cacheBytes: 100, lastOpened: 5))
+        #expect(try database.lastOpened(sessionID: "s") == 5)
+        try database.markOpened(sessionID: "s", at: 3)
+        #expect(try database.lastOpened(sessionID: "s") == 5)
+        try database.markOpened(sessionID: "s", at: 7)
+        #expect(try database.lastOpened(sessionID: "s") == 7)
+        // A save without an open time, or with an older one, keeps it.
+        try database.upsert(cacheSnapshot(sessionID: "s", pinned: false, lastAccess: 50,
+                                          cacheBytes: 100))
+        try database.upsert(cacheSnapshot(sessionID: "s", pinned: false, lastAccess: 51,
+                                          cacheBytes: 100, lastOpened: 6))
+        #expect(try database.lastOpened(sessionID: "s") == 7)
+        try database.upsert(cacheSnapshot(sessionID: "s", pinned: false, lastAccess: 52,
+                                          cacheBytes: 100, lastOpened: 9))
+        #expect(try database.lastOpened(sessionID: "s") == 9)
+        // A new row without an open time starts at its last access.
+        try database.upsert(cacheSnapshot(sessionID: "t", pinned: false, lastAccess: 4,
+                                          cacheBytes: 100))
+        #expect(try database.lastOpened(sessionID: "t") == 4)
+    }
+
+    /// A database created before v3 gets `last_opened` backfilled from
+    /// `last_access` on its first open.
+    @Test func v3MigrationBackfillsLastOpenedFromLastAccess() throws {
+        let path = temporaryPath()
+        do {
+            let database = try TimelineDatabase(path: path.path)
+            try database.replace(cacheSnapshot(sessionID: "old", pinned: false,
+                                               lastAccess: 42, cacheBytes: 100))
+            // Roll the file back to its v2 shape.
+            try database.pool.write { db in
+                try db.execute(sql: "ALTER TABLE session_meta DROP COLUMN last_opened")
+                try db.execute(sql: "DELETE FROM grdb_migrations WHERE identifier = 'v3_last_opened'")
+            }
+            try database.close()
+        }
+        let migrated = try TimelineDatabase(path: path.path)
+        defer { try? migrated.close() }
+        #expect(try migrated.lastOpened(sessionID: "old") == 42)
+        #expect(try migrated.rowCount(sessionID: "old") == 1)
     }
 
     @Test func trimEvictsLeastRecentlyUsedUnpinnedSessions() throws {

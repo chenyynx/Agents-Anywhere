@@ -71,20 +71,21 @@ import Testing
     }
 
     /// The row store is the only on-disk home: an evicted session keeps its
-    /// metadata (draft, queue) in the database, and no JSON file is written
-    /// for it — neither on save nor on eviction.
+    /// metadata in the database, and no JSON file is written for it —
+    /// neither on save nor on eviction. A session with a saved draft is not
+    /// evicted at all.
     @Test func trimKeepsEvictedMetadataInTheDatabaseAndWritesNoJSON() async throws {
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("aa-cache-trim-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: url) }
         let store = V2LocalStore(directory: url, timelineDatabaseEnabled: true)
         let probe = repository(transport: TestHTTPTransport())
-        for id in ["a", "b"] {
+        for id in ["a", "b", "drafted"] {
             let data = V2SessionData(snapshot: try snapshot(id: id, items: (1...5).map {
                 try itemObject(id: "\(id)-\($0)", sessionID: id, order: $0)
             }))
             let session = probe.session(id: id)
-            session.draft = "draft \(id)"
+            if id == "drafted" { session.draft = "keep my draft" }
             await store.saveSession(V2SessionArchive(data: data, model: session))
         }
         func jsonFiles() throws -> [String] {
@@ -96,14 +97,15 @@ import Testing
         let evicted = await store.trimCache(to: 0)
         #expect(Set(evicted) == Set(["a", "b"]))
         #expect(try jsonFiles().isEmpty)
-        let usage = await store.cacheUsage()
-        #expect(usage.bytes == 0)
         for id in ["a", "b"] {
             let restored = await store.restoreSession(id)
             #expect(restored?.items.isEmpty == true)
             #expect(restored?.archive.hasOlderItems == true)
-            #expect(restored?.archive.draft == "draft \(id)")
+            #expect(restored?.archive.session.id == id)
         }
+        let drafted = await store.restoreSession("drafted")
+        #expect(drafted?.items.count == 5)
+        #expect(drafted?.archive.draft == "keep my draft")
 
         probe.reset()
         await store.close(removing: true)

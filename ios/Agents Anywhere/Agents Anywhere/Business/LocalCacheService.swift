@@ -9,10 +9,15 @@ final class LocalCacheService {
     /// (`AttachmentImageCache.defaultByteLimit`), not part of the session
     /// cache limit, but shown on the cache page and cleared with it.
     private let images: AttachmentImageCache?
+    /// Enforcing a new limit goes through the repository when there is one,
+    /// so open, running and dirty sessions are never evicted from under it.
+    private weak var sessions: V2SessionRepository?
 
-    init(store: V2LocalStore, images: AttachmentImageCache? = nil) {
+    init(store: V2LocalStore, images: AttachmentImageCache? = nil,
+         sessions: V2SessionRepository? = nil) {
         self.store = store
         self.images = images
+        self.sessions = sessions
     }
 
     func usage() async -> LocalCacheUsage {
@@ -35,6 +40,7 @@ final class LocalCacheService {
     /// Persists the choice, then enforces it immediately.
     func setLimit(_ limit: LocalCacheLimit) async -> LocalCacheUsage {
         LocalCachePolicy.set(limit)
+        if let sessions, let usage = await sessions.enforceCacheLimit() { return usage }
         return await store.enforceCacheLimit()
     }
 

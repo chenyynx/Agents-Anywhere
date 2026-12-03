@@ -308,6 +308,7 @@ final class V2SessionRepository {
         let signpost = PerfSignpost.begin("session.open")
         defer { PerfSignpost.end("session.open", signpost) }
         let entry = entry(for: sessionId)
+        markOpened(entry)
         let cachedProjection = entry.projection
         ClientDiagnosticsLog.shared.record(
             kind: "session.open",
@@ -702,7 +703,8 @@ final class V2SessionRepository {
         archive.acknowledgedNotifications = entry.acknowledgedNotifications.isEmpty ? nil : entry.acknowledgedNotifications
         let prepared = PreparedSave(
             request: V2SessionSave(archive: archive, changedRows: changed,
-                                   deletedRowIDs: deleted, baseGeneration: base),
+                                   deletedRowIDs: deleted, baseGeneration: base,
+                                   lastOpened: entry.lastOpenedAt?.timeIntervalSince1970),
             stamps: stamps, changedIDs: changed.map(\.id), deletedIDs: deleted,
             savedID: entry.id, hadUserWork: entry.userWorkDirty, dirtySince: entry.dirtySince)
         entry.isDirty = false
@@ -750,6 +752,44 @@ final class V2SessionRepository {
         // A reopen of this session must read the store after this write, or
         // it would restore the state the write is about to replace.
         leavingSaves[id] = (token, write)
+    }
+
+    /// The user opened the session: it moves to the back of the eviction
+    /// order. A session the store does not hold yet gets the time with its
+    /// first save.
+    private func markOpened(_ entry: Entry) {
+        let openedAt = now()
+        entry.lastOpenedAt = openedAt
+        guard let localStore else { return }
+        let id = entry.id
+        Task { await localStore.markOpened(id, at: openedAt) }
+    }
+
+    /// Sessions whose rows the cache limit must not evict now: open
+    /// (observed), streaming, carrying local work or unsaved changes, or
+    /// with a read in flight (a restore, history or latest paging).
+    private func cacheProtectedSessionIDs() -> Set<V2SessionID> {
+        Set(entries.values.filter { entry in
+            !entry.observers.isEmpty || isStreaming(entry) || entry.isDirty
+                || entry.model.hasLocalWork || entry.loadTask != nil
+                || entry.localReadTask != nil || entry.historyTask != nil
+                || entry.latestRefreshTask != nil || entry.latestFillTask != nil
+                || entry.recoveryTask != nil
+        }.map(\.id))
+    }
+
+    /// Enforces the cache limit by whole-session eviction, oldest opened
+    /// first, never touching a protected session (see
+    /// `cacheProtectedSessionIDs`) or `extra` (the launch selection). Runs
+    /// behind any queued save, so a write that is about to land is never
+    /// raced. `limitBytes` overrides the user's setting (tests).
+    @discardableResult
+    func enforceCacheLimit(protecting extra: Set<V2SessionID> = [],
+                           limitBytes: Int64? = nil) async -> LocalCacheUsage? {
+        guard let localStore else { return nil }
+        await flushTail?.value
+        let protected = cacheProtectedSessionIDs().union(extra.map { resolvedID($0) })
+        return await localStore.enforceCacheLimit(protecting: protected, limitBytes: limitBytes)
     }
 
     /// Records rows that came straight from the row store (a restore, a
@@ -3005,6 +3045,9 @@ private final class Entry {
     var persistedGeneration: Int?
     /// Whether the last emit saw a turn in flight (turn-end checkpoint).
     var wasTurnInFlight = false
+    /// When the user last opened this session in this process (eviction
+    /// order; see `V2LocalStore.markOpened`).
+    var lastOpenedAt: Date?
     var emitScheduled = false
     var localReadTask: Task<V2SessionRestore?, Never>?
     var projection: V2SessionProjection?

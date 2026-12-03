@@ -24,7 +24,6 @@ actor V2LocalStore {
     private let timelineDatabaseEnabled: Bool
     private var timelineDatabase: TimelineDatabase?
     private var didOpenTimelineDatabase = false
-    private var lastTrimCheck = Date.distantPast
     /// Per-session counter bumped whenever the store drops a session's rows
     /// on its own (eviction, clear, removal). A row-diff save names the
     /// generation its persisted-row marks belong to; a mismatch means rows
@@ -308,12 +307,13 @@ actor V2LocalStore {
         retiredLegacyJSON.insert(id)
     }
 
-    /// Trims the row store to `limitBytes` and removes the legacy JSON cache of
-    /// every evicted session so it cannot resurrect the rows on the next open.
+    /// Evicts whole sessions until the row store fits `limitBytes` (see
+    /// `TimelineDatabase.evict`) and removes the legacy JSON cache of every
+    /// evicted session so it cannot resurrect the rows on the next open.
     @discardableResult
-    func trimCache(to limitBytes: Int64) -> [String] {
+    func trimCache(to limitBytes: Int64, protecting protected: Set<String> = []) -> [String] {
         guard let database = timelineStore(),
-              let evicted = try? database.trim(to: limitBytes) else { return [] }
+              let evicted = try? database.evict(toFit: limitBytes, protecting: protected) else { return [] }
         retireDroppedRows(evicted)
         return evicted
     }
@@ -337,24 +337,23 @@ actor V2LocalStore {
         return cacheUsage()
     }
 
-    /// Apply the current user setting now (Settings changed the limit) and
-    /// return the resulting usage. `unlimited` resolves against free disk.
-    func enforceCacheLimit() -> LocalCacheUsage {
-        let limit = LocalCachePolicy.effectiveLimit(freeBytes: Self.freeDiskBytes())
-        trimCache(to: max(0, limit - legacyJSONBytes()))
+    /// Enforces the user's cache limit (Automatic resolves against free
+    /// disk) by whole-session eviction and returns the resulting usage.
+    /// Runs at launch, on entering the background and when Settings changes
+    /// the limit — never on the save path. `limitBytes` overrides the
+    /// setting (tests). The image cache is a separate budget.
+    @discardableResult
+    func enforceCacheLimit(protecting protected: Set<String> = [],
+                           limitBytes: Int64? = nil) -> LocalCacheUsage {
+        let limit = limitBytes ?? LocalCachePolicy.effectiveLimit(freeBytes: Self.freeDiskBytes())
+        trimCache(to: max(0, limit - legacyJSONBytes()), protecting: protected)
         return cacheUsage()
     }
 
-    /// Cheap, throttled budget check after a save. The user-facing setting is
-    /// read here; `unlimited` still resolves to the device safety line.
-    func trimIfNeeded() {
-        guard let database = timelineStore() else { return }
-        let now = Date()
-        guard now.timeIntervalSince(lastTrimCheck) >= 30 else { return }
-        lastTrimCheck = now
-        let limit = LocalCachePolicy.effectiveLimit(freeBytes: Self.freeDiskBytes())
-        let evicted = (try? database.trim(to: max(0, limit - legacyJSONBytes()))) ?? []
-        retireDroppedRows(evicted)
+    /// Records that the user opened the session (eviction order).
+    func markOpened(_ id: String, at date: Date) {
+        guard valid, let database = timelineStore() else { return }
+        try? database.markOpened(sessionID: id, at: date.timeIntervalSince1970)
     }
 
     private static func freeDiskBytes() -> Int64? {
@@ -422,10 +421,11 @@ actor V2LocalStore {
         if let database = timelineStore() {
             let generation = rowGeneration(id)
             let full = save.baseGeneration != generation
-            let snapshot = full
+            var snapshot = full
                 ? archive.timelineSnapshot()
                 : archive.deltaTimelineSnapshot(changedRows: save.changedRows,
                                                 deletedRowIDs: save.deletedRowIDs)
+            snapshot.lastOpened = save.lastOpened
             do { try database.upsert(snapshot) }
             catch {
                 Self.log.error("timeline row-diff write failed: \(String(describing: error), privacy: .public)")

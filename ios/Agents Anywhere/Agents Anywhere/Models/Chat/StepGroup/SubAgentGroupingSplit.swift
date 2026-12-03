@@ -54,8 +54,15 @@ nonisolated enum SubAgentGroupingSplit {
         case let .stepGroup(_, rowIDs):
             // Two step groups back to back: only a declared turn change splits
             // them (or an Agent card boundary).
-            let before = rowIDs.last.flatMap { byID[$0] }?.turnId ?? "nil"
-            let after = firstRowID.flatMap { byID[$0] }?.turnId ?? "nil"
+            let last = rowIDs.last.flatMap { byID[$0] }
+            let next = firstRowID.flatMap { byID[$0] }
+            let parentBefore = last?.raw["content"]?["parentItemId"]?.stringValue
+            let parentAfter = next?.raw["content"]?["parentItemId"]?.stringValue
+            if let parentBefore, let parentAfter, parentBefore != parentAfter {
+                return "parent:\(short(parentBefore))>\(short(parentAfter))"
+            }
+            let before = last?.turnId ?? "nil"
+            let after = next?.turnId ?? "nil"
             return "turn:\(short(before))>\(short(after))"
         }
     }
@@ -69,7 +76,8 @@ nonisolated enum SubAgentGroupingSplit {
     static func detail(_ report: Report, rows: Int) -> [String: String] {
         var counts: [String: Int] = [:]
         for reason in report.reasons {
-            let key = reason.hasPrefix("turn:") ? "turn" : reason
+            let key = reason.hasPrefix("turn:") ? "turn"
+                : reason.hasPrefix("parent:") ? "parent" : reason
             counts[key, default: 0] += 1
         }
         return [

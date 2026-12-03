@@ -9,8 +9,9 @@ private func child(_ id: String, _ order: Int, seq: Int? = nil,
                    kind: String = "command", type: String = "tool",
                    role: String? = nil, text: String? = nil,
                    status: String = "done",
-                   turn: String? = nil) throws -> V2TimelineItem {
-    var content: [String: Any] = ["kind": kind, "parentItemId": "card"]
+                   turn: String? = nil,
+                   parent: String = "card") throws -> V2TimelineItem {
+    var content: [String: Any] = ["kind": kind, "parentItemId": parent]
     if let text { content["text"] = text }
     var object: [String: Any] = [
         "id": id, "sessionId": "s", "type": type, "status": status,
@@ -57,6 +58,31 @@ struct SubAgentTranscriptMemoTests {
 
         let split = group(items)
         #expect(split.count == 3)
+    }
+
+    /// A SendMessage resume hangs its rows off the SendMessage call; the
+    /// panel merges both lineages, and the two runs stay two groups.
+    @Test func aResumedRunStartsItsOwnGroup() throws {
+        let items = [
+            try child("r1", 1, kind: "reasoning", type: "reasoning", turn: "A"),
+            try child("t1", 2, turn: "A"),
+            try child("r2", 3, kind: "reasoning", type: "reasoning", turn: "B", parent: "resume"),
+            try child("t2", 4, turn: "B", parent: "resume"),
+        ]
+        let panel = TimelineChatGrouping.units(items: items, profile: .generic,
+                                               interactionTargets: [],
+                                               excludesSubAgentChildren: false,
+                                               splitsOnTurnChange: false)
+        #expect(panel.count == 2)
+        let report = SubAgentGroupingSplit.report(units: panel, items: items)
+        #expect(report.reasons == ["parent:card>resume"])
+    }
+
+    @Test func aWholesaleReplacementCountsHeldRowsThatMoved() throws {
+        let old = [try child("a", 1), try child("b", 2), try child("c", 3)]
+        let new = [try child("a", 1), try child("b", 5), try child("d", 6)]
+        #expect(TimelineMoveCounter.movedCount(from: old, to: new) == 1)
+        #expect(TimelineMoveCounter.movedCount(from: [], to: new) == 0)
     }
 
     @Test func unchangedRowsReuseTheUnits() throws {

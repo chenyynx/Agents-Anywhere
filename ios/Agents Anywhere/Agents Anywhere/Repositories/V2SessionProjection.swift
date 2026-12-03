@@ -354,6 +354,8 @@ struct V2SessionProjection {
     /// whole around the reader (an anchored window is never trimmed).
     private mutating func applySnapshot(_ items: [V2TimelineItem]) {
         let heldAnchor = windowAnchor
+        let previous = data.items
+        defer { TimelineMoveCounter.bump(by: TimelineMoveCounter.movedCount(from: previous, to: data.items)) }
         data.items = []
         data.hasNewerItems = false
         data.hasOlderItems = false
@@ -389,6 +391,8 @@ struct V2SessionProjection {
 
     private mutating func replaceTimeline(_ items: [V2TimelineItem], hasMore: Bool) {
         windowAnchor = nil
+        let previous = data.items
+        defer { TimelineMoveCounter.bump(by: TimelineMoveCounter.movedCount(from: previous, to: data.items)) }
         data.items = []
         data.hasNewerItems = false
         data.hasOlderItems = hasMore
@@ -477,6 +481,7 @@ struct V2SessionProjection {
             let held = result[index]
             guard held.isDeferred, let row = complete[held.id],
                   row.supersedes(held) else { continue }
+            if row.orderSeq != held.orderSeq { TimelineMoveCounter.bump() }
             result[index] = row
             grafted += 1
         }

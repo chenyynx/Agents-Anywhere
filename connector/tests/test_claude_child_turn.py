@@ -95,3 +95,40 @@ def test_parent_cycle_terminates():
     child = _row("c", turn="turn_c", parent="a")
     fixed = with_parent_turn(child, {"a": a, "b": b}.get)
     assert fixed.turn_id in {"turn_a", "turn_b"}
+
+
+def test_a_card_published_after_its_children_rekeys_them_live():
+    import asyncio
+
+    from connector.runtimes.claude.notifications.timeline_activity import (
+        ClaudeTimelineActivityHandler,
+    )
+    from connector.runtimes.claude.sessions.cache import ClaudeSessionStore
+
+    sent: list[RuntimeTimelineItem] = []
+
+    class Host:
+        async def timeline_item_upsert(self, item):
+            sent.append(item)
+
+    store = ClaudeSessionStore({})
+    store.ensure("s")
+    handler = ClaudeTimelineActivityHandler(host=Host(), session_store=store)
+
+    from dataclasses import replace
+
+    card = replace(
+        _row("card", turn="turn_dispatch"),
+        content={"kind": "agent_call", "toolName": "Agent"},
+    )
+
+    async def run():
+        await handler.timeline_item_upsert(_row("c1", turn="turn_newer", parent="card"))
+        await handler.timeline_item_upsert(card)
+        # An unchanged card upsert re-keys nothing more.
+        await handler.timeline_item_upsert(card)
+
+    asyncio.run(run())
+    assert [row.id for row in sent] == ["c1", "card", "c1", "card"]
+    assert sent[2].turn_id == "turn_dispatch"
+    assert store.get("s").timeline_items["c1"].turn_id == "turn_dispatch"

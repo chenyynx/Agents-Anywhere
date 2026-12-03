@@ -409,7 +409,10 @@ nonisolated enum TimelineChatGrouping {
     ///   turn when the user sends while the sub-agent runs (pp 2026-12-04,
     ///   prod: card fc1db8999400 rows 2723/2724 carried the main turn
     ///   `…3064ca27` between `…8758dd0` neighbours, so one run drew as three
-    ///   step groups, subagent.units why=turn×2).
+    ///   step groups, subagent.units why=turn×2). With it off a change of
+    ///   `content.parentItemId` closes the run instead: a resumed task's rows
+    ///   hang off its SendMessage call, so the dispatch run and the resumed
+    ///   run stay two groups in the panel's merged lineage.
     static func units(items: [V2TimelineItem],
                       profile: CodeRuntimeProfile,
                       interactionTargets: Set<String>,
@@ -424,6 +427,7 @@ nonisolated enum TimelineChatGrouping {
         var messageRows: [V2TimelineItem] = []
         var consumed: Set<String> = []
         var currentTurnID: V2TurnID? = startingTurnID
+        var currentParentID: String?
         let standalone = standaloneTargets ?? interactionTargets
 
         func flushSteps() {
@@ -465,6 +469,11 @@ nonisolated enum TimelineChatGrouping {
                 flushAll()
                 units.append(.standalone(rowID: item.id))
                 continue
+            }
+            if !splitsOnTurnChange,
+               let parent = TimelineText.first(item.raw["content"]?["parentItemId"]) {
+                if let currentParentID, currentParentID != parent { flushAll() }
+                currentParentID = parent
             }
             if splitsOnTurnChange, let declared = item.turnId {
                 // An Agent card joins the step run it was dispatched from even

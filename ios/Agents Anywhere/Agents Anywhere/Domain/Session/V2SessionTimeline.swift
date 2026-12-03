@@ -27,6 +27,18 @@ nonisolated struct V2SessionTimelinePage: Decodable, Hashable {
     /// repository must not confuse the two when deciding whether the
     /// open-time repair can ever help.
     var deferredActivity: Bool? = nil
+    /// The server's echo of `pageBy` (v2.51+): `"turn"` when this page was
+    /// cut at turn starts, `"rows"` when the request did not qualify, `nil`
+    /// from a server that predates the parameter.
+    var pageBy: String? = nil
+    /// `pageBy=turn` only: a single turn larger than one page; this page is
+    /// that turn's newest rows and the next read (cursor = first row)
+    /// completes it.
+    var turnPartial = false
+    /// `pageBy=turn` only: the oldest returned turn's start `orderSeq`.
+    var firstTurnStartSeq: Int? = nil
+
+    var pagedByTurn: Bool { pageBy == "turn" }
 }
 
 extension V2SessionTimelinePage {
@@ -45,6 +57,9 @@ extension V2SessionTimelinePage {
         serverTime = try container.decodeIfPresent(String.self, forKey: .serverTime)
         excludesAgentChildren = try container.decodeIfPresent(Bool.self, forKey: .excludesAgentChildren) ?? false
         deferredActivity = try container.decodeIfPresent(Bool.self, forKey: .deferredActivity)
+        pageBy = try container.decodeIfPresent(String.self, forKey: .pageBy)
+        turnPartial = try container.decodeIfPresent(Bool.self, forKey: .turnPartial) ?? false
+        firstTurnStartSeq = try container.decodeIfPresent(Int.self, forKey: .firstTurnStartSeq)
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -55,6 +70,9 @@ extension V2SessionTimelinePage {
         case serverTime
         case excludesAgentChildren
         case deferredActivity
+        case pageBy
+        case turnPartial
+        case firstTurnStartSeq
     }
 }
 

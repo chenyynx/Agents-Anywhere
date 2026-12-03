@@ -16,6 +16,10 @@ nonisolated enum V2TurnBoundary {
     /// four pages of 200 rows cover them, and a longer run still splits, with
     /// `TimelineStepGroupIdentity` keeping its row stable when the rest lands.
     static let maximumExtraPages = 3
+    /// Turns per `pageBy=turn` history read. The server caps one page at
+    /// 3000 rows by dropping whole turns, and the client window holds 3000
+    /// rows, so a modest count keeps a prepend well under the window.
+    static let turnsPerPage = 8
 
     /// True when the window's oldest main-line row cannot be the tail of a
     /// step run that continues in older history.

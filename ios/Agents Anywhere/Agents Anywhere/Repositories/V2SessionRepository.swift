@@ -684,10 +684,13 @@ final class V2SessionRepository {
                         // The same range the disk page covered (it may span
                         // several pages to reach the turn's start), within the
                         // service's 1...500 page bound.
-                        let page = try await detail.loadOlderItems(
-                            sessionId: sessionId, beforeOrderSeq: before,
-                            limit: min(500, max(pageLimit, local.items.count)),
-                            excludeAgentChildren: data.windowExcludesAgentChildren)
+                        // Turn-complete like the plain network read below, so
+                        // the refetched range is never cut inside a step run
+                        // (the old `min(500, …)` read truncated an extended
+                        // disk page; adversarial review #4, 2026-12-03).
+                        let page = try await turnCompleteNetworkPage(
+                            sessionID: sessionId, before: before,
+                            limit: min(500, max(pageLimit, local.items.count)))
                         try requireCurrent(entry, version: version)
                         entry.projection?.applyHistory(page, anchorOrderSeq: anchorOrderSeq)
                         if let first = entry.projection?.data.items.first?.orderSeq {
@@ -760,14 +763,34 @@ final class V2SessionRepository {
         return page
     }
 
-    /// The network page for `loadOlder`, extended the same way. The server
-    /// pages by order only, so each extra read is the page before the
-    /// previous one; the merged page keeps the newest read's cursor facts and
-    /// the oldest read's `hasMore`.
+    /// The network page for `loadOlder`. A server with `pageBy=turn`
+    /// (v2.51+) cuts the page at turn starts itself, so the page is used as
+    /// is: one read, no extension. A single turn larger than one server page
+    /// comes back as its newest rows (`turnPartial`); the next `loadOlder`
+    /// (cursor = this page's first row) completes it, with no extra UI.
+    /// An older server ignores `pageBy` and answers the `limit` page; that
+    /// page is extended the client-side way: each extra read is the page
+    /// before the previous one, and the merged page keeps the newest read's
+    /// cursor facts and the oldest read's `hasMore`.
     private func turnCompleteNetworkPage(sessionID: V2SessionID, before: Int,
                                          limit: Int) async throws -> V2SessionTimelinePage {
-        var page = try await detail.loadOlderItems(sessionId: sessionID, beforeOrderSeq: before,
-            limit: limit, excludeAgentChildren: true, deferActivity: true)
+        var page = try await detail.loadOlderTurns(sessionId: sessionID, beforeOrderSeq: before,
+            turns: V2TurnBoundary.turnsPerPage, fallbackLimit: limit)
+        if page.pagedByTurn {
+            ClientDiagnosticsLog.shared.record(
+                kind: "timeline.history.turnComplete",
+                sessionID: sessionID,
+                detail: [
+                    "source": "server",
+                    "extraPages": "0",
+                    "rows": String(page.items.count),
+                    "partial": page.turnPartial ? "1" : "0",
+                    "hasMore": page.hasMore ? "1" : "0",
+                    "clean": V2TurnBoundary.edgeKeepsStepRunsWhole(page.items) ? "1" : "0",
+                ],
+                dedupe: false)
+            return page
+        }
         var extra = 0
         while extra < V2TurnBoundary.maximumExtraPages, page.hasMore,
               !V2TurnBoundary.edgeKeepsStepRunsWhole(page.items),

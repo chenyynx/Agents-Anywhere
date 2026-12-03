@@ -24,6 +24,17 @@ protocol V2SessionAPIProtocol {
         excludeAgentChildren: Bool,
         deferActivity: Bool
     ) async throws -> V2SessionTimelinePage
+    /// A history page cut at turn starts (`pageBy=turn`, server v2.51+): the
+    /// newest `turns` whole turns below the cursor, so a step run is never
+    /// split across pages. A server without the feature ignores the two
+    /// parameters and answers a plain `limit` page with no `pageBy` echo;
+    /// the caller reads `page.pagedByTurn` to tell the two apart.
+    func timelineHistoryByTurn(
+        sessionId: V2SessionID,
+        beforeOrderSeq: Int,
+        turns: Int,
+        fallbackLimit: Int
+    ) async throws -> V2SessionTimelinePage
     /// One row's full payload, addressed by id. Exists because a deferred
     /// window carries summary rows: this read replaces one summary in place.
     /// 404 means the row does not exist (or the caller has no access to it).
@@ -37,6 +48,21 @@ protocol V2SessionAPIProtocol {
         beforeOrderSeq: Int?,
         limit: Int
     ) async throws -> V2SessionTimelinePage
+}
+
+extension V2SessionAPIProtocol {
+    /// Test doubles and older conformers answer the plain page, which is
+    /// exactly what a server without `pageBy=turn` does.
+    func timelineHistoryByTurn(
+        sessionId: V2SessionID,
+        beforeOrderSeq: Int,
+        turns: Int,
+        fallbackLimit: Int
+    ) async throws -> V2SessionTimelinePage {
+        try await timelineHistory(
+            sessionId: sessionId, beforeOrderSeq: beforeOrderSeq, limit: fallbackLimit,
+            excludeAgentChildren: true, deferActivity: true)
+    }
 }
 
 struct V2SessionAPI: V2SessionAPIProtocol {
@@ -144,6 +170,23 @@ struct V2SessionAPI: V2SessionAPIProtocol {
         )
     }
 
+    func timelineHistoryByTurn(
+        sessionId: V2SessionID,
+        beforeOrderSeq: Int,
+        turns: Int,
+        fallbackLimit: Int
+    ) async throws -> V2SessionTimelinePage {
+        try await timeline(
+            sessionId: sessionId,
+            mode: .history,
+            beforeOrderSeq: beforeOrderSeq,
+            limit: fallbackLimit,
+            excludeAgentChildren: true,
+            deferActivity: true,
+            turns: turns
+        )
+    }
+
     func timelineItem(sessionId: V2SessionID, itemId: V2TimelineItemID) async throws -> V2TimelineItem {
         let path = "/sessions/\(sessionId.v2URLPathComponentEncoded)/timeline/items/\(itemId.v2URLPathComponentEncoded)"
         return try await transport.send(HTTPRequest<EmptyRequestBody, V2TimelineItem>(method: .get, path: path))
@@ -193,7 +236,8 @@ struct V2SessionAPI: V2SessionAPIProtocol {
         limit: Int,
         excludeAgentChildren: Bool? = nil,
         deferActivity: Bool? = nil,
-        parentItemId: String? = nil
+        parentItemId: String? = nil,
+        turns: Int? = nil
     ) async throws -> V2SessionTimelinePage {
         var queryItems = [
             URLQueryItem(name: "mode", value: mode.rawValue),
@@ -219,6 +263,13 @@ struct V2SessionAPI: V2SessionAPIProtocol {
         // carry rows that need a second read to be complete.
         if let deferActivity {
             queryItems.append(URLQueryItem(name: "deferActivity", value: String(deferActivity)))
+        }
+        // Turn-aligned pages: only honored by the server together with
+        // excludeAgentChildren + deferActivity on latest/history; `limit`
+        // stays in the query for a server that predates the parameter.
+        if let turns {
+            queryItems.append(URLQueryItem(name: "pageBy", value: "turn"))
+            queryItems.append(URLQueryItem(name: "turns", value: String(turns)))
         }
         let request = HTTPRequest<EmptyRequestBody, V2SessionTimelinePage>(
             method: .get,

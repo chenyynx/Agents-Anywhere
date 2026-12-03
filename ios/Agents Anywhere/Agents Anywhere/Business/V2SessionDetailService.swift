@@ -40,6 +40,19 @@ struct V2SessionDetailService {
         )
     }
 
+    /// `pageBy=turn` history read; see `V2SessionAPIProtocol.timelineHistoryByTurn`.
+    func loadOlderTurns(
+        sessionId: V2SessionID,
+        beforeOrderSeq: Int,
+        turns: Int,
+        fallbackLimit: Int
+    ) async throws -> V2SessionTimelinePage {
+        try validatePageSize(fallbackLimit)
+        return try await sessionAPI.timelineHistoryByTurn(
+            sessionId: sessionId, beforeOrderSeq: beforeOrderSeq,
+            turns: turns, fallbackLimit: fallbackLimit)
+    }
+
     func latestItems(
         sessionId: V2SessionID,
         limit: Int = 100,

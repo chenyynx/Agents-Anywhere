@@ -123,7 +123,7 @@ import Testing
 
     @Test func userWorkProbeReadsARealArchive() throws {
         let probe = repository(transport: TestHTTPTransport())
-        let data = V2SessionData(snapshot: try snapshot(items: [try itemObject()]))
+        let data = V2SessionData(snapshot: try ClientCoreTests.snapshot(items: [try itemObject()]))
         let session = probe.session(id: "session")
         let idle = try JSONEncoder().encode(V2SessionArchive(data: data, model: session).withoutItems())
         #expect(!TimelineDatabase.holdsUserWork(idle))

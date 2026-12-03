@@ -112,7 +112,7 @@ import Testing
         let database = try TimelineDatabase(path: url.appendingPathComponent("timeline.sqlite").path)
         defer { try? database.close() }
 
-        try database.pool.write { db in
+        try await database.pool.write { db in
             for (name, event) in [("fail_meta_insert", "INSERT"), ("fail_meta_update", "UPDATE")] {
                 try db.execute(sql: """
                     CREATE TRIGGER \(name) BEFORE \(event) ON session_meta
@@ -130,7 +130,7 @@ import Testing
             .restoreSession("session")
         #expect(fallback?.archive.draft == "survives a failed write")
 
-        try database.pool.write { db in
+        try await database.pool.write { db in
             try db.execute(sql: "DROP TRIGGER fail_meta_insert")
             try db.execute(sql: "DROP TRIGGER fail_meta_update")
         }

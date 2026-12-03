@@ -954,6 +954,9 @@ final class TimelineCollectionController: UIViewController {
                     "scrolling": isScrollMoving ? "1" : "0",
                 ],
                 dedupe: false)
+            // A blank that outlived 200 ms with nothing moving is frozen
+            // until the reader scrolls (b1939): repair it now.
+            if !isScrollMoving { scheduleBlankViewportCheck("blank") }
             return
         }
         // Still young: look again once it is old enough to count, even if
@@ -2725,12 +2728,36 @@ final class TimelineCollectionController: UIViewController {
     }
 
     private func checkBlankViewport(_ source: String) {
+        if source == "blank", isViewLoaded, collectionView != nil {
+            // The probe saw a frozen hole; say which gate keeps the repair
+            // from running so the next log names it.
+            var gates: [String] = []
+            if navigationSuspended { gates.append("suspended") }
+            if isPerformingSnapshot { gates.append("snapshot") }
+            if isHistoryPrependActive { gates.append("prepend") }
+            if phase.userIsScrolling { gates.append("scrolling") }
+            if phase.phase == .animating { gates.append("animating") }
+            if !gates.isEmpty {
+                ClientDiagnosticsLog.shared.record(
+                    kind: "timeline.viewport.blank", sessionID: diagnosticSessionID,
+                    detail: ["source": source, "skipped": gates.joined(separator: ",")],
+                    severity: "warn", dedupe: false)
+            }
+        }
         guard isViewLoaded, let collectionView, collectionView.window != nil,
               !navigationSuspended, !isPerformingSnapshot, !isHistoryPrependActive,
               !phase.userIsScrolling, phase.phase != .animating,
               currentItems.count > 1,
-              layout.contentHeight > collectionView.bounds.height,
-              collectionView.indexPathsForVisibleItems.isEmpty else { return }
+              layout.contentHeight > collectionView.bounds.height else { return }
+        // b1939 (user 2026-12-03 10:02): after a back-to-top history page the
+        // anchor row and everything under it had no cell — one prepended row
+        // on screen, a ~536 pt hole, frozen until the reader scrolled. The
+        // old guard only fired with zero visible items, so the one cell above
+        // the anchor kept it from ever running. A hole of a third of the
+        // band is a blank too.
+        let before = visibleCoverage()
+        let emptyBefore = collectionView.indexPathsForVisibleItems.isEmpty
+        guard emptyBefore || before.hole.largest >= max(120, before.band / 3) else { return }
         var detail: [String: String] = [
             "source": source,
             "off": String(Int(collectionView.contentOffset.y.rounded())),
@@ -2740,17 +2767,74 @@ final class TimelineCollectionController: UIViewController {
             "insetTop": String(Int(collectionView.adjustedContentInset.top.rounded())),
             "items": String(currentItems.count),
         ]
+        // Root-cause hints: does the layout know rows for the band (then the
+        // collection view never materialized them) or not (stale layout)?
+        let band = CGRect(x: 0, y: collectionView.contentOffset.y,
+                          width: collectionView.bounds.width,
+                          height: collectionView.bounds.height)
+        detail["holeBefore"] = String(Int(before.hole.largest.rounded()))
+        detail["holeYBefore"] = String(Int((before.hole.largestStart - collectionView.contentOffset.y).rounded()))
+        detail["cellsBefore"] = String(before.cells)
+        detail["hiddenBefore"] = String(before.hidden)
+        detail["undrawnBefore"] = String(before.undrawn)
+        detail["attrsInBand"] = String(layout.layoutAttributesForElements(in: band)?.count ?? -1)
+        detail["indexPathsBefore"] = String(collectionView.indexPathsForVisibleItems.count)
         collectionView.collectionViewLayout.invalidateLayout()
         collectionView.layoutIfNeeded()
+        var after = visibleCoverage()
+        if after.hole.largest >= TimelineBlankCoverage.minimumHole {
+            // A cell that is on screen but bound to the wrong item (or none)
+            // draws nothing; rebind through the data source.
+            syncVisibleCellFrames(forceHosted: true, layoutNow: true)
+            after = visibleCoverage()
+            detail["rebind"] = "1"
+        }
+        detail["holeAfter"] = String(Int(after.hole.largest.rounded()))
+        detail["cellsAfter"] = String(after.cells)
         if !collectionView.indexPathsForVisibleItems.isEmpty {
-            detail["recovered"] = "layout"
-        } else {
+            detail["recovered"] = after.hole.largest < TimelineBlankCoverage.minimumHole
+                ? "layout" : "partial"
+        } else if emptyBefore {
             detail["recovered"] = "bottom"
             requestBottom(animated: false, forced: true, source: "blank-recover")
+        } else {
+            detail["recovered"] = "none"
         }
         ClientDiagnosticsLog.shared.record(
             kind: "timeline.viewport.blank", sessionID: diagnosticSessionID,
             detail: detail, severity: "warn", dedupe: false)
+    }
+
+    /// The visible band's coverage by drawn cells — shared by the
+    /// `timeline.blank` probe and the blank-viewport recovery.
+    private func visibleCoverage() -> (hole: TimelineBlankCoverage.Hole, band: CGFloat,
+                                       cells: Int, hidden: Int, undrawn: Int) {
+        guard let collectionView else {
+            return (TimelineBlankCoverage.Hole(total: 0, largest: 0, largestStart: 0), 0, 0, 0, 0)
+        }
+        let inset = collectionView.adjustedContentInset
+        let offsetY = collectionView.contentOffset.y
+        let contentH = layout.contentHeight
+        let visibleMinY = max(0, offsetY + inset.top)
+        let visibleMaxY = min(contentH, offsetY + collectionView.bounds.height - inset.bottom)
+        var covered: [(minY: CGFloat, maxY: CGFloat)] = []
+        var cells = 0, hidden = 0, undrawn = 0
+        for cell in collectionView.visibleCells {
+            guard !cell.isHidden && cell.alpha > 0.01 else { hidden += 1; continue }
+            cells += 1
+            let host = cell.contentView
+            let drawn = cell.contentConfiguration != nil
+                && !host.isHidden && host.alpha > 0.01
+                && host.bounds.height >= 1 && host.bounds.width >= 1
+            if drawn || cell.frame.height < 8 {
+                covered.append((cell.frame.minY, cell.frame.maxY))
+            } else {
+                undrawn += 1
+            }
+        }
+        let hole = TimelineBlankCoverage.hole(visibleMinY: visibleMinY,
+                                              visibleMaxY: visibleMaxY, covered: covered)
+        return (hole, max(0, visibleMaxY - visibleMinY), cells, hidden, undrawn)
     }
 
     /// Applies the reports parked while a programmatic return owned the

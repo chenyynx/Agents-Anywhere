@@ -764,7 +764,7 @@ final class V2SessionRepository {
     }
 
     /// The network page for `loadOlder`. A server with `pageBy=turn`
-    /// (v2.51+) cuts the page at turn starts itself, so the page is used as
+    /// (schema v2_52+) cuts the page at turn starts itself, so the page is used as
     /// is: one read, no extension. A single turn larger than one server page
     /// comes back as its newest rows (`turnPartial`); the next `loadOlder`
     /// (cursor = this page's first row) completes it, with no extra UI.

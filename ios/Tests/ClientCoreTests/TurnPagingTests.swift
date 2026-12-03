@@ -2,7 +2,7 @@ import Foundation
 import Testing
 @testable import ClientCore
 
-/// `pageBy=turn` (server v2.51+): history reads ask for whole turns; a page
+/// `pageBy=turn` (server schema v2_52+): history reads ask for whole turns; a page
 /// the server cut at turn starts is applied as is, and a server that ignores
 /// the parameter keeps the client-side turn-complete extension.
 @Suite @MainActor struct TurnPagingTests {

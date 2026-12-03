@@ -27,7 +27,7 @@ nonisolated struct V2SessionTimelinePage: Decodable, Hashable {
     /// repository must not confuse the two when deciding whether the
     /// open-time repair can ever help.
     var deferredActivity: Bool? = nil
-    /// The server's echo of `pageBy` (v2.51+): `"turn"` when this page was
+    /// The server's echo of `pageBy` (schema v2_52+): `"turn"` when this page was
     /// cut at turn starts, `"rows"` when the request did not qualify, `nil`
     /// from a server that predates the parameter.
     var pageBy: String? = nil

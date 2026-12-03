@@ -24,7 +24,7 @@ protocol V2SessionAPIProtocol {
         excludeAgentChildren: Bool,
         deferActivity: Bool
     ) async throws -> V2SessionTimelinePage
-    /// A history page cut at turn starts (`pageBy=turn`, server v2.51+): the
+    /// A history page cut at turn starts (`pageBy=turn`, server schema v2_52+): the
     /// newest `turns` whole turns below the cursor, so a step run is never
     /// split across pages. A server without the feature ignores the two
     /// parameters and answers a plain `limit` page with no `pageBy` echo;

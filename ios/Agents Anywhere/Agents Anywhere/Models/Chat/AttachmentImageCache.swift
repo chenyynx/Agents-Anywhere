@@ -153,6 +153,16 @@ final class AttachmentImageCache {
     /// Total bytes currently held. Used by tests and diagnostics.
     func totalBytes() -> Int { diskFiles().reduce(0) { $0 + $1.bytes } }
 
+    /// Bytes held under `directory`, for the Settings cache page. Static and
+    /// nonisolated so the directory scan can run off the main actor.
+    nonisolated static func diskBytes(in directory: URL) -> Int64 {
+        guard let urls = try? FileManager.default.contentsOfDirectory(
+            at: directory, includingPropertiesForKeys: [.fileSizeKey]) else { return 0 }
+        return urls.reduce(Int64(0)) { total, url in
+            total + Int64((try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
+        }
+    }
+
     /// Drops every cached original. Called when the account is invalidated or
     /// signed out, so one member's images can never surface for another.
     func clear() {

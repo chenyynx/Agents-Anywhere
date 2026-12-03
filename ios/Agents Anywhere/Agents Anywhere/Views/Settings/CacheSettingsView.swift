@@ -7,6 +7,7 @@ struct CacheSettingsView: View {
     @Environment(AppState.self) private var appState
     @Environment(\.colorScheme) private var colorScheme
     @State private var usage: LocalCacheUsage?
+    @State private var imageBytes: Int64?
     @State private var limit = LocalCachePolicy.current
     @State private var freeBytes: Int64?
     @State private var confirmsClear = false
@@ -31,6 +32,12 @@ struct CacheSettingsView: View {
         return min(1, max(0, Double(usage.bytes) / Double(budget)))
     }
 
+    private var imageUsageText: String {
+        guard let imageBytes else { return "—" }
+        let ceiling = service?.imageByteLimit ?? Int64(AttachmentImageCache.defaultByteLimit)
+        return "\(LocalCachePolicy.formatted(imageBytes)) / \(LocalCachePolicy.formatted(ceiling))"
+    }
+
     private var limitSelection: Binding<String> {
         Binding(
             get: { String(limit.rawValue) },
@@ -43,7 +50,7 @@ struct CacheSettingsView: View {
 
     var body: some View {
         SettingsScreen(title: String(localized: "Cache")) {
-            SettingsSection(footer: String(localized: "Cached message rows, SubAgent activity and attachment previews.")) {
+            SettingsSection(footer: String(localized: "Sessions: cached message rows, SubAgent activity and attachment previews. Images: full-size attachment images you opened, kept separately up to 512 MB and not counted in the limit.")) {
                 SettingsRowContainer(verticalPadding: 14) {
                     VStack(alignment: .leading, spacing: 10) {
                         HStack(spacing: 8) {
@@ -62,6 +69,21 @@ struct CacheSettingsView: View {
                                 .font(SettingsStyle.text(13))
                                 .foregroundStyle(SettingsStyle.secondary(colorScheme))
                         }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                // These rows have no icon column, so the hairline starts
+                // at the row padding.
+                SettingsRowDivider(leading: SettingsStyle.rowPadding)
+                SettingsRowContainer(verticalPadding: 14) {
+                    HStack(spacing: 8) {
+                        Text(String(localized: "Image cache"))
+                            .font(SettingsStyle.text(16))
+                            .foregroundStyle(SettingsStyle.ink(colorScheme))
+                        Spacer(minLength: 8)
+                        Text(imageUsageText)
+                            .font(SettingsStyle.text(16))
+                            .foregroundStyle(SettingsStyle.secondary(colorScheme))
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -108,7 +130,7 @@ struct CacheSettingsView: View {
             }
             Button(String(localized: "Cancel"), role: .cancel) {}
         } message: {
-            Text(String(localized: "This removes cached message rows, SubAgent activity and attachment previews. Drafts and queued messages stay."))
+            Text(String(localized: "This removes cached message rows, SubAgent activity, attachment previews and cached images. Drafts and queued messages stay."))
         }
     }
 
@@ -118,6 +140,7 @@ struct CacheSettingsView: View {
         }.value
         guard let service else { return }
         usage = await service.usage()
+        imageBytes = await service.imageUsage()
     }
 
     private func choose(_ option: LocalCacheLimit) {
@@ -135,6 +158,7 @@ struct CacheSettingsView: View {
         isWorking = true
         let before = usage
         usage = await service.clearCache()
+        imageBytes = await service.imageUsage()
         isWorking = false
         ClientDiagnosticsLog.shared.record(
             kind: "cache.clear",

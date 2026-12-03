@@ -58,7 +58,10 @@ final class V2ClientServices {
         localStore = V2LocalStore(directory: cacheDirectory,
                                   maximumSessions: policy.maximumSessions,
                                   timelineDatabaseEnabled: LocalTimelineStore.appEnabled)
-        localCache = LocalCacheService(store: localStore)
+        // The image cache is its own fixed 512 MB LRU; the cache page shows
+        // its usage beside the session cache and clears both.
+        attachmentImageCache = AttachmentImageCache()
+        localCache = LocalCacheService(store: localStore, images: attachmentImageCache)
         sessionPreparation = V2SessionPreparationService(connectorAPI: api.connectors)
         account = V2AccountService(accountAPI: api.account)
         dashboard = V2DashboardService(
@@ -80,7 +83,6 @@ final class V2ClientServices {
         )
         sessionCreation = V2SessionCreationService(sessionAPI: api.sessions)
         attachments = V2AttachmentService(attachmentAPI: api.attachments, transport: api.transport)
-        attachmentImageCache = AttachmentImageCache()
         attachmentImageLoader = AttachmentImageLoader(cache: attachmentImageCache, service: attachments)
         interactions = V2RuntimeInteractionService(runtimeAPI: api.runtime)
         sessionRepository = V2SessionRepository(scope: scope, detail: sessionDetail, interactions: interactions, policy: policy, localStore: localStore)

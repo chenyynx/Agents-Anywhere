@@ -27,6 +27,28 @@ import Testing
         await store.close(removing: true)
     }
 
+    /// The image originals are their own fixed-size cache: shown on the cache
+    /// page and cleared by "Clear cache" together with the session rows.
+    @Test func clearCacheAlsoClearsTheImageCache() async throws {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("aa-cache-images-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let images = AttachmentImageCache(directory: url.appendingPathComponent("images"))
+        let key = AttachmentImageCache.Key(source: .sha256, value: "abc",
+                                           digest: AttachmentImageCache.digest("abc"))
+        images.store(Data(repeating: 0x41, count: 4_096), for: key, fileExtension: "png")
+        let store = V2LocalStore(directory: url.appendingPathComponent("store"),
+                                 timelineDatabaseEnabled: true)
+        let service = LocalCacheService(store: store, images: images)
+        #expect(service.imageByteLimit == Int64(AttachmentImageCache.defaultByteLimit))
+        #expect(await service.imageUsage() == 4_096)
+
+        _ = await service.clearCache()
+        #expect(await service.imageUsage() == 0)
+        #expect(!images.contains(key))
+        await store.close(removing: true)
+    }
+
     @Test func pinnedSessionsSurviveTheBudgetTrim() async throws {
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("aa-cache-pin-\(UUID().uuidString)", isDirectory: true)

@@ -956,7 +956,7 @@ final class TimelineCollectionController: UIViewController {
                 dedupe: false)
             // A blank that outlived 200 ms with nothing moving is frozen
             // until the reader scrolls (b1939): repair it now.
-            if !isScrollMoving { scheduleBlankViewportCheck("blank") }
+            if !isScrollMoving { rematerializeVisibleBand("blank") }
             return
         }
         // Still young: look again once it is old enough to count, even if
@@ -1764,6 +1764,10 @@ final class TimelineCollectionController: UIViewController {
                 self.anchorDriver?.enforceReadingPlacement()
                 self.endHistoryPaging()
                 self.beginHistoryAnchorSettling()
+                // The placement above moved the offset inside this update;
+                // UIKit materialized cells for the update's rect, not the
+                // reader's. Lay the final band out now.
+                self.rematerializeVisibleBand("historyPlace")
             }
             self.publishViewport()
             if self.layout.insertionOwedIsSettled {
@@ -1800,8 +1804,12 @@ final class TimelineCollectionController: UIViewController {
                     DispatchQueue.main.async {
                         guard controller.isViewLoaded,
                               !controller.navigationSuspended else { return }
-                        controller.collectionView.layoutIfNeeded()
-                        controller.syncVisibleCellFrames(forceHosted: true, layoutNow: true)
+                        // `layoutIfNeeded` alone was a no-op here: the offset
+                        // moved inside UIKit's update, whose own layout pass
+                        // consumed the dirty flag against the update's rect,
+                        // so nothing was pending and the band stayed without
+                        // cells until the reader scrolled (b1939 2026-12-03).
+                        controller.rematerializeVisibleBand("applyAsync")
                     }
                 }
             }
@@ -2805,6 +2813,37 @@ final class TimelineCollectionController: UIViewController {
             detail: detail, severity: "warn", dedupe: false)
     }
 
+    /// Make UIKit build cells for the band the reader is looking at now. A
+    /// content-offset write inside a snapshot update (history placement,
+    /// window fill) leaves UICollectionView's visible cells keyed to the
+    /// update's rect and nothing marked dirty, so a later `layoutIfNeeded`
+    /// does nothing — the frozen blank under a freshly loaded page. Mark
+    /// layout dirty first; if a hole is still there the layout's per-rect
+    /// answer is stale, so rebuild it. Never moves the offset, so it is safe
+    /// during history settling.
+    func rematerializeVisibleBand(_ reason: String) {
+        guard isViewLoaded, let collectionView, collectionView.window != nil,
+              !navigationSuspended, !isPerformingSnapshot,
+              currentItems.count > 1 else { return }
+        collectionView.setNeedsLayout()
+        collectionView.layoutIfNeeded()
+        let before = visibleCoverage()
+        guard before.hole.largest >= max(120, before.band / 3) else { return }
+        collectionView.collectionViewLayout.invalidateLayout()
+        collectionView.layoutIfNeeded()
+        syncVisibleCellFrames(forceHosted: true, layoutNow: true)
+        let after = visibleCoverage()
+        ClientDiagnosticsLog.shared.record(
+            kind: "timeline.viewport.rematerialize", sessionID: diagnosticSessionID,
+            detail: ["reason": reason,
+                     "off": String(Int(collectionView.contentOffset.y.rounded())),
+                     "holeBefore": String(Int(before.hole.largest.rounded())),
+                     "holeAfter": String(Int(after.hole.largest.rounded())),
+                     "cellsBefore": String(before.cells),
+                     "cellsAfter": String(after.cells)],
+            severity: "warn", dedupe: false)
+    }
+
     /// The visible band's coverage by drawn cells — shared by the
     /// `timeline.blank` probe and the blank-viewport recovery.
     private func visibleCoverage() -> (hole: TimelineBlankCoverage.Hole, band: CGFloat,
@@ -3709,6 +3748,7 @@ final class TimelineCollectionController: UIViewController {
         historyAnchorOrderSeq = nil
         historyAnchorOffsetIntoRow = 0
         historyAnchorSuccessor = nil
+        rematerializeVisibleBand("historySettle")
         scheduleBlankViewportCheck("historySettle")
         closeHistoryPageCycle()
     }

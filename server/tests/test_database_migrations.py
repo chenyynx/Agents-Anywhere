@@ -1014,9 +1014,37 @@ def test_unversioned_runtime_schema_is_classified_by_actual_columns(tmp_path,
     )
 
 
-def test_current_schema_version_is_v2_50() -> None:
-    assert CURRENT_SCHEMA_REVISION == "v2_50"
-    assert CURRENT_SCHEMA_VERSION == "2.50"
+def test_current_schema_version_is_v2_51() -> None:
+    assert CURRENT_SCHEMA_REVISION == "v2_51"
+    assert CURRENT_SCHEMA_VERSION == "2.51"
+
+
+def test_v2_51_adds_the_partial_turn_boundary_index(fresh_database_url) -> None:
+    url = fresh_database_url
+    upgrade_database(db_url=url, revision="v2_51")
+    engine = create_engine(_sync_url(url))
+    try:
+        with engine.connect() as connection:
+            definition = connection.execute(
+                text(
+                    "SELECT indexdef FROM pg_indexes "
+                    "WHERE indexname = 'idx_timeline_items_session_turn_boundary'"
+                )
+            ).scalar_one()
+        assert "(session_id, type, order_seq)" in definition
+        assert "parent_item_id IS NULL" in definition
+        assert "turn.start" in definition and "'user'" in definition
+    finally:
+        engine.dispose()
+
+    command.downgrade(_alembic_config(url), "v2_50")
+    engine = create_engine(_sync_url(url))
+    try:
+        assert "idx_timeline_items_session_turn_boundary" not in {
+            index["name"] for index in inspect(engine).get_indexes("timeline_items")
+        }
+    finally:
+        engine.dispose()
 
 
 def test_v2_50_adds_a_nullable_latest_turn_id(fresh_database_url) -> None:

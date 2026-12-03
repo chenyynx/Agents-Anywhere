@@ -78,6 +78,10 @@ from agent_server.services.usage_events import UsageRecorder
 from agent_server.services.usage_maintenance import UsageMaintenanceLoop
 from agent_server.services.workspace import WorkspaceServiceError
 
+#: Server features a client may probe on ``GET /health``. ``timeline.pageByTurn``:
+#: the session timeline honors ``pageBy=turn`` (turn-aligned pages).
+SERVER_FEATURES = ("timeline.pageByTurn",)
+
 CONNECTOR_PRESENCE_SWEEP_SECONDS = 5
 
 
@@ -415,8 +419,15 @@ def create_app(
 
     @app.get(f"{API_V2_PREFIX}/health")
     @app.get(f"{API_V2_PREFIX}/health/live")
-    def health() -> dict[str, str]:
-        return {"status": "ok", "version": app.version, "serverTime": utc_now()}
+    def health() -> dict[str, object]:
+        return {
+            "status": "ok",
+            "version": app.version,
+            "serverTime": utc_now(),
+            # Additive server feature flags a client can probe once instead
+            # of inferring them from a version number.
+            "features": list(SERVER_FEATURES),
+        }
 
     @app.get(f"{API_V2_PREFIX}/health/ready")
     async def readiness() -> JSONResponse:

@@ -61,3 +61,46 @@ event types; the Server projects them to `session.refetch_required` and
   omitted for a large removal. Do not treat an unknown `deleted` key as an error.
 
 `refetch` wins over every other signal in the same envelope.
+
+## Turn-aligned timeline pages (`pageBy=turn`)
+
+`GET /sessions/{id}/timeline` (`ProtocolTimelineResponse`) is not one of the
+generated artifacts above; this section is its contract for turn paging.
+
+Request (opt-in; without `pageBy` the response is byte-for-byte the existing
+one and carries none of the fields below):
+
+- `pageBy` — `rows` (existing row-count paging) or `turn`.
+- `turns` — whole turns per page, default `20`, `1..100`. `limit` is unused
+  when turn paging applies.
+
+`pageBy=turn` applies only to `mode=latest|history` with
+`excludeAgentChildren=true` and `deferActivity=true`; any other combination
+runs the row reader and echoes `pageBy: "rows"`.
+
+A turn starts at a main (non-child) `turn.start` row, or at a main user
+message (`type=message`, `role=user`) that no `turn.start` encloses — stored
+history without markers is delimited by user messages. A page is every main
+row with `start <= orderSeq < beforeOrderSeq` (`latest`: no upper bound), where
+`start` is the `turns`-th turn start below the cursor; with fewer turn starts
+the page reaches the first row of the session. A cursor inside a turn
+therefore completes that turn. Hidden `turn.start` / `turn.end` rows are never
+returned. Rows are served like a deferred window (`deferredActivity: true`).
+Too many rows (server cap) or bytes (the snapshot byte budget) drop whole
+turns, oldest first.
+
+Response fields (all optional, present only when `pageBy` was sent):
+
+- `pageBy` — paging actually applied: `turn` or `rows`.
+- `firstTurnStartSeq` — `orderSeq` at which the page's oldest turn starts; the
+  next page's `beforeOrderSeq`. Absent on an empty page and when
+  `turnPartial` is true.
+- `turnPartial` — with `pageBy=turn`: `true` when a single turn did not fit, so
+  the page carries only that turn's newest rows. Continue with
+  `beforeOrderSeq` = the first returned row's `orderSeq` and `pageBy=turn`;
+  that page completes the turn (or is partial again).
+- `turnStartSeq` — only when `turnPartial`: `orderSeq` at which the cut turn
+  starts.
+
+Feature probe: `GET /health` lists `timeline.pageByTurn` in `features`. An
+older server ignores `pageBy` and omits the `pageBy` response field.

@@ -2,14 +2,16 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import Any
 
-from sqlalchemy import and_, case, delete, insert, literal, not_, or_, select
+from sqlalchemy import and_, case, delete, func, insert, literal, not_, or_, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from agent_server.core.models import TimelineItem
 from agent_server.infra.db import timeline_items
+from agent_server.infra.db.schema import TURN_BOUNDARY_INDEX_PREDICATE
 
 #: Item statuses that leave an Agent card active, positively enumerated from
 #: the protocol's ``TimelineStatus`` literal (core/models.py). Mirrors the
@@ -61,6 +63,18 @@ DEFERRED_TAIL_FULL_BYTES = 262144
 #: ``limit`` display rows it anchors on. Bounds the scan on a session whose
 #: newest thousands of rows are all activity.
 DEFERRED_ANCHOR_SCAN_ROWS = 3000
+
+#: Row cap of one ``pageBy=turn`` page. The page holds whole turns; when even
+#: the newest turn below the cursor has more main rows than this, the page
+#: carries that turn's newest rows only and reports ``turn_partial``.
+TURN_PAGE_MAX_ROWS = 3000
+#: Main rows that delimit turns: hidden lifecycle markers. A user message also
+#: opens a turn when no ``turn.start`` marker encloses it (stored history
+#: without markers; v2_9 removed them and ingest rejects new ones today).
+_TURN_START_TYPE = "turn.start"
+_TURN_END_TYPE = "turn.end"
+#: Candidate rows fetched per round of the marker-aware boundary walk.
+_TURN_BOUNDARY_BATCH = 256
 
 #: Content kinds that render as a row of their own in the main timeline. A
 #: tool row of one of these kinds is a display row: it is counted toward the
@@ -490,6 +504,56 @@ def build_reasoning_stub_content(
         if _stub_size(stub) <= STUB_MAX_BYTES or limit <= 100:
             return stub
         limit //= 2
+
+
+def _deferred_payload_column(stub_threshold_bytes: int) -> Any:
+    """The payload a deferred window reads for each row, chosen in SQL.
+
+    A main tool activity row over ``stub_threshold_bytes`` comes from
+    ``stub_json`` (only when it carries the current ``stub_version``), so the
+    reader never parses its full payload; every other row reads
+    ``payload_json``. Labelled ``payload``.
+    """
+
+    stub_eligible = and_(
+        timeline_items.c.type == "tool",
+        timeline_items.c.parent_item_id.is_(None),
+        timeline_items.c.kind.is_not(None),
+        timeline_items.c.kind.not_in(sorted(_DEFERRED_DISPLAY_CONTENT_KINDS)),
+        # The newest frame of an active row is the whole row; a stale
+        # summary would also fight the live update. Keep it complete.
+        timeline_items.c.status.not_in(sorted(ACTIVE_TIMELINE_STATUSES)),
+        timeline_items.c.payload_bytes.is_not(None),
+        timeline_items.c.payload_bytes > stub_threshold_bytes,
+        timeline_items.c.stub_json.is_not(None),
+        timeline_items.c.stub_version == STUB_VERSION,
+    )
+    return case(
+        (stub_eligible, timeline_items.c.stub_json),
+        else_=timeline_items.c.payload_json,
+    ).label("payload")
+
+
+@dataclass(frozen=True, slots=True)
+class TurnPage:
+    """One ``pageBy=turn`` page of the main timeline.
+
+    ``items`` are main rows, oldest first, without the hidden turn markers.
+    ``turn_starts`` is the ascending ``order_seq`` at which each turn on the
+    page starts (a hidden marker's own seq when the turn opens with one), so
+    ``turn_starts[0]`` is the next page's ``beforeOrderSeq``. When
+    ``turn_partial`` is set the page holds only the newest rows of the single
+    turn starting at ``turn_starts[0]``; the next page then continues from the
+    oldest returned row.
+    """
+
+    items: list[TimelineItem]
+    turn_starts: tuple[int, ...]
+    has_more: bool
+    turn_partial: bool
+
+
+EMPTY_TURN_PAGE = TurnPage(items=[], turn_starts=(), has_more=False, turn_partial=False)
 
 
 class SqlTimelineStore:
@@ -954,21 +1018,6 @@ class SqlTimelineStore:
             .limit(limit)
         )
 
-        stub_eligible = and_(
-            timeline_items.c.type == "tool",
-            timeline_items.c.parent_item_id.is_(None),
-            timeline_items.c.kind.is_not(None),
-            timeline_items.c.kind.not_in(
-                sorted(_DEFERRED_DISPLAY_CONTENT_KINDS)
-            ),
-            # The newest frame of an active row is the whole row; a stale
-            # summary would also fight the live update. Keep it complete.
-            timeline_items.c.status.not_in(sorted(ACTIVE_TIMELINE_STATUSES)),
-            timeline_items.c.payload_bytes.is_not(None),
-            timeline_items.c.payload_bytes > stub_threshold_bytes,
-            timeline_items.c.stub_json.is_not(None),
-            timeline_items.c.stub_version == STUB_VERSION,
-        )
         async with self._engine.connect() as conn:
             anchored = (await conn.execute(anchor_statement)).scalars().all()
             if not anchored:
@@ -1031,10 +1080,7 @@ class SqlTimelineStore:
                     timeline_items.c.order_seq,
                     timeline_items.c.updated_seq,
                     timeline_items.c.id,
-                    case(
-                        (stub_eligible, timeline_items.c.stub_json),
-                        else_=timeline_items.c.payload_json,
-                    ).label("payload"),
+                    _deferred_payload_column(stub_threshold_bytes),
                 )
                 .where(*window_filters)
                 .order_by(
@@ -1081,6 +1127,255 @@ class SqlTimelineStore:
             for row in reversed(rows)
         ]
         return items, older_row is not None, True
+
+    async def list_turn_page(
+        self,
+        session_id: str,
+        *,
+        turns: int,
+        before_order_seq: int | None = None,
+        max_rows: int | None = None,
+        stub_threshold_bytes: int = DEFERRED_STUB_THRESHOLD_BYTES,
+    ) -> TurnPage:
+        """The newest ``turns`` whole turns of the main timeline below a cursor.
+
+        A row page cut by count splits a turn (user message → steps → reply)
+        in the middle. This reader cuts only at turn boundaries:
+
+        1. **Boundaries.** The newest ``turns`` turn starts strictly below
+           ``before_order_seq`` (``None``: the newest turns — the latest
+           page). See :meth:`_turn_starts_before` for what a boundary is.
+           When the cursor sits inside a turn, that turn's start is the first
+           boundary below it, so the page completes the turn. When fewer than
+           ``turns`` boundaries exist, the rows before the oldest boundary
+           (history without a user message) count as one more turn starting
+           at the session's first main row.
+        2. **Fit.** The page is every main row with ``start <= order_seq <
+           before``. If that exceeds ``max_rows`` (default
+           ``TURN_PAGE_MAX_ROWS``) the oldest turns are dropped
+           until it fits. If even the newest turn does not fit, the page is
+           that turn's newest ``max_rows`` rows and ``turn_partial`` is set.
+        3. **Rows.** Read with the same per-row payload choice as
+           :meth:`list_deferred_window` (large settled tool activity from its
+           stub), hidden ``turn.start`` / ``turn.end`` rows excluded.
+
+        ``has_more`` reports whether a non-hidden main row exists below the
+        oldest returned turn start (``turn_partial``: below the oldest
+        returned row).
+        """
+
+        if max_rows is None:
+            # Resolved per call (not as a default argument) so the cap stays
+            # one module constant.
+            max_rows = TURN_PAGE_MAX_ROWS
+        if turns <= 0 or max_rows <= 0:
+            return EMPTY_TURN_PAGE
+
+        main_before = [
+            timeline_items.c.session_id == session_id,
+            timeline_items.c.parent_item_id.is_(None),
+        ]
+        if before_order_seq is not None:
+            main_before.append(timeline_items.c.order_seq < before_order_seq)
+        visible_before = [
+            *main_before,
+            timeline_items.c.type.not_in(sorted(_DEFERRED_HIDDEN_TYPES)),
+        ]
+
+        async with self._engine.connect() as conn:
+            starts, exhausted = await self._turn_starts_before(
+                conn,
+                session_id,
+                before_order_seq=before_order_seq,
+                count=turns,
+            )
+            candidates = list(starts)
+            if exhausted:
+                first_seq = (
+                    await conn.execute(
+                        select(func.min(timeline_items.c.order_seq)).where(
+                            *main_before
+                        )
+                    )
+                ).scalar_one_or_none()
+                has_preamble = first_seq is not None and (
+                    not candidates or first_seq < candidates[-1]
+                )
+                if has_preamble:
+                    candidates.append(int(first_seq))
+            if not candidates:
+                return EMPTY_TURN_PAGE
+
+            newest_seqs = (
+                (
+                    await conn.execute(
+                        select(timeline_items.c.order_seq)
+                        .where(
+                            *main_before,
+                            timeline_items.c.order_seq >= candidates[-1],
+                        )
+                        .order_by(timeline_items.c.order_seq.desc())
+                        .limit(max_rows + 1)
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            over_cap = len(newest_seqs) > max_rows
+            fitting = [
+                start
+                for start in candidates
+                if not over_cap or newest_seqs[max_rows] < start
+            ]
+            turn_partial = not fitting
+            if turn_partial:
+                page_start = candidates[0]
+                turn_starts: tuple[int, ...] = (page_start,)
+            else:
+                page_start = fitting[-1]
+                turn_starts = tuple(reversed(fitting))
+
+            rows = (
+                (
+                    await conn.execute(
+                        select(
+                            timeline_items.c.order_seq,
+                            _deferred_payload_column(stub_threshold_bytes),
+                        )
+                        .where(
+                            *visible_before,
+                            timeline_items.c.order_seq >= page_start,
+                        )
+                        .order_by(
+                            timeline_items.c.order_seq.desc(),
+                            timeline_items.c.updated_seq.desc(),
+                            timeline_items.c.id.desc(),
+                        )
+                        .limit(max_rows)
+                    )
+                )
+                .mappings()
+                .all()
+            )
+            older_than = page_start
+            if turn_partial and rows:
+                older_than = int(rows[-1]["order_seq"])
+            older_row = (
+                await conn.execute(
+                    select(literal(1))
+                    .where(
+                        *visible_before,
+                        timeline_items.c.order_seq < older_than,
+                    )
+                    .limit(1)
+                )
+            ).first()
+
+        items = [
+            TimelineItem.model_validate_json(row["payload"])
+            for row in reversed(rows)
+        ]
+        return TurnPage(
+            items=items,
+            turn_starts=turn_starts,
+            has_more=older_row is not None,
+            turn_partial=turn_partial,
+        )
+
+    async def _turn_starts_before(
+        self,
+        conn: AsyncConnection,
+        session_id: str,
+        *,
+        before_order_seq: int | None,
+        count: int,
+    ) -> tuple[list[int], bool]:
+        """The newest ``count`` turn starts below the cursor, newest first.
+
+        A turn starts at a main ``turn.start`` row. A main user message starts
+        a turn too unless a ``turn.start`` encloses it (no ``turn.end``
+        between the marker and the message): history stored without markers
+        — every session today, since v2_9 removed them and ingest rejects new
+        ones — is delimited by its user messages alone, and a marker-led turn
+        keeps its user message inside it.
+
+        Every lookup goes through the partial index
+        ``idx_timeline_items_session_turn_boundary`` (its predicate is
+        repeated as literal SQL). Returns ``(starts, exhausted)``;
+        ``exhausted`` means fewer than ``count`` starts exist below the
+        cursor.
+        """
+
+        boundary_rows = [
+            timeline_items.c.session_id == session_id,
+            text(TURN_BOUNDARY_INDEX_PREDICATE),
+        ]
+        marker_probe = (
+            select(literal(1))
+            .where(
+                *boundary_rows,
+                timeline_items.c.type.in_((_TURN_START_TYPE, _TURN_END_TYPE)),
+            )
+            .limit(1)
+        )
+        has_markers = (await conn.execute(marker_probe)).first() is not None
+
+        if not has_markers:
+            statement = select(timeline_items.c.order_seq).where(
+                *boundary_rows,
+                timeline_items.c.type == "message",
+            )
+            if before_order_seq is not None:
+                statement = statement.where(
+                    timeline_items.c.order_seq < before_order_seq
+                )
+            starts = [
+                int(seq)
+                for seq in (
+                    await conn.execute(
+                        statement.order_by(timeline_items.c.order_seq.desc()).limit(
+                            count
+                        )
+                    )
+                ).scalars()
+            ]
+            return starts, len(starts) < count
+
+        starts: list[int] = []
+        # User messages newer than every marker seen so far: a turn start
+        # unless the next older marker is a ``turn.start`` that encloses them.
+        pending: list[int] = []
+        cursor = before_order_seq
+        while True:
+            statement = select(
+                timeline_items.c.order_seq, timeline_items.c.type
+            ).where(*boundary_rows)
+            if cursor is not None:
+                statement = statement.where(timeline_items.c.order_seq < cursor)
+            batch = (
+                await conn.execute(
+                    statement.order_by(timeline_items.c.order_seq.desc()).limit(
+                        _TURN_BOUNDARY_BATCH
+                    )
+                )
+            ).all()
+            for order_seq, row_type in batch:
+                if row_type == _TURN_START_TYPE:
+                    pending.clear()
+                    starts.append(int(order_seq))
+                elif row_type == _TURN_END_TYPE:
+                    starts.extend(pending)
+                    pending.clear()
+                else:
+                    pending.append(int(order_seq))
+                if len(starts) >= count:
+                    return starts[:count], False
+            if len(batch) < _TURN_BOUNDARY_BATCH:
+                starts.extend(pending)
+                if len(starts) >= count:
+                    return starts[:count], False
+                return starts, True
+            cursor = int(batch[-1][0])
 
     async def list_children(
         self,

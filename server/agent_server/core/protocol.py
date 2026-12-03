@@ -5,7 +5,14 @@ import hashlib
 import json
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SerializerFunctionWrapHandler,
+    model_serializer,
+    model_validator,
+)
 
 from agent_server.core.models import (
     Approval,
@@ -22,6 +29,7 @@ PROTOCOL_MAX_REVISION = 9_007_199_254_740_991
 
 ProtocolVersion = Literal["1.0"]
 ProtocolCapabilityScope = Literal["runtime", "session"]
+TimelinePageBy = Literal["rows", "turn"]
 
 
 def _omit_default_additional_properties(schema: dict[str, Any]) -> None:
@@ -256,7 +264,36 @@ class ProtocolTimelineSnapshot(ProtocolWireModel):
     hasMore: bool = False
 
 
+_TIMELINE_TURN_PAGING_FIELDS = (
+    "pageBy",
+    "firstTurnStartSeq",
+    "turnPartial",
+    "turnStartSeq",
+)
+
+
+def _timeline_response_schema_extra(schema: dict[str, Any]) -> None:
+    """Keep the turn-paging fields optional in the published schema.
+
+    ``json_schema_serialization_defaults_required`` marks every defaulted
+    field required, but these four are omitted from the wire unless set.
+    """
+
+    _omit_default_additional_properties(schema)
+    required = schema.get("required")
+    if isinstance(required, list):
+        schema["required"] = [
+            name for name in required if name not in _TIMELINE_TURN_PAGING_FIELDS
+        ]
+
+
 class ProtocolTimelineResponse(ProtocolWireModel):
+    model_config = ConfigDict(
+        json_schema_serialization_defaults_required=True,
+        extra="allow",
+        json_schema_extra=_timeline_response_schema_extra,
+    )
+
     sessionId: str
     items: list[TimelineItem] = Field(default_factory=list)
     nextSeq: int
@@ -271,6 +308,33 @@ class ProtocolTimelineResponse(ProtocolWireModel):
     # before rendering it expanded. Additive, like ``excludesAgentChildren``.
     deferredActivity: bool = False
     serverTime: str
+    # Turn-aligned paging (``pageBy`` query parameter). All four are omitted
+    # from the wire unless set, so a request without ``pageBy`` keeps its
+    # exact pre-existing bytes. ``pageBy`` echoes the paging the server
+    # actually applied whenever the request named one ("turn" only for
+    # latest/history with ``excludeAgentChildren`` and ``deferActivity``).
+    pageBy: TimelinePageBy | None = None
+    # ``pageBy=turn`` and the page starts on a turn boundary: the order_seq at
+    # which its oldest turn starts — the next page's ``beforeOrderSeq``.
+    # Absent on an empty page and on a ``turnPartial`` page.
+    firstTurnStartSeq: int | None = None
+    # ``pageBy=turn``: true when even one turn did not fit the page, so the
+    # page carries only that turn's newest rows. The next page
+    # (``beforeOrderSeq`` = the first returned row's orderSeq, still
+    # ``pageBy=turn``) completes the turn.
+    turnPartial: bool | None = None
+    # Only with ``turnPartial``: the order_seq at which the cut turn starts.
+    turnStartSeq: int | None = None
+
+    @model_serializer(mode="wrap")
+    def _omit_unset_turn_paging(self, handler: SerializerFunctionWrapHandler):
+        # No return annotation on purpose: pydantic then keeps the model's
+        # own serialization schema (OpenAPI still lists every field).
+        data = handler(self)
+        for key in _TIMELINE_TURN_PAGING_FIELDS:
+            if data.get(key) is None:
+                data.pop(key, None)
+        return data
 
 
 class ProtocolSessionSnapshotResponse(ProtocolWireModel):

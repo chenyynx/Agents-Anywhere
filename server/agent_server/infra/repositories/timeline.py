@@ -41,6 +41,7 @@ from agent_server.infra.timeline_store import (
     DEFERRED_ANCHOR_SCAN_ROWS,
     DEFERRED_STUB_THRESHOLD_BYTES,
     DEFERRED_WINDOW_MAX_ROWS,
+    TurnPage,
 )
 
 # One shared "the janitor proved nothing is due here" answer. ``changed=False``
@@ -2136,6 +2137,23 @@ class TimelineRepositoryMixin:
             span_rows=span_rows,
             anchor_scan_rows=anchor_scan_rows,
             stub_threshold_bytes=stub_threshold_bytes,
+        )
+
+    async def list_timeline_turn_page(
+        self,
+        *,
+        session_id: str,
+        turns: int,
+        before_order_seq: int | None = None,
+        max_rows: int | None = None,
+    ) -> TurnPage:
+        """The opt-in turn-aligned timeline page (see the store reader)."""
+
+        return await self.timeline.list_turn_page(
+            session_id,
+            turns=turns,
+            before_order_seq=before_order_seq,
+            max_rows=max_rows,
         )
 
     async def read_timeline_item(

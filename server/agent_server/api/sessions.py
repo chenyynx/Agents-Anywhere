@@ -7,6 +7,7 @@ import time
 from collections import deque
 from collections.abc import Mapping
 from contextlib import AsyncExitStack
+from dataclasses import replace
 from typing import Any
 
 from fastapi import (
@@ -105,6 +106,7 @@ from agent_server.infra.timeline_broker import TimelineBroker
 from agent_server.infra.timeline_store import (
     ACTIVE_TIMELINE_STATUSES,
     DEFERRED_TAIL_FULL_BYTES,
+    TurnPage,
     build_reasoning_stub_content,
     build_stub_content,
     is_deferred_display_item,
@@ -143,6 +145,10 @@ from agent_server.services.usage_events import UsageRecorder
 router = APIRouter(prefix="/sessions", tags=["sessions"])
 
 _SESSION_WS_EVENT_DEDUP_LIMIT = 1_024
+#: ``pageBy=turn``: whole turns per timeline page by default, and the most a
+#: client may ask for.
+DEFAULT_TIMELINE_PAGE_TURNS = 20
+MAX_TIMELINE_PAGE_TURNS = 100
 _SESSION_WS_LIVE_PROJECTION_EVENT_TYPES = {
     "runtime.catalog.updated",
     "runtime.state.updated",
@@ -906,6 +912,14 @@ async def session_timeline(
     defer_activity: bool = Query(False, alias="deferActivity"),
     parent_item_id: str | None = Query(None, alias="parentItemId", min_length=1),
     limit: int = Query(100, ge=1, le=500),
+    # Opt-in turn-aligned paging: ``turn`` cuts pages only at turn starts and
+    # returns ``turns`` whole turns (``limit`` is then unused). Honored only on
+    # ``latest``/``history`` together with ``excludeAgentChildren`` and
+    # ``deferActivity``; otherwise the rows reader runs and the response
+    # echoes ``pageBy=rows``. Not sent: the response is byte-for-byte the
+    # pre-existing one (no turn-paging fields at all).
+    page_by: str | None = Query(None, alias="pageBy", pattern="^(rows|turn)$"),
+    turns: int = Query(DEFAULT_TIMELINE_PAGE_TURNS, ge=1, le=MAX_TIMELINE_PAGE_TURNS),
     user_id: str = Depends(current_user_id),
     db: Store = Depends(get_store),
     timeline_write_buffer: TimelineWriteBuffer = Depends(
@@ -918,10 +932,43 @@ async def session_timeline(
         and defer_activity
         and exclude_agent_children
     )
+    turn_applied = page_by == "turn" and deferred_requested
+    turn_page: TurnPage | None = None
     try:
         await db.get_session(session_id, user_id=user_id)
         async with timeline_write_buffer.session_fence(session_id):
-            if deferred_requested:
+            if turn_applied:
+                if mode == "history" and before_order_seq is None:
+                    raise HTTPException(
+                        status_code=422,
+                        detail="beforeOrderSeq is required for history mode",
+                    )
+                turn_page = await db.list_timeline_turn_page(
+                    session_id=session_id,
+                    turns=turns,
+                    before_order_seq=(
+                        before_order_seq if mode == "history" else None
+                    ),
+                )
+                slim_items, slim_stats = normalize_timeline_items(
+                    turn_page.items
+                )
+                log_slim_stats(
+                    surface="timeline.turn",
+                    session_id=session_id,
+                    stats=slim_stats,
+                )
+                turn_page = _fit_turn_page_to_budget(
+                    session_id,
+                    replace(turn_page, items=slim_items),
+                    budget=_snapshot_timeline_byte_budget(),
+                )
+                items = turn_page.items
+                has_more = turn_page.has_more
+                # Rows come from the deferred payload choice (stubs), so the
+                # client must treat them exactly like a deferred window.
+                deferred_applied = True
+            elif deferred_requested:
                 if mode == "history" and before_order_seq is None:
                     raise HTTPException(
                         status_code=422,
@@ -1036,7 +1083,35 @@ async def session_timeline(
         ),
         deferredActivity=deferred_applied,
         serverTime=utc_now(),
+        **_turn_paging_fields(page_by=page_by, turn_page=turn_page),
     )
+
+
+def _turn_paging_fields(
+    *,
+    page_by: str | None,
+    turn_page: TurnPage | None,
+) -> dict[str, Any]:
+    """The optional turn-paging response fields, empty when not requested.
+
+    A request without ``pageBy`` gets none of them, so its bytes are exactly
+    the pre-existing response's.
+    """
+
+    if page_by is None:
+        return {}
+    if turn_page is None:
+        return {"pageBy": "rows"}
+    fields: dict[str, Any] = {
+        "pageBy": "turn",
+        "turnPartial": turn_page.turn_partial,
+    }
+    if turn_page.turn_starts:
+        if turn_page.turn_partial:
+            fields["turnStartSeq"] = turn_page.turn_starts[0]
+        else:
+            fields["firstTurnStartSeq"] = turn_page.turn_starts[0]
+    return fields
 
 
 @router.get(
@@ -1181,6 +1256,77 @@ def _deferred_content_is_stub(content: Any) -> bool:
     return isinstance(content, Mapping) and content.get("deferred") is True
 
 
+def _summarize_deferred_window_items(
+    items: list[TimelineItem],
+    *,
+    budget: int,
+) -> tuple[list[TimelineItem], list[int]]:
+    """Steps 1–2 of :func:`_trim_deferred_window_items`: summarise, never drop.
+
+    Returns the (possibly summarised) rows, oldest first, with each row's
+    serialized byte size. Every row stays in the window.
+    """
+
+    items = list(items)
+    sizes = [_snapshot_timeline_item_bytes(item) for item in items]
+    total_bytes = sum(sizes)
+
+    last_display_index: int | None = None
+    for index, item in enumerate(items):
+        if is_deferred_display_item(item):
+            last_display_index = index
+    if last_display_index is not None and last_display_index + 1 < len(items):
+        tail_start = last_display_index + 1
+        tail_bytes = sum(sizes[tail_start:])
+        if tail_bytes > DEFERRED_TAIL_FULL_BYTES:
+            for index in range(tail_start, len(items)):
+                if tail_bytes <= DEFERRED_TAIL_FULL_BYTES:
+                    break
+                item = items[index]
+                if item.type != "tool":
+                    continue
+                if item.status in ACTIVE_TIMELINE_STATUSES:
+                    continue
+                if _deferred_content_is_stub(item.content):
+                    continue
+                item_bytes = sizes[index]
+                stub = build_stub_content(item.content, payload_bytes=item_bytes)
+                if stub is None:
+                    continue
+                items[index] = item.model_copy(update={"content": stub})
+                replacement_bytes = _snapshot_timeline_item_bytes(items[index])
+                tail_bytes += replacement_bytes - item_bytes
+                total_bytes += replacement_bytes - item_bytes
+                sizes[index] = replacement_bytes
+
+    if total_bytes > budget:
+        # Remaining reasoning rows (the tail included): a text-head summary
+        # keeps the row visible and lets the single-item read complete it.
+        # Without this a window with one display row and a long thinking tail
+        # could not be brought under the budget at all.
+        for index, item in enumerate(items):
+            if total_bytes <= budget:
+                break
+            if item.status in ACTIVE_TIMELINE_STATUSES:
+                continue
+            if _deferred_content_is_stub(item.content):
+                continue
+            if not is_deferred_reasoning_item(item):
+                continue
+            item_bytes = sizes[index]
+            stub = build_reasoning_stub_content(
+                item.content, payload_bytes=item_bytes
+            )
+            if stub is None:
+                continue
+            items[index] = item.model_copy(update={"content": stub})
+            replacement_bytes = _snapshot_timeline_item_bytes(items[index])
+            total_bytes += replacement_bytes - item_bytes
+            sizes[index] = replacement_bytes
+
+    return items, sizes
+
+
 def _trim_deferred_window_items(
     session_id: str,
     items: list[TimelineItem],
@@ -1238,62 +1384,9 @@ def _trim_deferred_window_items(
             session_id, items, budget=budget
         )
 
-    sizes = [_snapshot_timeline_item_bytes(item) for item in items]
+    items, sizes = _summarize_deferred_window_items(items, budget=budget)
     total_bytes = sum(sizes)
     trimmed = False
-
-    last_display_index: int | None = None
-    for index, item in enumerate(items):
-        if is_deferred_display_item(item):
-            last_display_index = index
-    if last_display_index is not None and last_display_index + 1 < len(items):
-        tail_start = last_display_index + 1
-        tail_bytes = sum(sizes[tail_start:])
-        if tail_bytes > DEFERRED_TAIL_FULL_BYTES:
-            for index in range(tail_start, len(items)):
-                if tail_bytes <= DEFERRED_TAIL_FULL_BYTES:
-                    break
-                item = items[index]
-                if item.type != "tool":
-                    continue
-                if item.status in ACTIVE_TIMELINE_STATUSES:
-                    continue
-                if _deferred_content_is_stub(item.content):
-                    continue
-                item_bytes = sizes[index]
-                stub = build_stub_content(item.content, payload_bytes=item_bytes)
-                if stub is None:
-                    continue
-                items[index] = item.model_copy(update={"content": stub})
-                replacement_bytes = _snapshot_timeline_item_bytes(items[index])
-                tail_bytes += replacement_bytes - item_bytes
-                total_bytes += replacement_bytes - item_bytes
-                sizes[index] = replacement_bytes
-
-    if total_bytes > budget:
-        # Remaining reasoning rows (the tail included): a text-head summary
-        # keeps the row visible and lets the single-item read complete it.
-        # Without this a window with one display row and a long thinking tail
-        # could not be brought under the budget at all.
-        for index, item in enumerate(items):
-            if total_bytes <= budget:
-                break
-            if item.status in ACTIVE_TIMELINE_STATUSES:
-                continue
-            if _deferred_content_is_stub(item.content):
-                continue
-            if not is_deferred_reasoning_item(item):
-                continue
-            item_bytes = sizes[index]
-            stub = build_reasoning_stub_content(
-                item.content, payload_bytes=item_bytes
-            )
-            if stub is None:
-                continue
-            items[index] = item.model_copy(update={"content": stub})
-            replacement_bytes = _snapshot_timeline_item_bytes(items[index])
-            total_bytes += replacement_bytes - item_bytes
-            sizes[index] = replacement_bytes
 
     while total_bytes > budget:
         display_indexes = [
@@ -1318,6 +1411,68 @@ def _trim_deferred_window_items(
             budget,
         )
     return items, trimmed
+
+
+def _fit_turn_page_to_budget(
+    session_id: str,
+    page: TurnPage,
+    *,
+    budget: int,
+) -> TurnPage:
+    """Fit a turn page into the byte budget without cutting between turns.
+
+    First the same summarising as a deferred window (tail tool rows, then
+    reasoning rows), which keeps every row. Still over budget: drop whole
+    turns, oldest first, while more than one remains (``has_more`` then
+    holds). If the single remaining turn still does not fit, keep its newest
+    rows within the budget and mark the page ``turn_partial`` — the only case
+    in which a page starts inside a turn.
+    """
+
+    if not page.items:
+        return page
+
+    items, sizes = _summarize_deferred_window_items(page.items, budget=budget)
+    total_bytes = sum(sizes)
+    turn_starts = list(page.turn_starts)
+    has_more = page.has_more
+    turn_partial = page.turn_partial
+    while total_bytes > budget and len(turn_starts) > 1:
+        next_start = turn_starts[1]
+        cut = len(items)
+        for index, item in enumerate(items):
+            if item.orderSeq >= next_start:
+                cut = index
+                break
+        total_bytes -= sum(sizes[:cut])
+        items = items[cut:]
+        sizes = sizes[cut:]
+        turn_starts = turn_starts[1:]
+        has_more = True
+    if total_bytes > budget:
+        items, truncated = _apply_snapshot_timeline_byte_budget(
+            session_id, items, budget=budget
+        )
+        if truncated:
+            turn_partial = True
+            has_more = True
+    if len(turn_starts) != len(page.turn_starts) or turn_partial:
+        logger.info(
+            "turn page fitted to the byte budget session_id={} turns={} "
+            "kept_turns={} items={} partial={} budget={}",
+            session_id,
+            len(page.turn_starts),
+            len(turn_starts),
+            len(items),
+            turn_partial,
+            budget,
+        )
+    return TurnPage(
+        items=items,
+        turn_starts=tuple(turn_starts),
+        has_more=has_more,
+        turn_partial=turn_partial,
+    )
 
 
 @router.get("/{session_id}/snapshot", response_model=ProtocolSessionSnapshotResponse)

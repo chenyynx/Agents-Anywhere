@@ -483,6 +483,16 @@ session_active_runs = Table(
 )
 
 
+#: The partial-index predicate of ``idx_timeline_items_session_turn_boundary``.
+#: The turn-page reader filters with exactly this text so PostgreSQL matches
+#: the partial index (a bound parameter in its place would hide the
+#: implication from a generic plan).
+TURN_BOUNDARY_INDEX_PREDICATE = (
+    "parent_item_id IS NULL AND (type IN ('turn.start', 'turn.end') "
+    "OR (type = 'message' AND role = 'user'))"
+)
+
+
 timeline_items = Table(
     "timeline_items",
     metadata,
@@ -561,6 +571,19 @@ timeline_items = Table(
         "order_seq",
     ),
     Index("idx_timeline_items_item_time_type_role", "item_time", "type", "role"),
+    # Turn boundaries for the ``pageBy=turn`` timeline reader (v2_51): only
+    # main rows that can open a turn — the hidden ``turn.start`` / ``turn.end``
+    # markers and user messages. Partial, so the index holds a few rows per
+    # turn; the reader repeats ``TURN_BOUNDARY_INDEX_PREDICATE`` verbatim (as
+    # literal SQL, never bound parameters) so the planner can prove the
+    # predicate and use it.
+    Index(
+        "idx_timeline_items_session_turn_boundary",
+        "session_id",
+        "type",
+        "order_seq",
+        postgresql_where=text(TURN_BOUNDARY_INDEX_PREDICATE),
+    ),
 )
 
 

@@ -893,8 +893,8 @@ final class TimelineChatBridge: ObservableObject {
             controller.rearmOlderAutoLoad()
             return
         }
-        // The visible row, not the oldest row: the projection must keep the
-        // reader's place while it trims the far-old and far-new edges.
+        // The visible row, not the oldest row: it marks the projection as
+        // browsing history (no trim on either edge while anchored).
         let anchorOrderSeq = adapter.orderSeq(forRowID: anchor)
 #if AA_TIMELINE_PROBE
         TimelineProbeStore.shared.noteHistory(

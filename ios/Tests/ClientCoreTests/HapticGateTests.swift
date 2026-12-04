@@ -1,7 +1,7 @@
 import Testing
 @testable import ClientCore
 
-@Suite @MainActor struct HapticGateTests {
+@Suite(.serialized) @MainActor struct HapticGateTests {
     /// A user-action haptic owns the engine for `userActionWindow`; a passive
     /// status cue inside that window is dropped instead of colliding with it.
     @Test func passiveCuesStaySilentInsideTheUserActionWindow() {
@@ -31,6 +31,41 @@ import Testing
 
         HapticGate.reset()
         #expect(HapticGate.claimToastHaptic(now: 2_000.21))
+        HapticGate.reset()
+    }
+
+    /// A popup plays once and owns the engine: a second popup inside the
+    /// window stays silent, and passive cues wait out the user-action window.
+    /// (Folded in from the former `PopupHapticGateTests`.)
+    @Test func popupClaimsOnceAndHoldsPassiveCues() {
+        HapticGate.reset()
+        #expect(HapticGate.claimPopupHaptic(now: 2_000))
+        #expect(!HapticGate.statusAllowed(now: 2_000.1))
+        #expect(!HapticGate.claimPopupHaptic(now: 2_000.29))
+        #expect(HapticGate.claimPopupHaptic(now: 2_000.4))
+
+        HapticGate.reset()
+        #expect(HapticGate.claimPopupHaptic(now: 2_000.41))
+        HapticGate.reset()
+    }
+
+    /// Toasts and popups share one last-cue time: a toast right after a popup
+    /// stays silent inside the toast window, a popup right after a toast stays
+    /// silent inside the (longer) popup window, and `reset()` clears both.
+    @Test func toastAndPopupShareOneLastCueTime() {
+        HapticGate.reset()
+        #expect(HapticGate.claimPopupHaptic(now: 3_000))
+        #expect(!HapticGate.claimToastHaptic(now: 3_000.1))
+        #expect(HapticGate.claimToastHaptic(now: 3_000.2))
+        // 0.2 s after the toast: past the toast window, inside the popup one.
+        #expect(!HapticGate.claimPopupHaptic(now: 3_000.4))
+        #expect(HapticGate.claimPopupHaptic(now: 3_000.55))
+
+        HapticGate.reset()
+        #expect(HapticGate.claimToastHaptic(now: 3_000.56))
+        HapticGate.reset()
+        #expect(HapticGate.claimPopupHaptic(now: 3_000.57))
+        #expect(HapticGate.statusAllowed(now: 3_000.8))
         HapticGate.reset()
     }
 }

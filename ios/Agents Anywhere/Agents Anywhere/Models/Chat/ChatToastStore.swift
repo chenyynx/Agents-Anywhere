@@ -183,5 +183,13 @@ struct ChatNotification: Equatable {
     /// occupy the same store.
     static func notificationSource(_ noticeId: String) -> String { "notif:\(noticeId)" }
 
+    /// A neutral, information-only toast on its own source (a command's
+    /// success while the bottom toast is switched off). Replaces whatever the
+    /// source showed; `dismiss(_:)` removes it.
+    func showInfo(source: String, title: String, message: String) {
+        items.removeAll { $0.id == source }
+        items.append(ChatToast(id: source, title: title, message: message, canRetry: false, severity: .info))
+    }
+
     func dismiss(_ id: String) { items.removeAll { $0.id == id } }
 }

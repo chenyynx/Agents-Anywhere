@@ -15,8 +15,13 @@ import Foundation
 ///   sources, and the `notif:<id>` notification notices;
 /// - the device-offline and unsaved-work facts, which have no toast today
 ///   and are passed in directly.
+/// - `runtime` (「任务已中断」 with the runtime's reason): the in-timeline
+///   neutral card (`ChatInterruptedNoticeCard`) carries no reason text and
+///   only exists when a turn was interrupted, so the slot keeps the reason
+///   (as `general`) rather than let it vanish;
+/// - a command's success while the bottom toast is off (`command-success`,
+///   an info toast drawn in the standard skin).
 /// What does not:
-/// - `runtime` (task interrupted) — the in-timeline neutral card owns it;
 /// - `sync-recovery` (the self-heal acknowledgement) — silenced (§⑧) while
 ///   `silencesSelfHeal` is on.
 
@@ -101,8 +106,10 @@ struct InputNotice: Identifiable, Equatable, Sendable {
 enum InputNoticeSources {
     static let deviceOfflineID = "device-offline"
     static let unsavedWorkID = "unsaved-work"
-    /// Sources with a surface of their own; never the slot.
-    static let timelineOnlySources: Set<String> = ["runtime"]
+    /// Sources with a surface of their own; never the slot. Empty since the
+    /// integration pass: `runtime` stays in the slot because the timeline's
+    /// interrupted card cannot show its reason.
+    static let timelineOnlySources: Set<String> = []
     /// The self-heal acknowledgement, silenced by §⑧.
     static let selfHealSources: Set<String> = ["sync-recovery"]
 
@@ -145,7 +152,11 @@ enum InputNoticeSources {
         if timelineOnlySources.contains(source) { return nil }
         if silencesSelfHeal, selfHealSources.contains(source) { return nil }
         let resolvedKind = Self.kind(source: source, failure: failure)
-        let resolvedTier = resolvedKind == .notification ? Self.tier(for: toast.severity) : resolvedKind.defaultTier
+        // A notification carries its own severity; so does an info toast (a
+        // success that fell back from the bottom toast), which must not read
+        // as a warning.
+        let resolvedTier = resolvedKind == .notification || toast.severity == .info
+            ? Self.tier(for: toast.severity) : resolvedKind.defaultTier
         return InputNotice(id: source, kind: resolvedKind, tier: resolvedTier, title: toast.title, detail: toast.message,
                            action: toast.canRetry ? .retry : nil, isDismissible: true)
     }

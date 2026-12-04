@@ -82,15 +82,37 @@ import Testing
         #expect(InputNoticeSources.kind(source: "notif:n1", failure: nil) == .notification)
     }
 
-    @Test func runtimeAndSelfHealNeverReachTheSlot() {
+    /// The self-heal acknowledgement stays silent; the runtime's reason stays
+    /// in the slot (the timeline's interrupted card cannot show it), ranked
+    /// as a general notice below a session failure.
+    @Test func selfHealIsSilencedButTheRuntimeReasonKeepsItsNotice() throws {
         let store = ChatToastStore()
         store.update(source: "session", failure: failure(.transient, "lost"), canRetry: true)
         store.update(source: "sync-recovery", failure: failure(.transient, "healed"), title: "同步已自动恢复")
         store.update(source: "runtime", notice: ChatRuntimeErrorNotice.make(
             for: V2RuntimeError(code: "claude_process_retired", message: "wire text", params: nil)))
-        let ids = InputNoticeSources.candidates(store: store).map(\.id)
-        #expect(ids == ["session"])
-        #expect(InputNoticeSources.candidates(store: store, silencesSelfHeal: false).map(\.id) == ["session", "sync-recovery"])
+        let candidates = InputNoticeSources.candidates(store: store)
+        #expect(candidates.map(\.id) == ["session", "runtime"])
+        let runtime = try #require(candidates.last)
+        #expect(runtime.kind == .general)
+        #expect(runtime.title == "任务已中断")
+        #expect(!runtime.detail.isEmpty)
+        #expect(InputNoticeSlot().current(from: candidates)?.id == "session")
+        #expect(InputNoticeSources.candidates(store: store, silencesSelfHeal: false).map(\.id)
+            == ["session", "sync-recovery", "runtime"])
+    }
+
+    /// An info toast (a command success that fell back from the bottom toast)
+    /// draws in the standard skin, not the warning one.
+    @Test func anInfoToastUsesTheStandardTier() throws {
+        let store = ChatToastStore()
+        store.showInfo(source: "command-success", title: "指令已完成。", message: "")
+        let notice = try #require(InputNoticeSources.candidates(store: store).first)
+        #expect(notice.kind == .general)
+        #expect(notice.tier == .standard)
+        #expect(notice.action == nil)
+        store.dismiss("command-success")
+        #expect(InputNoticeSources.candidates(store: store).isEmpty)
     }
 
     @Test func candidatesCarryRetryTierAndDirectFacts() throws {

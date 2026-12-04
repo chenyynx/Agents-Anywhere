@@ -12,15 +12,16 @@ import SwiftUI
 /// - warning: no fill, `CodeAttachmentHairline` outline, glyph only in
 ///   `CodePageTheme.failureGlyphPartialColor`;
 /// - danger: title, detail and glyph in `CodePageTheme.failureGlyphFailedColor`
-///   on the standard fill. Batch 1 adds `AppTheme.dangerNoticeFill`; the
-///   integration pass swaps it in here once both batches are on core.
+///   on `AppTheme.dangerNoticeFill`.
 ///
 /// Type: Anthropic Sans 15 / 550 title, 13 / 400 detail. Collapsed it reads
 /// 「标题… ›」 on one line; expanded it shows the bold title, the detail and
 /// an optional full-width outlined capsule (`CodeInlineButtonStyle`), like the
-/// official usage card. Every appearance plays a warning notification
-/// haptic, gated by `HapticGate.statusAllowed()` so it never collides with a
-/// user-gesture cue.
+/// official usage card. Every appearance plays one warning notification
+/// haptic, claimed through `HapticGate.claimPopupHaptic()` (one cue per popup
+/// window across every slot, toast and alert) and skipped right after the
+/// user's own gesture: closing a notice notes a user action, so the notice
+/// it reveals does not buzz under the finger.
 struct InputNoticeView: View {
     let notice: InputNotice
     var isActionRunning = false
@@ -52,7 +53,9 @@ struct InputNoticeView: View {
             isExpanded = false
             hapticTick += 1
         }
-        .sensoryFeedback(.warning, trigger: hapticTick) { _, _ in HapticGate.statusAllowed() }
+        .sensoryFeedback(.warning, trigger: hapticTick) { _, _ in
+            HapticGate.statusAllowed() && HapticGate.claimPopupHaptic()
+        }
         .accessibilityIdentifier("chat.inputNotice")
     }
 
@@ -127,7 +130,12 @@ struct InputNoticeView: View {
 
     @ViewBuilder private var dismissButton: some View {
         if notice.isDismissible, let onDismiss {
-            Button(action: onDismiss) {
+            Button {
+                // The user's own gesture: the notice revealed underneath must
+                // not buzz in the same moment.
+                HapticGate.noteUserAction()
+                onDismiss()
+            } label: {
                 AnthropiconView(name: "anthropicon.x", size: .medium)
                     .foregroundStyle(detailColor)
                     .frame(width: 32, height: 32)
@@ -157,8 +165,10 @@ struct InputNoticeView: View {
     @ViewBuilder private var chrome: some View {
         let shape = RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous)
         switch notice.tier {
-        case .standard, .danger:
+        case .standard:
             shape.fill(AppTheme.composerControlFill(colorScheme))
+        case .danger:
+            shape.fill(AppTheme.dangerNoticeFill(colorScheme))
         case .warning:
             shape.strokeBorder(CodeAttachmentHairline.color.resolved(for: colorScheme), lineWidth: 1 / displayScale)
         }
@@ -223,6 +233,8 @@ struct ChatToastNoticeSlot: View {
     let onRetry: (String) async -> Void
     var extra: [InputNotice] = []
     var onDismiss: (String) -> Void = { _ in }
+    /// The sheets keep 16; the chat page aligns the notice with its composer.
+    var horizontalInset: CGFloat = 16
 
     @State private var slot = InputNoticeSlot()
 
@@ -238,7 +250,7 @@ struct ChatToastNoticeSlot: View {
                         isActionRunning: isRetrying,
                         onAction: { _ in Task { await onRetry(notice.id) } },
                         onDismiss: { dismiss(notice) })
-                        .padding(.horizontal, 16)
+                        .padding(.horizontal, horizontalInset)
                         .padding(.top, 4)
                         .padding(.bottom, 10)
                         .frame(maxWidth: ChatControlMetrics.maximumContentWidth)

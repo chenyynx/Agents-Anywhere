@@ -28707,6 +28707,78 @@
           }
         }
       }
+    },
+    "二维码已过期": {
+      "comment": "Notice redesign v1 (QR login expired empty state).",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "QR code expired"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "二维码已过期"
+          }
+        }
+      }
+    },
+    "重新扫码": {
+      "comment": "Notice redesign v1 (QR login expired empty state).",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Scan again"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重新扫码"
+          }
+        }
+      }
+    },
+    "无法打开会话": {
+      "comment": "Notice redesign v1 (full-screen empty state on a failed first open).",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn’t open the session"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法打开会话"
+          }
+        }
+      }
+    },
+    "无法加载对话选项": {
+      "comment": "Notice redesign v1 (danger notice for a failed settings load).",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn’t load the chat options"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法加载对话选项"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

@@ -5,6 +5,10 @@ struct QRCodeLoginView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var path: [QRLoginRoute] = []
     @State private var isClosing = false
+    /// Bumped by 「重新扫码」 and by any pop back toward the scan step, so the
+    /// scanner starts over even though the navigation stack keeps its root
+    /// view (and the camera's one-shot `didReadCode` flag) alive.
+    @State private var scanGeneration = 0
 
     var onDashboardRequested: () -> Void = {}
 
@@ -17,6 +21,7 @@ struct QRCodeLoginView: View {
                     path.append(.confirm(payload))
                 },
             )
+            .id(scanGeneration)
             .navigationDestination(for: QRLoginRoute.self) { route in
                 switch route {
                 case let .confirm(payload):
@@ -36,6 +41,11 @@ struct QRCodeLoginView: View {
                         onSignedIn: {
                             path.append(.success)
                         },
+                        onRescan: {
+                            // Emptying the path triggers the rebuild below;
+                            // bumping here too would build the scanner twice.
+                            path.removeAll()
+                        },
                     )
                 case .success:
                     AuthResultView(
@@ -54,6 +64,13 @@ struct QRCodeLoginView: View {
                     .navigationBarBackButtonHidden(true)
                 }
             }
+        }
+        // Only when the scanner becomes the top step again (any path back to
+        // the root, including 「重新扫码」): the camera's one-shot read flag
+        // must start over with it, not eat the next QR code. Popping one
+        // level to the confirm step keeps that step's state.
+        .onChange(of: path) { previous, next in
+            if next.count < previous.count, next.isEmpty { scanGeneration += 1 }
         }
         .appSheetPresentation(.expanded)
     }
@@ -205,50 +222,114 @@ private struct QRWaitingStepView: View {
     let payload: MobileLoginPayload
     let onCancel: () -> Void
     let onSignedIn: () -> Void
+    let onRescan: () -> Void
+
+    /// The request reached a terminal state: the waiting screen must not keep
+    /// spinning behind an alert. A spent code or a refused request needs a
+    /// fresh scan; a poll failure keeps the same request and retries it.
+    private enum Terminal: Equatable {
+        case expired
+        case rejected
+        case consumed
+        case failed(String)
+
+        var title: String {
+            switch self {
+            case .expired: String(localized: "二维码已过期")
+            case .rejected, .consumed, .failed: String(localized: "Login Request Failed")
+            }
+        }
+
+        var message: String {
+            switch self {
+            case .expired: String(localized: "This login request expired. Scan a new QR code.")
+            case .rejected: String(localized: "This login request was rejected.")
+            case .consumed: String(localized: "This login request has already been used.")
+            case .failed(let detail): detail
+            }
+        }
+
+        var icon: String {
+            switch self {
+            case .expired: "anthropicon.clock"
+            case .rejected, .consumed: "anthropicon.warning"
+            case .failed: "anthropicon.cloud"
+            }
+        }
+
+        var needsRescan: Bool {
+            if case .failed = self { return false }
+            return true
+        }
+    }
 
     @State private var statusText = String(localized: "Waiting for confirmation")
     @State private var isFinishing = false
-    @State private var alertMessage: String?
+    @State private var terminal: Terminal?
     @State private var pollingTask: Task<Void, Never>?
 
     var body: some View {
-        AuthScreen(
-            title: String(localized: "Confirm on Web"),
-            subtitle: String(localized: "Click confirm in the web console, then return here."),
-            showsCancel: !isFinishing,
-            onCancel: onCancel,
-        ) {
-            VStack(spacing: 24) {
-                AppSymbol("desktopcomputer.and.arrow.down", size: 58)
-                    .foregroundStyle(AppTheme.primaryText(colorScheme))
+        Group {
+            if let terminal {
+                // A page-level terminal state, centered in the navigation
+                // content (not inside AuthScreen's ScrollView, which would
+                // leave it top-aligned at its intrinsic height).
+                FullScreenEmptyState(
+                    icon: terminal.icon,
+                    title: terminal.title,
+                    message: terminal.message,
+                    onRetry: {
+                        if terminal.needsRescan { onRescan() } else { startPolling() }
+                    },
+                    retryTitle: terminal.needsRescan
+                        ? String(localized: "重新扫码")
+                        : String(localized: "重试"))
+                    .navigationTitle(String(localized: "QR Code Login"))
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar { SheetCloseToolbar(disabled: isFinishing) { onCancel() } }
+            } else {
+                AuthScreen(
+                    title: String(localized: "Confirm on Web"),
+                    subtitle: String(localized: "Click confirm in the web console, then return here."),
+                    showsCancel: !isFinishing,
+                    onCancel: onCancel,
+                ) {
+                    VStack(spacing: 24) {
+                        AppSymbol("desktopcomputer.and.arrow.down", size: 58)
+                            .foregroundStyle(AppTheme.primaryText(colorScheme))
 
-                Text(statusText)
-                    .font(.headline)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                    .frame(maxWidth: .infinity)
+                        Text(statusText)
+                            .font(.headline)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                            .frame(maxWidth: .infinity)
 
-                ProgressView()
-                    .controlSize(.large)
-                    .tint(AppTheme.primaryText(colorScheme))
-                    .padding(.top, 4)
+                        ProgressView()
+                            .controlSize(.large)
+                            .tint(AppTheme.primaryText(colorScheme))
+                            .padding(.top, 4)
+                    }
+                    .padding(.vertical, 24)
+                }
             }
-            .padding(.vertical, 24)
         }
         .onAppear {
-            startPolling()
+            if terminal == nil { startPolling() }
         }
         .onDisappear {
             stopPolling()
         }
-        .navigationBarBackButtonHidden(isFinishing)
-        // Polling has stopped by the time this posts: the waiting step is over.
-        .noticeRouter(.emptyState, title: String(localized: "Login Status"), message: $alertMessage,
-                      dismissTitle: String(localized: "OK"))
+        // A terminal state is an error surface: one warning per transition,
+        // claimed through the shared popup gate.
+        .sensoryFeedback(.warning, trigger: terminal) { old, new in
+            new != nil && new != old && HapticGate.claimPopupHaptic()
+        }
+        .navigationBarBackButtonHidden(isFinishing || terminal != nil)
     }
 
     private func startPolling() {
         stopPolling()
+        terminal = nil
         statusText = String(localized: "Waiting for confirmation")
         pollingTask = Task {
             while !Task.isCancelled {
@@ -269,7 +350,7 @@ private struct QRWaitingStepView: View {
     @MainActor
     private func pollApprovalOnce() async -> Bool {
         guard let status = await appState.mobileLoginStatus(payload: payload) else {
-            alertMessage = appState.authError ?? String(localized: "Could not check the login status.")
+            terminal = .failed(appState.authError ?? String(localized: "Could not check the login status."))
             return false
         }
 
@@ -281,16 +362,16 @@ private struct QRWaitingStepView: View {
             statusText = String(localized: "Waiting for confirmation")
             return true
         case "rejected":
-            alertMessage = String(localized: "This login request was rejected.")
+            terminal = .rejected
             return false
         case "expired":
-            alertMessage = String(localized: "This login request expired. Scan a new QR code.")
+            terminal = .expired
             return false
         case "consumed":
-            alertMessage = String(localized: "This login request has already been used.")
+            terminal = .consumed
             return false
         default:
-            alertMessage = String(localized: "Current login status: \(status.status)")
+            terminal = .failed(String(localized: "Current login status: \(status.status)"))
             return false
         }
     }
@@ -303,7 +384,7 @@ private struct QRWaitingStepView: View {
             onSignedIn()
         } else {
             isFinishing = false
-            alertMessage = appState.authError ?? String(localized: "The login could not be completed.")
+            terminal = .failed(appState.authError ?? String(localized: "The login could not be completed."))
         }
     }
 }

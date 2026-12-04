@@ -17,8 +17,11 @@ struct FullScreenEmptyState: View {
     let icon: String
     let title: String
     var message: String? = nil
-    /// The outlined 「重试」 capsule's action. Nil draws no capsule.
+    /// The outlined capsule's action. Nil draws no capsule.
     var onRetry: (() -> Void)? = nil
+    /// The capsule's label; 「重试」 unless the caller asks for its own verb
+    /// (the spent QR code asks to scan again).
+    var retryTitle: String = String(localized: "重试")
 
     @Environment(\.colorScheme) private var colorScheme
     @ScaledMetric(relativeTo: .subheadline) private var titleSize: CGFloat = 15
@@ -61,7 +64,7 @@ struct FullScreenEmptyState: View {
                     HStack(spacing: 4) {
                         AnthropiconView(name: "anthropicon.arrowClockwise", size: .small)
                             .frame(width: 14, height: 14)
-                        Text("重试")
+                        Text(retryTitle)
                     }
                 }
                 .buttonStyle(CodeInlineButtonStyle())

@@ -11,7 +11,7 @@ struct AccountIdentitySettingsView: View {
     @State private var isLoadingConfig = false
     @State private var cooldown = 0
     @State private var codeSent = false
-    @State private var error: String?
+    @State private var notice: RoutedNotice?
 
     private var normalized: String { draft.text.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var title: LocalizedStringResource { mode == .nickname ? "Nickname" : "Email" }
@@ -107,9 +107,7 @@ struct AccountIdentitySettingsView: View {
             guard cooldown > 0 else { return }
             do { try await Task.sleep(for: .seconds(1)); cooldown -= 1 } catch {}
         }
-        .alert(String(localized: "Account update failed"), isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
-            Button(String(localized: "OK"), role: .cancel) { error = nil }
-        } message: { Text(error ?? "") }
+        .noticeRouter($notice)
     }
 
     private func loadConfig() async {
@@ -117,7 +115,13 @@ struct AccountIdentitySettingsView: View {
         defer { isLoadingConfig = false }
         do { config = try await appState.accountAuthConfig() }
         catch is CancellationError {}
-        catch { self.error = error.localizedDescription }
+        catch { post(.danger, error) }
+    }
+    /// Loading the form's config fails in place; a save or code request is
+    /// the result of a tap.
+    private func post(_ kind: NoticeKind, _ error: Error) {
+        notice = RoutedNotice(kind, title: String(localized: "Account update failed"),
+                              detail: error.localizedDescription, dismissTitle: String(localized: "OK"))
     }
     private func save() {
         guard canSave, !draft.isWorking else { return }
@@ -130,7 +134,7 @@ struct AccountIdentitySettingsView: View {
                 if mode == .nickname { try await appState.updateAccountProfile(displayName: normalized) }
                 else { try await appState.bindAccountEmail(email: normalized, code: verificationRequired ? draft.code : nil) }
                 draft.initialText = draft.text; draft.code = ""; dismiss()
-            } catch { self.error = error.localizedDescription }
+            } catch { post(.toast, error) }
         }
     }
     private func sendCode() {
@@ -141,7 +145,7 @@ struct AccountIdentitySettingsView: View {
             do {
                 let response = try await appState.sendAccountEmailCode(email: normalized)
                 cooldown = max(response.retryAfter, 1); codeSent = true
-            } catch { self.error = error.localizedDescription }
+            } catch { post(.toast, error) }
         }
     }
 }

@@ -67,9 +67,8 @@ struct AccountSettingsSheet: View {
                 Text(String(localized: "Your saved credentials will be removed from this device. You will need to sign in again to reconnect."))
             }
             .popupHaptic(confirmsSignOut)
-            .alert(String(localized: "Could not sign out"), isPresented: Binding(get: { signOutError != nil }, set: { if !$0 { signOutError = nil } })) {
-                Button(String(localized: "OK"), role: .cancel) { signOutError = nil }
-            } message: { Text(signOutError ?? "") }
+            .noticeRouter(.toast, title: String(localized: "Could not sign out"), message: $signOutError,
+                          dismissTitle: String(localized: "OK"))
         }
         .overlay(alignment: .top) { ChatErrorToasts(store: toasts, isRetrying: false, onRetry: { _ in }) }
         .onChange(of: appState.accountError) { _, error in

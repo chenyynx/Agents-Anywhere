@@ -91,22 +91,8 @@ struct AvatarSettingsView: View {
                 candidate: draft.offset
             )
         }
-        .alert(String(localized: "Could not use photo"), isPresented: localErrorBinding) {
-            Button(String(localized: "OK"), role: .cancel) {
-                localError = nil
-            }
-        } message: {
-            Text(localError ?? "")
-        }
-    }
-
-    private var localErrorBinding: Binding<Bool> {
-        Binding(
-            get: { localError != nil },
-            set: { isPresented in
-                if !isPresented { localError = nil }
-            }
-        )
+        .noticeRouter(.toast, title: String(localized: "Could not use photo"), message: $localError,
+                      dismissTitle: String(localized: "OK"))
     }
 
     private func loadImage(_ item: PhotosPickerItem) async {

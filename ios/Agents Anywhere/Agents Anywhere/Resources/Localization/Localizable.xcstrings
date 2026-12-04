@@ -15470,6 +15470,23 @@
         }
       }
     },
+    "服务器暂时不可用，请稍后重试。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The server is temporarily unavailable. Please try again later."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "服务器暂时不可用，请稍后重试。"
+          }
+        }
+      }
+    },
     "服务器未返回下一页数据，导出已停止，请重试。": {
       "extractionState": "manual",
       "localizations": {

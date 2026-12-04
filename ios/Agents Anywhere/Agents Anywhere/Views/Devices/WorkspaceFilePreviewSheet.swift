@@ -55,7 +55,7 @@ struct WorkspaceFilePreviewSheet: View {
                         FullScreenEmptyState(
                             icon: "anthropicon.warning",
                             title: String(localized: "无法预览文件"),
-                            message: error,
+                            message: previewFailureText(error),
                             onRetry: canRead ? { attempt += 1 } : nil)
                     }
                 } else if loading { ProgressView(String(localized: "加载预览…")).padding(20).background(.regularMaterial, in: .rect(cornerRadius: 18)) }
@@ -117,6 +117,18 @@ struct WorkspaceFilePreviewSheet: View {
             await openInBrowser()
         }
     }
+    /// `HTTPTransport` falls back to Foundation's English status phrase for an
+    /// HTTP error, so a 500 would read "internal server error" in the page.
+    /// The preview state shows a sentence instead.
+    private func previewFailureText(_ message: String) -> String {
+        switch message.lowercased() {
+        case "internal server error", "bad gateway", "service unavailable", "gateway timeout":
+            return String(localized: "服务器暂时不可用，请稍后重试。")
+        default:
+            return message
+        }
+    }
+
     private func preparePreviewURL(embedded: Bool = true) async throws -> URL {
         let entry = V2WorkspaceEntry(name: name, path: path, type: "file", size: nil, modifiedAt: nil)
         return try await service.previewURL(connectorId: connectorId, root: root,

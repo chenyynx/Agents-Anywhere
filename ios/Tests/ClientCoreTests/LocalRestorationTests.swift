@@ -311,6 +311,33 @@ import Testing
         restored.reset()
     }
 
+    /// PendingSendStack (default on): a message queued offline has not
+    /// uploaded its attachments yet and never left the client, so a relaunch
+    /// re-arms it as queued (with its local bytes) instead of demoting it to
+    /// an uncertain record that would block a re-send.
+    @Test func restoredOfflineQueuedAttachmentStaysQueuedBeforeItsUpload() async throws {
+        try #require(PendingSendStack.enabled)
+        let url = location(); defer { try? FileManager.default.removeItem(at: url) }
+        let local = V2LocalStore(directory: url); let first = repo(TestHTTPTransport(), local: local)
+        _ = try await first.load(sessionId: "session")
+        let session = first.session(id: "session")
+        session.composer.attachments = [ChatAttachment(id: "local-1", name: "note.txt", data: Data([1]), mediaType: "text/plain")]
+        let item = try #require(session.enqueueDraft())
+        #expect(!item.isUploadComplete)
+        await first.flushCache(); first.reset()
+
+        let http = TestHTTPTransport(); let restored = repo(http, local: V2LocalStore(directory: url))
+        restored.updateConnectivity(.init(availability: .offline)); _ = try await restored.load(sessionId: "session")
+        let model = restored.session(id: "session")
+        #expect(model.sendQueue.items.map(\.id) == [item.id])
+        #expect(model.sendQueue.head?.state == .queued)
+        #expect(model.sendQueue.head?.isUploadComplete == false)
+        #expect(model.sendQueue.head?.attachments.first?.data == Data([1]))
+        #expect(model.pendingMessages.isEmpty)
+        #expect(http.calls.isEmpty)
+        restored.reset()
+    }
+
     @Test func restoredDashboardStaysReadableUntilTheCompleteInventoryReplacesIt() async throws {
         let url = location(); defer { try? FileManager.default.removeItem(at: url) }
         let local = V2LocalStore(directory: url); let http = TestHTTPTransport()

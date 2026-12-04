@@ -75,6 +75,73 @@ def test_a_non_git_directory_reports_no_git_rather_than_failing(tmp_path: Path) 
     assert result["files"] == []
 
 
+def test_a_non_git_root_falls_back_to_the_repository_of_an_edited_path(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "root"
+    root.mkdir()
+    (root / "worktree").mkdir()
+    repo = _repo(root / "worktree")
+    (repo / "a.txt").write_text("one\n")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-qm", "init")
+    (repo / "a.txt").write_text("two\n")
+
+    result = _diff(root, paths=[str(repo / "a.txt")])
+
+    assert result["isGit"] is True
+    assert Path(result["root"]) == repo
+    assert _by_path(result)["a.txt"]["status"] == "modified"
+
+
+def test_the_fallback_resolves_a_relative_edited_path(tmp_path: Path) -> None:
+    root = tmp_path / "root"
+    root.mkdir()
+    (root / "worktree").mkdir()
+    repo = _repo(root / "worktree")
+    (repo / "a.txt").write_text("one\n")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-qm", "init")
+    (repo / "a.txt").write_text("two\n")
+
+    result = _diff(root, paths=["worktree/a.txt"])
+
+    assert result["isGit"] is True
+    assert Path(result["root"]) == repo
+
+
+def test_the_fallback_ignores_paths_outside_the_workspace(tmp_path: Path) -> None:
+    root = tmp_path / "root"
+    root.mkdir()
+    (tmp_path / "outside").mkdir()
+    outside = _repo(tmp_path / "outside")
+    (outside / "a.txt").write_text("one\n")
+    _git(outside, "add", ".")
+    _git(outside, "commit", "-qm", "init")
+    (outside / "a.txt").write_text("two\n")
+
+    result = _diff(root, paths=[str(outside / "a.txt")])
+
+    assert result["isGit"] is False
+
+
+def test_the_fallback_resolves_a_worktree_from_its_git_file(tmp_path: Path) -> None:
+    (tmp_path / "main").mkdir()
+    repo = _repo(tmp_path / "main")
+    (repo / "a.txt").write_text("one\n")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-qm", "init")
+    worktree = tmp_path / "linked"
+    _git(repo, "worktree", "add", "-q", str(worktree), "-b", "linked-branch")
+    (worktree / "a.txt").write_text("two\n")
+
+    result = _diff(tmp_path, paths=[str(worktree / "a.txt")])
+
+    assert result["isGit"] is True
+    assert Path(result["root"]) == worktree
+    assert _by_path(result)["a.txt"]["status"] == "modified"
+
+
 @pytest.mark.parametrize("bad", ["-u", "--output=/tmp/pwn", "HEAD\nstatus", "HEAD;rm"])
 def test_revisions_cannot_smuggle_git_options(tmp_path: Path, bad: str) -> None:
     repo = _repo(tmp_path)

@@ -278,9 +278,13 @@ def _default_base(root: Path) -> str:
         if not exists:
             continue
         merge_base = _run_text(root, ["merge-base", "HEAD", name])
-        if merge_base and merge_base != head:
-            return merge_base
-        return "HEAD"
+        if not merge_base:
+            # An unrelated `origin/core` must not stop the search; a
+            # repository can have a stale branch with that name.
+            continue
+        if merge_base == head:
+            return "HEAD"
+        return merge_base
     upstream = _run_text(root, ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"])
     if upstream:
         merge_base = _run_text(root, ["merge-base", "HEAD", upstream])

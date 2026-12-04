@@ -2063,12 +2063,16 @@ def test_pending_or_failed_capability_discovery_does_not_block_rpc(
 
         monkeypatch.setattr(client, "ensure_access_token", authenticate)
         monkeypatch.setattr(client._dispatcher, "new_session", new_session)
-        monkeypatch.setattr(
-            "connector.server.client.websockets.connect",
-            lambda *args, **kwargs: WebSocketContext(),
-        )
+        connect_kwargs: dict[str, Any] = {}
+
+        def connect(*args: Any, **kwargs: Any) -> WebSocketContext:
+            connect_kwargs.update(kwargs)
+            return WebSocketContext()
+
+        monkeypatch.setattr("connector.server.client.websockets.connect", connect)
         try:
             await asyncio.wait_for(client.run_once(), timeout=2)
+            assert connect_kwargs["max_size"] == 32 * 1024 * 1024
             response = next(
                 message
                 for message in websocket.messages

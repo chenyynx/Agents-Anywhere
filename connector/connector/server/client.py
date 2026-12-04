@@ -281,6 +281,11 @@ class BackendRpcClient:
                 "X-Device-OS": device_os(),
             },
             proxy=None if is_loopback_url(self.config.server_url) else True,
+            # websockets' client default is 1 MiB. The server sends one RPC
+            # request per frame; a cumulative-diff request carries many
+            # edit snippets and can exceed that, and a 1009 close drops the
+            # whole connector/device. Keep a bounded but comfortable cap.
+            max_size=32 * 1024 * 1024,
         ) as ws:
             self._rpc.set_connection(ws)
             capabilities_task = asyncio.create_task(

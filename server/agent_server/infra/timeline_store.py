@@ -886,6 +886,48 @@ class SqlTimelineStore:
         items.reverse()
         return items, has_more
 
+    async def list_file_changes(
+        self,
+        session_id: str,
+        *,
+        limit: int,
+    ) -> tuple[list[TimelineItem], bool]:
+        """The newest file-change rows, oldest first.
+
+        The Changes sheet's non-git fallback needs every file the session
+        touched, not just the rows in a fixed timeline window. The mirrored
+        `kind` column filters in SQL without parsing payload JSON: a payload
+        can carry a `\\u0000` escape, which PostgreSQL's JSON/JSONB input
+        rejects, and casting it would take down the whole read. Python still
+        re-checks `content.kind` and skips a malformed payload.
+        """
+
+        async with self._engine.connect() as conn:
+            rows = (
+                await conn.execute(
+                    timeline_items.select()
+                    .where(timeline_items.c.session_id == session_id)
+                    .where(timeline_items.c.kind == "file_change")
+                    .order_by(
+                        timeline_items.c.order_seq.desc(),
+                        timeline_items.c.updated_seq.desc(),
+                        timeline_items.c.id.desc(),
+                    )
+                    .limit(limit + 1)
+                )
+            ).mappings().all()
+        items: list[TimelineItem] = []
+        for row in rows[:limit]:
+            try:
+                item = TimelineItem.model_validate_json(row["payload_json"])
+            except ValueError:
+                continue
+            if not isinstance(item.content, dict) or item.content.get("kind") != "file_change":
+                continue
+            items.append(item)
+        items.reverse()
+        return items, len(rows) > limit
+
     async def list_before_order_seq(
         self,
         session_id: str,

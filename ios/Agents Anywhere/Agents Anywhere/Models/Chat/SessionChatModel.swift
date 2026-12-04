@@ -979,7 +979,9 @@ final class SessionChatModel {
         queueEnqueueTick += 1
         guard !item.isUploadComplete, !session.isSendPathOffline else { return }
         Task {
-            _ = await uploadQueuedAttachments(item)
+            // Through the single flight: an enqueue that lands while another
+            // pass is uploading must not send the same attachment twice.
+            await completeQueuedUploads()
             session.evaluateSendQueue()
         }
     }
@@ -1085,7 +1087,9 @@ final class SessionChatModel {
         }
         queueEnqueueTick += 1
         Task {
-            _ = await uploadQueuedAttachments(item)
+            // Through the single flight: an enqueue that lands while another
+            // pass is uploading must not send the same attachment twice.
+            await completeQueuedUploads()
             // The upload may have been the last closed gate; give the queue its
             // turn now instead of waiting for the next frame.
             session.evaluateSendQueue()
@@ -1143,11 +1147,12 @@ final class SessionChatModel {
     }
 
     /// Single flight for the queued-attachment pass. Opening the page, a
-    /// reconnect and the banner's retry can overlap; two concurrent passes
-    /// upload the same attachment twice and can pause the queue for a failure
-    /// the other pass was about to clear. A caller that arrives mid-pass joins
-    /// it and asks for one more pass afterwards, since the queue can gain a
-    /// message while the pass iterates its snapshot.
+    /// reconnect, the banner's retry and an enqueue's eager upload can
+    /// overlap; two concurrent passes upload the same attachment twice and
+    /// can pause the queue for a failure the other pass was about to clear. A
+    /// caller that arrives mid-pass joins it and asks for one more pass
+    /// afterwards, since the queue can gain a message while the pass iterates
+    /// its snapshot.
     @ObservationIgnored private var queuedUploadsPass: Task<Void, Never>?
     @ObservationIgnored private var queuedUploadsRerunRequested = false
 
@@ -1361,7 +1366,9 @@ final class SessionChatModel {
             }
             queueEnqueueTick += 1
             Task {
-                _ = await uploadQueuedAttachments(item)
+                // Through the single flight: an enqueue that lands while
+                // another pass is uploading must not upload twice.
+                await completeQueuedUploads()
                 session.evaluateSendQueue()
             }
             return

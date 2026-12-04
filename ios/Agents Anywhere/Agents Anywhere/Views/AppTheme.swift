@@ -77,6 +77,26 @@ enum AppTheme {
         scheme == .dark ? Color.white.opacity(0.16) : Color.black.opacity(0.10)
     }
 
+    /// The danger notice card's fill (notice redesign v1,
+    /// `ChatDangerNoticeCard`). Sampled from the official 「无法加载此连接器」
+    /// card in the user's device screenshots: light #F5D7D7 (IMG_0030),
+    /// dark #3C0E0E (IMG_0034).
+    static func dangerNoticeFill(_ scheme: ColorScheme) -> Color {
+        scheme == .dark
+            ? Color(red: 60.0 / 255.0, green: 14.0 / 255.0, blue: 14.0 / 255.0)
+            : Color(red: 245.0 / 255.0, green: 215.0 / 255.0, blue: 215.0 / 255.0)
+    }
+
+    /// The lift under an inline capsule button inside a notice card: white at
+    /// 10% in dark mode, clear in light mode. Derived from the official dark
+    /// captures, where the capsule over a card reads lighter than the card:
+    /// #202020 → #363636 ((54-32)/(255-32) ≈ 0.099) and #3C0E0E → #4F2526
+    /// ((79-60)/(255-60) ≈ 0.097, (37-14)/(255-14) ≈ 0.095) — a white
+    /// overlay of ≈ 0.10.
+    static func inlineButtonDarkTint(_ scheme: ColorScheme) -> Color {
+        scheme == .dark ? Color.white.opacity(0.10) : Color.clear
+    }
+
     /// The official composer send fill (#C6613F), used only by the send key
     /// when the user keeps the default accent.
     static let claudeTerracotta = Color(red: 198.0 / 255.0, green: 97.0 / 255.0, blue: 63.0 / 255.0)

@@ -3,23 +3,30 @@ import SwiftUI
 /// The official interrupted-response notice (ClaudeChatUI.InterruptedResponseBanner).
 ///
 /// Decompiled shape (26110919 Claude.app): `ChatMessageBanner` — one
-/// `RoundedRectangle`-bordered line, a leading `info.circle` glyph and the
+/// `RoundedRectangle`-bordered line, a leading info glyph and the
 /// sentence 「<Agent> 的回复已中断。」. The official variant also
 /// carries an optional Retry capsule; pp 2026-11-14 chose the notice-only
-/// variant until the runtime gains a regenerate path.
+/// variant until the runtime gains a regenerate path. Notice redesign v1
+/// (2026-12-05) adds the capsule as an option: it draws only when a caller
+/// passes `onRetry`, so today's call sites keep the one-line card.
 ///
 /// Metrics are measured from the official screenshot (@3x, 393pt wide) and
 /// cross-checked against the design-system constants:
 /// - card width = content width (16pt page margins);
 /// - height 40.3pt = 10pt vertical padding + a 20.8pt line box;
 /// - 12pt horizontal padding, 20pt icon slot + 8pt gap;
-/// - 13pt text, `info.circle` drawn at 16pt (the official 4px ring at @3x);
-/// - #52514E ink, ~10% black hairline, 12pt continuous corners.
+/// - 13pt text, the info glyph drawn at 16pt (the official 4px ring at @3x);
+/// - #52514E ink (`AppTheme.composerRowIcon`), ~10% black hairline, 12pt
+///   continuous corners;
+/// - light: border only on the page; dark: the `bg000` tile fill #20201F
+///   (`AppTheme.composerTileBackground`) under the hairline.
 struct ChatInterruptedNoticeCard: View {
     /// The session's configured agent name ("Claude", "Codex", …). The
     /// official copy names the agent; AA must not hardcode Claude for
     /// non-Claude runtimes (pp 2026-11-14).
     let agentName: String
+    /// The trailing 「重试」 capsule's action. Nil draws no capsule.
+    var onRetry: (() -> Void)? = nil
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.displayScale) private var displayScale
@@ -30,7 +37,8 @@ struct ChatInterruptedNoticeCard: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            AppSymbol("info.circle", size: 16)
+            AnthropiconView(name: "anthropicon.info", size: .small)
+                .frame(width: 16, height: 16)
                 .frame(width: 20, height: 20)
 
             Text("\(agentName) 的回复已中断。")
@@ -41,13 +49,21 @@ struct ChatInterruptedNoticeCard: View {
                 .fixedSize(horizontal: false, vertical: true)
 
             Spacer(minLength: 0)
+
+            if let onRetry {
+                NoticeRetryButton(action: onRetry)
+            }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
-        .foregroundStyle(ink)
+        .foregroundStyle(AppTheme.composerRowIcon(colorScheme))
         .background {
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(border, lineWidth: 1 / displayScale)
+            ZStack {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(fill)
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(Self.border(colorScheme), lineWidth: 1 / displayScale)
+            }
         }
         // The collection column already carries the official 16pt page inset
         // (CodeMessageRowView relies on the same column margin), so the card
@@ -55,17 +71,45 @@ struct ChatInterruptedNoticeCard: View {
         .accessibilityElement(children: .combine)
     }
 
-    /// Measured `#52514E` on the official light capture. Dark mode keeps the
-    /// same contrast family as the transcript's secondary ink.
-    private var ink: Color {
-        colorScheme == .dark
-            ? Color(.sRGB, red: 0.765, green: 0.761, blue: 0.718)
-            : Color(.sRGB, red: 0.322, green: 0.318, blue: 0.306)
+    /// Light mode keeps the official border-only card on the page
+    /// (`#F9F9F7`); dark mode lays the `bg000` tile fill #20201F under it.
+    private var fill: Color {
+        colorScheme == .dark ? AppTheme.composerTileBackground(colorScheme) : .clear
     }
 
-    /// The card is border-only on the page background: the official fill is
-    /// the same `#F9F9F7` as the page. 10% black light / 14% white dark.
-    private var border: Color {
-        colorScheme == .dark ? Color.white.opacity(0.14) : Color.black.opacity(0.10)
+    /// The notice cards' hairline: 10% black light / 14% white dark. Shared
+    /// with `ChatDangerNoticeCard` so the two cards keep one geometry.
+    static func border(_ scheme: ColorScheme) -> Color {
+        scheme == .dark ? Color.white.opacity(0.14) : Color.black.opacity(0.10)
     }
+}
+
+/// The 「↻ 重试」 capsule inside a notice card: the official inline capsule
+/// (`CodeInlineButtonStyle`, small) with the `inlineButtonDarkTint` lift in
+/// dark mode, so it reads on the card fill the way the official one does.
+struct NoticeRetryButton: View {
+    let action: () -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                AnthropiconView(name: "anthropicon.arrowClockwise", size: .small)
+                    .frame(width: 14, height: 14)
+                Text("重试")
+            }
+        }
+        .buttonStyle(CodeInlineButtonStyle(size: .small))
+        .background(Capsule(style: .continuous).fill(AppTheme.inlineButtonDarkTint(colorScheme)))
+        .accessibilityLabel(Text("重试"))
+    }
+}
+
+#Preview("Interrupted notice") {
+    VStack(spacing: 12) {
+        ChatInterruptedNoticeCard(agentName: "Claude")
+        ChatInterruptedNoticeCard(agentName: "Claude", onRetry: {})
+    }
+    .padding(16)
 }

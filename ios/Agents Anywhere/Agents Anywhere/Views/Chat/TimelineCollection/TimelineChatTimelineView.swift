@@ -276,16 +276,17 @@ struct TimelineChatTimelineView: View, Equatable {
             // the page-level bar treatment.
             .scrollEdgeEffectStyle(.soft, for: .top)
             // Official `ScrollDownIndicator` above the composer. It rides the
-            // same row as the end-of-turn pills band, on the leading edge
-            // (official `SessionPillRow`); without a band AA keeps pp's
-            // centred position (2026-10-27). `safeAreaInsets.bottom` is
+            // same row as the end-of-turn pills band; the official pills bar
+            // puts it leading, but pp asked for the trailing edge beside the
+            // AA band (2026-12-04). Without a band AA keeps the centred
+            // position (2026-10-27). `safeAreaInsets.bottom` is
             // bar + home + keyboard; the list is full-bleed, so this lifts the
             // control clear of the bar. Eight points also keeps the whole
             // 44 pt target clear of the composer bar's hit region; the old
             // 2 pt gap was tight, and pp reported the keyboard rising on a
             // return tap (whether the tap reached the composer is
             // unconfirmed [I]).
-            .overlay(alignment: turnBandInset > 0 ? Alignment.bottomLeading : Alignment.bottom) {
+            .overlay(alignment: turnBandInset > 0 ? Alignment.bottomTrailing : Alignment.bottom) {
                 CodeScrollDownIndicator(state: bridge.scrollDownIndicator) {
                     // The indicator is the reader's explicit return: a
                     // follow-only request would refuse a page in `.reading`
@@ -305,7 +306,7 @@ struct TimelineChatTimelineView: View, Equatable {
                     bridge.controller?.allowLatestAfterHistoryGesture()
                     bridge.controller?.requestBottom(animated: true, forced: true, source: "pill")
                 }
-                .padding(.leading, turnBandInset > 0 ? 16 : 0)
+                .padding(.trailing, turnBandInset > 0 ? 16 : 0)
                 .padding(.bottom, safeAreaInsets.bottom + 8)
             }
             .opacity(model.openingPositionSettled ? 1 : 0)

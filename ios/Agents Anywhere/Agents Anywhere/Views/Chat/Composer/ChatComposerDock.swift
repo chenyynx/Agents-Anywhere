@@ -23,6 +23,13 @@ struct ChatComposerDock: View {
     var isStreaming = false
     var canStop = true
     var isBusy = false
+    /// The session page has not finished opening (`!isOpeningReady`). It does
+    /// NOT reach the composer: the key keeps its normal look (voice key /
+    /// live send key). A send tapped meanwhile is held in `heldSend` and
+    /// replayed when this turns false (`ComposerSendDecision`). Folding it into
+    /// `isBusy` drew the dimmed send glyph at cold launch (b1982,
+    /// pp 2026-12-04).
+    var isOpening = false
     /// The new-session host leaves this at the official "type or hold to
     /// talk" line; a session with history passes its own reply wording.
     var placeholder = String(localized: "输入或长按说话")
@@ -67,6 +74,10 @@ struct ChatComposerDock: View {
     @State private var attachmentError: String?
     @State private var speechError: String?
     @State private var isSending = false
+    /// A send tapped while the page was still opening. Nothing is committed:
+    /// the draft (text and attachments) stays in the editor until the replay,
+    /// so a page that never becomes ready loses nothing.
+    @State private var heldSend = false
     @State private var importCount = 0
     @State private var showsCamera = false
     @State private var pendingCamera = false
@@ -104,7 +115,19 @@ struct ChatComposerDock: View {
                 canSend: canSend, isBusy: isBusy || isSending || importCount > 0,
                 placeholder: speechError ?? placeholder,
                 maximumEditorHeight: maximumEditorHeight, controls: controls,
-                onSend: send, onStop: { Task { await onStop() } },
+                onSend: send, onStop: {
+                    // Opening used to count as busy, which refused the stop
+                    // tap; it still does. Only sends are held for the replay.
+                    guard !isOpening else {
+                        ClientDiagnosticsLog.shared.record(
+                            kind: "composer.send.blocked",
+                            sessionID: sessionChat?.session.id,
+                            detail: ["reason": "opening", "shape": "stop",
+                                     "streaming": isStreaming ? "1" : "0"])
+                        return
+                    }
+                    Task { await onStop() }
+                },
                 onOptions: presentOptions,
                 showsCommands: sessionChat?.offersCommands == true, commandsActive: showsCommandMenu,
                 onCommands: { showsCommandMenu.toggle() },
@@ -159,11 +182,29 @@ struct ChatComposerDock: View {
                 DispatchQueue.main.async { send() }
             }
         }
-        .onDisappear { dictation.stop() }
+        .onDisappear {
+            dictation.stop()
+            // The draft is still in the editor; only the pending replay goes.
+            if heldSend {
+                heldSend = false
+                diagnostics.record("composer.send.held", source: "dock",
+                                   ["phase": "dropped", "why": "disappear"])
+            }
+        }
+        .onChange(of: isOpening) { _, opening in
+            guard ComposerSendDecision.releasesHeldSend(isHeld: heldSend, isOpening: opening) else { return }
+            heldSend = false
+            diagnostics.record("composer.send.held", source: "dock", ["phase": "released"])
+            // Off the update pass, like the dictation replay: the send reads
+            // the state this update settled into (busy, streaming, draft).
+            DispatchQueue.main.async { send() }
+        }
         // Diagnostic-only: the dock's own busy inputs (send-key slide trail).
-        .onChange(of: "\(isBusy)|\(isSending)|\(importCount)", initial: true) { _, _ in
+        .onChange(of: "\(isBusy)|\(isOpening)|\(heldSend)|\(isSending)|\(importCount)", initial: true) { _, _ in
             diagnostics.record("composer.busy", source: "dock", [
                 "hostBusy": ComposerDiagnosticsProbe.flag(isBusy),
+                "hostOpening": ComposerDiagnosticsProbe.flag(isOpening),
+                "held": ComposerDiagnosticsProbe.flag(heldSend),
                 "isSending": ComposerDiagnosticsProbe.flag(isSending),
                 "importCount": String(importCount),
             ])
@@ -285,17 +326,13 @@ struct ChatComposerDock: View {
             return
         }
         let sessionID = sessionChat?.session.id
-        guard !isSending, !isBusy, importCount == 0 else {
-            ClientDiagnosticsLog.shared.record(
-                kind: "composer.send.blocked",
-                sessionID: sessionID,
-                detail: ["reason": isSending ? "sending" : (isBusy ? "busy" : "importing"),
-                         "streaming": isStreaming ? "1" : "0"])
-            return
-        }
         // Commit follows the affordance the bar is showing: the textless stop
         // form has nothing to commit, and each live form carries its own gate.
-        guard affordance.shape != .stop, affordance.isActionEnabled else {
+        switch ComposerSendDecision.resolve(
+            isSending: isSending, isBusy: isBusy, importCount: importCount,
+            affordanceAllows: affordance.shape != .stop && affordance.isActionEnabled,
+            isOpening: isOpening) {
+        case .blocked(let reason) where reason == "affordance":
             ClientDiagnosticsLog.shared.record(
                 kind: "composer.send.blocked",
                 sessionID: sessionID,
@@ -304,6 +341,27 @@ struct ChatComposerDock: View {
                          "enabled": affordance.isActionEnabled ? "1" : "0",
                          "streaming": isStreaming ? "1" : "0"])
             return
+        case .blocked(let reason):
+            ClientDiagnosticsLog.shared.record(
+                kind: "composer.send.blocked",
+                sessionID: sessionID,
+                detail: ["reason": reason,
+                         "streaming": isStreaming ? "1" : "0"])
+            return
+        case .hold:
+            // Still opening: keep the draft in the editor (no commit, no
+            // keyboard change) and replay this send when the page is ready.
+            if !heldSend {
+                heldSend = true
+                diagnostics.record("composer.send.held", source: "dock", [
+                    "phase": "held",
+                    "shape": String(describing: affordance.shape),
+                    "streaming": ComposerDiagnosticsProbe.flag(isStreaming),
+                ])
+            }
+            return
+        case .send:
+            break
         }
         isSending = true
         // A send ends the editing session (the keyboard drops so the reply is

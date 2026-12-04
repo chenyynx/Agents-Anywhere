@@ -613,7 +613,11 @@ struct SessionChatView: View, Equatable {
                 canSelectModel: session.runtime.allows("catalog.model"),
                 canSelectPermission: session.runtime.allows("catalog.permission"),
                 isStreaming: model.isComposerStreaming, canStop: session.runtime.permitsInterruptAttempt(),
-                isBusy: model.isWorking || !model.isOpeningReady, placeholder: composerPlaceholder,
+                // Opening no longer counts as busy: the key keeps its look and
+                // a send tapped meanwhile is held until the page is ready
+                // (cold-launch orange flash, b1982, pp 2026-12-04).
+                isBusy: model.isWorking, isOpening: !model.isOpeningReady,
+                placeholder: composerPlaceholder,
                 isLoadingSettings: model.isLoadingSettings,
                 settingsError: model.settingsError, sessionChat: model,
                 // A defaulted parameter is not part of a function's type: the

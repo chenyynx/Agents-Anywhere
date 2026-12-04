@@ -208,6 +208,97 @@ def test_changes_prefers_the_cumulative_reconstruction() -> None:
     ]
 
 
+def _write_item(path: str, raw: str, line_stat: dict[str, Any]) -> SimpleNamespace:
+    return SimpleNamespace(
+        content={
+            "kind": "file_change",
+            "toolName": "Write",
+            "lineStat": line_stat,
+            "input": {"file_path": path, "content": raw},
+            "changes": [
+                {"path": path, "action": "add", "toolName": "Write", "diff": raw}
+            ],
+        }
+    )
+
+
+def test_changes_renders_a_counted_write_create_as_an_added_file(
+    monkeypatch,
+) -> None:
+    monkeypatch.setenv("AGENT_SERVER_CHANGES_CUMULATIVE", "0")
+    rpc = FakeRpc()
+    rpc.response = {
+        "isGit": False,
+        "root": "/home/ubuntu",
+        "files": [],
+        "fileCount": 0,
+        "truncated": False,
+    }
+    store = FakeStore(cwd="/home/ubuntu")
+    store.items = [
+        _write_item(
+            _NOTE,
+            "hello\nworld\n",
+            {"addedLineCount": 2, "removedLineCount": 0},
+        )
+    ]
+
+    response = _client(store, rpc).get("/sessions/sess_1/changes")
+
+    result = response.json()["result"]
+    assert result["source"] == "turn"
+    file = result["files"][0]
+    assert file["status"] == "added"
+    assert (file["added"], file["removed"]) == (2, 0)
+    assert "new file mode 100644" in file["patch"]
+    assert "+hello" in file["patch"] and "+world" in file["patch"]
+
+
+def test_changes_skips_failed_file_changes(monkeypatch) -> None:
+    monkeypatch.setenv("AGENT_SERVER_CHANGES_CUMULATIVE", "0")
+    rpc = FakeRpc()
+    rpc.response = {
+        "isGit": False,
+        "root": "/home/ubuntu",
+        "files": [],
+        "fileCount": 0,
+        "truncated": False,
+    }
+    store = FakeStore(cwd="/home/ubuntu")
+    item = _edit_item(_NOTE, "a\n", "b\n", _ONE_LINE_DIFF)
+    item.content["isError"] = True
+    store.items = [item]
+
+    response = _client(store, rpc).get("/sessions/sess_1/changes")
+
+    result = response.json()["result"]
+    assert result["isGit"] is False
+    assert result["files"] == []
+    assert [call[0] for call in rpc.calls] == ["git.diff"]
+
+
+def test_changes_never_renders_a_write_update_as_a_whole_file_addition(
+    monkeypatch,
+) -> None:
+    monkeypatch.setenv("AGENT_SERVER_CHANGES_CUMULATIVE", "0")
+    rpc = FakeRpc()
+    rpc.response = {
+        "isGit": False,
+        "root": "/home/ubuntu",
+        "files": [],
+        "fileCount": 0,
+        "truncated": False,
+    }
+    store = FakeStore(cwd="/home/ubuntu")
+    store.items = [_write_item(_NOTE, "replacement\n", {"skipped": True})]
+
+    response = _client(store, rpc).get("/sessions/sess_1/changes")
+
+    result = response.json()["result"]
+    assert result["isGit"] is False
+    assert result["files"] == []
+
+
 def test_changes_concatenates_per_edit_patches_when_reconstruction_fails() -> None:
     rpc = FakeRpc()
     rpc.response = {

@@ -84,8 +84,9 @@ Claude 历史回放从 transcript 的 `toolUseResult.structuredPatch` / `type`
 `fs.cumulativeDiff`：connector 读当前文件，按 `old_string`/`new_string`
 倒序撤销本次会话的 Edit，得到会话前的内容，再生成一份累计 unified diff。
 只有 Edit 链（以及首次 Write/create）能重建；Write 覆盖、delete、二进制、
-片段不唯一、文件被外部改动等逐文件回退。两种情况都返回同一
-`files` 结构：
+片段不唯一、文件被外部改动等逐文件回退。Write 覆盖没有可重建的改前内容，
+拼接回退也不会把它的完整新内容伪装成「新增文件」；该文件在该回退下不显示。
+两种情况都返回同一 `files` 结构：
 
 - 重建成功：`isGit: true`、`base: "turn"`、`source: "cumulative"`
 - 逐文件回退：`isGit: true`、`base: "turn"`、`source: "turn"`；同一路径的

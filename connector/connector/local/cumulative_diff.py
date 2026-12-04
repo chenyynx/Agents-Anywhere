@@ -35,6 +35,9 @@ MAX_PATCH_CHARS = 256_000
 #: Same quadratic bound as the turn's exact line counts; past it the file is
 #: left to the per-edit fallback rather than stalling the request.
 MAX_DIFF_CELLS = 4_000_000
+#: The table is a row of arrays per old line; a 4M-line file would spend more
+#: on Python array objects than on the cells themselves.
+MAX_DIFF_LINES = 20_000
 CONTEXT_LINES = 3
 #: One request's total CPU budget; the server RPC timeout is 20 s. The LCS
 #: table is quadratic, so a large chain of large files must stop early rather
@@ -49,8 +52,12 @@ def _string(value: Any) -> str | None:
 def _steps(raw: Any) -> list[dict[str, Any]] | None:
     if not isinstance(raw, list) or not raw:
         return None
+    # A prefix would reconstruct from an intermediate body; refuse the chain
+    # and let the server keep every per-edit hunk instead.
+    if len(raw) > MAX_STEPS_PER_FILE:
+        return None
     steps: list[dict[str, Any]] = []
-    for entry in raw[:MAX_STEPS_PER_FILE]:
+    for entry in raw:
         if not isinstance(entry, dict):
             return None
         action = entry.get("action")
@@ -201,7 +208,10 @@ def _line_ops(old: list[str], new: list[str]) -> list[tuple[str, str]] | None:
         end_new -= 1
     old_mid = old[start:end_old]
     new_mid = new[start:end_new]
-    if len(old_mid) * len(new_mid) > MAX_DIFF_CELLS:
+    if (
+        len(old_mid) * len(new_mid) > MAX_DIFF_CELLS
+        or max(len(old_mid), len(new_mid)) > MAX_DIFF_LINES
+    ):
         return None
     rows = len(old_mid) + 1
     cols = len(new_mid) + 1

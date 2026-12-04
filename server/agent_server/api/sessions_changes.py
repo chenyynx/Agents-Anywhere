@@ -84,6 +84,48 @@ def _change_paths(items: list[Any]) -> list[str]:
     return paths
 
 
+def _line_stat_state(content: dict[str, Any]) -> str:
+    """How the item's own lineStat classifies a Write.
+
+    The connector's `changes[].action` says "add" for every Write, so it
+    cannot distinguish a create from an overwrite. The settled lineStat can:
+    a counted Write is a create; `skipped` is the official Write-update
+    verdict; anything else is not evidence of a create.
+    """
+
+    stat = content.get("lineStat")
+    if not isinstance(stat, dict):
+        return "missing"
+    if stat.get("skipped") is True:
+        return "skipped"
+    if stat.get("uncounted") is True:
+        return "uncounted"
+    if isinstance(stat.get("addedLineCount"), int):
+        return "counted"
+    return "missing"
+
+
+def _added_file_patch(path: str, raw: str) -> tuple[str, int]:
+    """Render a Write-create body as a standard added-file unified diff."""
+
+    text = raw.replace("\r\n", "\n").replace("\r", "\n")
+    lines = text.split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    count = len(lines)
+    body = "\n".join(f"+{line}" for line in lines)
+    patch = (
+        f"diff --git a/{path} b/{path}\n"
+        "new file mode 100644\n"
+        "--- /dev/null\n"
+        f"+++ b/{path}\n"
+        f"@@ -0,0 +1,{count} @@\n"
+    )
+    if body:
+        patch += body + "\n"
+    return patch, count
+
+
 def _diff_counts(patch: str) -> tuple[int, int]:
     """Count added/removed lines, skipping the `---`/`+++` file headers."""
 
@@ -97,6 +139,21 @@ def _diff_counts(patch: str) -> tuple[int, int]:
         elif line.startswith("-"):
             removed += 1
     return added, removed
+
+
+def _new_turn_entry(path: str) -> dict[str, Any]:
+    return {
+        "path": path,
+        "oldPath": None,
+        "status": "modified",
+        "added": 0,
+        "removed": 0,
+        "binary": False,
+        "patches": [],
+        "truncated": False,
+        "created": False,
+        "deleted": False,
+    }
 
 
 def _turn_changes(items: list[Any], root: str) -> dict[str, Any] | None:
@@ -115,6 +172,10 @@ def _turn_changes(items: list[Any], root: str) -> dict[str, Any] | None:
         content = getattr(item, "content", None)
         if not isinstance(content, dict) or content.get("kind") != "file_change":
             continue
+        if content.get("isError") is True:
+            # A failed call did not change the file; its attempted diff must
+            # not appear as a workspace change.
+            continue
         changes = content.get("changes")
         if not isinstance(changes, list):
             continue
@@ -128,20 +189,27 @@ def _turn_changes(items: list[Any], root: str) -> dict[str, Any] | None:
             if not isinstance(patch, str):
                 patch = ""
             action = _action(change.get("action"))
+            tool = change.get("toolName") or content.get("toolName")
+            if tool == "Write":
+                # `changes[].diff` for a Write is the raw file body, not a
+                # unified diff, and `action` is always "add". Only a counted
+                # lineStat proves this was a create; an update (skipped) or
+                # an unknown result has no reconstructible pre-image, so it
+                # must not be rendered as a whole-file addition.
+                if _line_stat_state(content) != "counted":
+                    continue
+                entry = entries.get(path)
+                if entry is None:
+                    entry = _new_turn_entry(path)
+                    entries[path] = entry
+                entry["created"] = True
+                patch, added = _added_file_patch(path, patch)
+                entry["added"] += added
+                entry["patches"].append(patch)
+                continue
             entry = entries.get(path)
             if entry is None:
-                entry = {
-                    "path": path,
-                    "oldPath": None,
-                    "status": "modified",
-                    "added": 0,
-                    "removed": 0,
-                    "binary": False,
-                    "patches": [],
-                    "truncated": False,
-                    "created": False,
-                    "deleted": False,
-                }
+                entry = _new_turn_entry(path)
                 entries[path] = entry
             if action in ("create", "add"):
                 entry["created"] = True
@@ -224,6 +292,8 @@ def _edit_chains(items: list[Any]) -> list[dict[str, Any]]:
         content = getattr(item, "content", None)
         if not isinstance(content, dict) or content.get("kind") != "file_change":
             continue
+        if content.get("isError") is True:
+            continue
         changes = content.get("changes")
         if not isinstance(changes, list):
             continue
@@ -238,11 +308,18 @@ def _edit_chains(items: list[Any]) -> list[dict[str, Any]]:
                 continue
             steps = chains.setdefault(path, [])
             if len(steps) >= MAX_EDIT_STEPS:
+                # Do not silently reconstruct from a prefix: a partial chain
+                # starts at an intermediate body and would understate the
+                # session. The per-edit fallback keeps every hunk.
+                steps.append({"action": "unsupported"})
                 continue
             action = _action(change.get("action"))
             tool = change.get("toolName") or item_tool
             if action in ("create", "add"):
-                steps.append({"action": "create"})
+                if tool == "Write" and _line_stat_state(content) != "counted":
+                    steps.append({"action": "unsupported"})
+                else:
+                    steps.append({"action": "create"})
                 continue
             if action in ("delete", "remove"):
                 steps.append({"action": "delete"})
@@ -374,13 +451,23 @@ def _merge_changes(
         used += 1
     if used == 0:
         return fallback
-    files = list(merged.values())
-    truncated = (
-        bool(cumulative.get("truncated"))
-        or bool(isinstance(fallback, dict) and fallback.get("truncated"))
-        or len(files) > MAX_TURN_FILES
+    files: list[dict[str, Any]] = []
+    total_chars = 0
+    truncated = bool(cumulative.get("truncated")) or bool(
+        isinstance(fallback, dict) and fallback.get("truncated")
     )
-    files = files[:MAX_TURN_FILES]
+    for file in merged.values():
+        patch = file.get("patch")
+        if not isinstance(patch, str):
+            patch = ""
+        if total_chars + len(patch) > MAX_CHANGES_BYTES:
+            truncated = True
+            break
+        total_chars += len(patch)
+        files.append(file)
+    if len(files) > MAX_TURN_FILES:
+        files = files[:MAX_TURN_FILES]
+        truncated = True
     return {
         "isGit": True,
         "root": root,

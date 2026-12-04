@@ -117,6 +117,24 @@ def test_an_ambiguous_snippet_is_left_to_the_fallback(tmp_path: Path) -> None:
     assert result["files"] == []
 
 
+def test_an_overlong_chain_is_left_to_the_fallback(tmp_path: Path) -> None:
+    (tmp_path / "note.md").write_text("x\n")
+    result = _run(
+        tmp_path,
+        [
+            {
+                "path": "note.md",
+                "steps": [
+                    {"action": "edit", "old": "x\n", "new": "x\n"}
+                    for _ in range(201)
+                ],
+            }
+        ],
+    )
+
+    assert result["files"] == []
+
+
 def test_an_unsupported_step_drops_the_file(tmp_path: Path) -> None:
     (tmp_path / "note.md").write_text("new\n")
     result = _run(
@@ -139,6 +157,31 @@ def test_paths_outside_the_workspace_are_ignored(tmp_path: Path) -> None:
                 "path": str(outside),
                 "steps": [{"action": "edit", "old": "one\n", "new": "two\n"}],
             }
+        ],
+    )
+
+    assert result["files"] == []
+
+
+def test_symlinks_and_parent_paths_cannot_escape_the_workspace(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "root"
+    root.mkdir()
+    outside = tmp_path / "outside.md"
+    outside.write_text("two\n")
+    (root / "link.md").symlink_to(outside)
+    result = _run(
+        root,
+        [
+            {
+                "path": "link.md",
+                "steps": [{"action": "edit", "old": "one\n", "new": "two\n"}],
+            },
+            {
+                "path": "../outside.md",
+                "steps": [{"action": "edit", "old": "one\n", "new": "two\n"}],
+            },
         ],
     )
 

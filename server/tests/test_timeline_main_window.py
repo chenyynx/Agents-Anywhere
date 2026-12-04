@@ -102,6 +102,16 @@ def _timeline_input(
     )
 
 
+def _file_change_input(session_id: str, item_id: str, *, order_seq: int) -> TimelineItemIn:
+    payload = _item_payload(session_id, item_id, order_seq=order_seq)
+    payload["type"] = "tool"
+    payload["content"] = {
+        "kind": "file_change",
+        "changes": [{"path": f"/tmp/{item_id}.md", "action": "update", "diff": ""}],
+    }
+    return TimelineItemIn.model_validate(payload)
+
+
 async def _store_with_session() -> tuple[Store, Any]:
     store = Store()
     connector, _, _ = await store.create_connector(name="dev", user_id="user_1")
@@ -190,6 +200,36 @@ async def test_list_latest_main_only_filters_children_before_the_limit(
             session_id=session.id, limit=2, main_only=True
         )
         assert [item.id for item in items] == ["m2", "m3"]
+        assert has_more is True
+    finally:
+        await store.close()
+
+
+@pytest.mark.anyio
+async def test_list_file_changes_reads_file_rows_oldest_first(tmp_path) -> None:
+    store, session = await _store_with_session()
+    try:
+        await store.sync_timeline_items(
+            session_id=session.id,
+            items=[
+                _timeline_input(session.id, "m1", order_seq=1),
+                _file_change_input(session.id, "f2", order_seq=2),
+                _timeline_input(session.id, "m3", order_seq=3),
+                _file_change_input(session.id, "f4", order_seq=4),
+                _file_change_input(session.id, "f5", order_seq=5),
+            ],
+        )
+
+        items, has_more = await store.list_timeline_file_changes(
+            session_id=session.id, limit=10
+        )
+        assert [item.id for item in items] == ["f2", "f4", "f5"]
+        assert has_more is False
+
+        items, has_more = await store.list_timeline_file_changes(
+            session_id=session.id, limit=2
+        )
+        assert [item.id for item in items] == ["f4", "f5"]
         assert has_more is True
     finally:
         await store.close()

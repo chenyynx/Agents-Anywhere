@@ -110,6 +110,29 @@ def test_the_fallback_resolves_a_relative_edited_path(tmp_path: Path) -> None:
     assert Path(result["root"]) == repo
 
 
+def test_default_base_uses_the_integration_branch_not_the_pushed_branch(
+    tmp_path: Path,
+) -> None:
+    repo = _repo(tmp_path)
+    (repo / "a.txt").write_text("one\n")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-qm", "init")
+    fork = subprocess.check_output(
+        ["git", "-C", str(repo), "rev-parse", "HEAD"], text=True
+    ).strip()
+    # A pushed feature branch tracks itself; if origin/core names the fork
+    # point, the committed change must still be in the sheet.
+    _git(repo, "update-ref", "refs/remotes/origin/core", fork)
+    (repo / "a.txt").write_text("two\n")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-qm", "change")
+
+    result = GitBackend()._diff_sync({"root": str(repo)})
+
+    assert result["base"] == fork
+    assert _by_path(result)["a.txt"]["status"] == "modified"
+
+
 def test_the_fallback_ignores_paths_outside_the_workspace(tmp_path: Path) -> None:
     root = tmp_path / "root"
     root.mkdir()

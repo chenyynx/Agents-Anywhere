@@ -262,10 +262,29 @@ def _parse_patch(text: str) -> list[dict[str, Any]]:
 
 
 def _default_base(root: Path) -> str:
+    """The branch's fork point, for a pushed feature branch.
+
+    `@{upstream}` alone is wrong once the branch has been pushed: its
+    upstream is itself, so the merge-base is HEAD and the sheet shows only
+    uncommitted work — every commit the session made disappears. AA's
+    integration line is `core`; `main`/`master` cover other repositories.
+    When HEAD is already the integration branch, the uncommitted worktree is
+    the only new state, so `HEAD` is the right base.
+    """
+
+    head = _run_text(root, ["rev-parse", "HEAD"])
+    for name in ("origin/core", "origin/main", "origin/master"):
+        exists = _run_text(root, ["rev-parse", "--verify", "--quiet", name])
+        if not exists:
+            continue
+        merge_base = _run_text(root, ["merge-base", "HEAD", name])
+        if merge_base and merge_base != head:
+            return merge_base
+        return "HEAD"
     upstream = _run_text(root, ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"])
     if upstream:
         merge_base = _run_text(root, ["merge-base", "HEAD", upstream])
-        if merge_base:
+        if merge_base and merge_base != head:
             return merge_base
     return "HEAD"
 

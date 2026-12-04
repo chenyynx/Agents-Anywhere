@@ -4,10 +4,18 @@ import SwiftUI
 //
 // Rule ⑨ of the notice redesign: a system alert only confirms an
 // irreversible step. Every other error or result goes through this adapter,
-// tagged with the zone it will live in. Today each kind except `.silent`
-// still presents the same system alert its call site used to, so behaviour
-// is unchanged; integration swaps `NoticeRouterModifier.body` (bottom toast,
-// InputNotice, danger card, empty state) without touching call sites.
+// tagged with the zone it lives in:
+// - `.toast` → the bottom toast (`BottomToastCenter`, a text case, drawn by
+//   a slot this modifier mounts over its own content). The toast plays its
+//   own light impact; the router adds none. The old alert (with its popup
+//   haptic) comes back when `BottomToast.enabled` is NO, when the notice
+//   offers an action a toast cannot hold, or when the slot is scrolled out
+//   of view.
+// - `.inputNotice` → the composer's InputNotice slot when a chat page has
+//   mounted it around this view (`\.inputNoticePoster`) and
+//   `InputNoticeSlot.enabled`; the old alert otherwise. The slot plays the
+//   notice's warning.
+// - `.danger`, `.emptyState`, `.silent`: unchanged for now (see `route`).
 
 /// The zone a notice belongs to once the redesign lands.
 enum NoticeKind: Equatable {
@@ -70,6 +78,18 @@ struct RoutedNotice {
     }
 }
 
+/// Hands a composer-area notice (`NoticeKind.inputNotice`) to the chat page's
+/// InputNotice slot. `SessionChatView` puts one in the environment of its
+/// composer dock while the slot is mounted; elsewhere it is nil and the
+/// router keeps the alert.
+struct InputNoticePoster {
+    let post: (_ title: String, _ detail: String?) -> Void
+}
+
+extension EnvironmentValues {
+    @Entry var inputNoticePoster: InputNoticePoster?
+}
+
 extension View {
     /// Routes one notice slot. Setting the binding posts the notice; the
     /// router clears it when the notice is dismissed, then runs `onDismiss`.
@@ -108,20 +128,63 @@ extension View {
     }
 }
 
+/// Where a routed notice lands on this build.
+private enum NoticeRoute: Equatable {
+    case alert
+    case bottomToast
+    case inputNotice
+    case silent
+}
+
 private struct NoticeRouterModifier: ViewModifier {
     @Binding var notice: RoutedNotice?
     let onDismiss: (() -> Void)?
     /// The last notice shown, so the alert keeps its words while it animates out.
     @State private var latched: RoutedNotice?
+    /// This router's own toast slot, so its toast is drawn over its own screen
+    /// and never under a sheet or in another tab.
+    @State private var toastHost = "notice-router-" + UUID().uuidString
+    /// A notice whose toast could not be posted (no visible slot): it falls
+    /// back to the old alert.
+    @State private var alertFallbackKey: String?
+    @Environment(\.inputNoticePoster) private var inputNoticePoster
 
+    private func route(for notice: RoutedNotice) -> NoticeRoute {
+        if alertFallbackKey != nil, alertFallbackKey == key(for: notice) { return .alert }
+        switch notice.kind {
+        case .toast:
+            // A toast is information only; a notice that offers an action
+            // (Open Settings) keeps its alert.
+            guard notice.action == nil, BottomToastSettings.isEnabled else { return .alert }
+            return .bottomToast
+        case .inputNotice:
+            guard inputNoticePoster != nil, InputNoticeSlotSettings.enabled else { return .alert }
+            return .inputNotice
+        // TEMPORARY (notice redesign v1, alert migration): `.danger` and
+        // `.emptyState` still present the system alert their call site used
+        // to, and `.silent` only logs. Their surfaces (ChatDangerNoticeCard,
+        // FullScreenEmptyState) need per-screen placement and are wired call
+        // site by call site in a later pass.
+        case .danger, .emptyState:
+            return .alert
+        case .silent:
+            return .silent
+        }
+    }
+
+    /// The notice the system alert presents, or nil.
     private var shown: RoutedNotice? {
-        guard let notice, notice.kind != .silent else { return nil }
+        guard let notice, route(for: notice) == .alert else { return nil }
         return notice
+    }
+
+    private func key(for notice: RoutedNotice) -> String {
+        "\(notice.title)\u{1}\(notice.detail ?? "")"
     }
 
     /// What identifies the words on screen, so a replaced notice re-latches.
     private var shownKey: String? {
-        notice.map { "\($0.title)\u{1}\($0.detail ?? "")" }
+        notice.map(key(for:))
     }
 
     func body(content: Content) -> some View {
@@ -138,21 +201,60 @@ private struct NoticeRouterModifier: ViewModifier {
             } message: { current in
                 if let detail = current.detail { Text(detail) }
             }
+            // Only the alert path buzzes here: the toast and the InputNotice
+            // play their own cue, so a routed notice never vibrates twice.
             .popupHaptic(shown != nil, onScreen?.tone == .success ? .success : .warning)
+            .overlay(alignment: .bottom) { RoutedToastSlot(host: toastHost) }
             .onChange(of: shownKey, initial: true) { _, key in
-                guard key != nil, let notice else { return }
-                guard notice.kind != .silent else {
-                    ClientDiagnosticsLog.shared.record(kind: "notice.silent", detail: ["title": notice.title])
-                    dismiss()
+                guard key != nil, let notice else {
+                    alertFallbackKey = nil
                     return
                 }
-                latched = notice
+                switch route(for: notice) {
+                case .silent:
+                    ClientDiagnosticsLog.shared.record(kind: "notice.silent", detail: ["title": notice.title])
+                    dismiss()
+                case .bottomToast:
+                    let posted = BottomToastCenter.shared.post(
+                        .notice(title: notice.title, detail: notice.detail, isFailure: notice.tone == .failure),
+                        host: toastHost)
+                    if posted {
+                        // Shown: the notice is consumed as if its OK was tapped.
+                        dismiss()
+                    } else {
+                        latched = notice
+                        alertFallbackKey = key
+                    }
+                case .inputNotice:
+                    inputNoticePoster?.post(notice.title, notice.detail)
+                    dismiss()
+                case .alert:
+                    latched = notice
+                }
             }
     }
 
     private func dismiss() {
+        alertFallbackKey = nil
         guard notice != nil else { return }
         notice = nil
         onDismiss?()
+    }
+}
+
+/// The router's own bottom toast slot, over the bottom of its content. It
+/// reports when that spot is scrolled out of its scroll view, so a toast
+/// that would be unseen falls back to the alert instead.
+private struct RoutedToastSlot: View {
+    let host: String
+
+    var body: some View {
+        BottomToastSlot(host: host)
+            .onGeometryChange(for: Bool.self) { proxy in
+                guard let visible = proxy.bounds(of: .scrollView) else { return true }
+                return CGRect(origin: .zero, size: proxy.size).intersects(visible)
+            } action: { visible in
+                BottomToastCenter.shared.setHostVisible(host, visible)
+            }
     }
 }

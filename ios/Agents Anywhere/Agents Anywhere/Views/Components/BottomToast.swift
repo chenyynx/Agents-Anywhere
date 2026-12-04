@@ -31,6 +31,9 @@ final class BottomToastCenter {
     @ObservationIgnored private var queue = BottomToastQueue()
     @ObservationIgnored private var hostCount = 0
     @ObservationIgnored private var scopedHostCounts: [String: Int] = [:]
+    /// Scoped slots whose spot is scrolled out of view: a toast posted there
+    /// would be unseen, so `post` refuses it and the router keeps its alert.
+    @ObservationIgnored private var hiddenScopedHosts: Set<String> = []
     @ObservationIgnored private var expiryTask: Task<Void, Never>?
     @ObservationIgnored private var impactGenerator: UIImpactFeedbackGenerator?
 
@@ -79,6 +82,7 @@ final class BottomToastCenter {
             let remaining = max(0, scopedHostCounts[host, default: 0] - 1)
             scopedHostCounts[host] = remaining == 0 ? nil : remaining
             guard remaining == 0 else { return }
+            hiddenScopedHosts.remove(host)
         } else {
             hostCount = max(0, hostCount - 1)
             guard hostCount == 0 else { return }
@@ -91,9 +95,19 @@ final class BottomToastCenter {
         }
     }
 
+    /// A scoped slot reports whether its spot is on screen (it sits at the
+    /// bottom of its host's content, which may be a long scrolled list).
+    func setHostVisible(_ host: String, _ visible: Bool) {
+        if visible {
+            hiddenScopedHosts.remove(host)
+        } else {
+            hiddenScopedHosts.insert(host)
+        }
+    }
+
     private func isHosted(_ host: String?) -> Bool {
         guard let host else { return hostCount > 0 }
-        return scopedHostCounts[host, default: 0] > 0
+        return scopedHostCounts[host, default: 0] > 0 && !hiddenScopedHosts.contains(host)
     }
 
     private func impact() {

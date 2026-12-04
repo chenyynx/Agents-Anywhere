@@ -121,6 +121,7 @@ struct WikiTrashScreen: View {
         } message: { current in
             Text(current.message)
         }
+        .popupHaptic(dialog != nil)
         .alert(
             failuresTitle,
             isPresented: Binding(

@@ -67,6 +67,7 @@ struct DeviceAgentSection: View {
         } message: {
             Text(String(localized: "\(deleting?.sessionDisplayName ?? "") will be stopped and removed from the configured list. All associated sessions, message history, and attachments will be permanently deleted. You can configure the runtime again later; the local installation is kept."))
         }
+        .popupHaptic(deleting != nil)
         .alert(String(localized: "重命名 Agent"), isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
             TextField(String(localized: "实例名称"), text: $proposedName)
             Button(String(localized: "取消"), role: .cancel) { renaming = nil }
@@ -75,6 +76,7 @@ struct DeviceAgentSection: View {
                 Task { try? await model.rename(runtime, proposedName) }
             }.disabled(proposedName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
+        .popupHaptic(renaming != nil, .prompt)
         .alert(String(localized: "Agent 操作未完成"), isPresented: Binding(
             get: { onError == nil && currentError != nil },
             set: { if !$0 { schemaError = nil; model.dismissError() } }

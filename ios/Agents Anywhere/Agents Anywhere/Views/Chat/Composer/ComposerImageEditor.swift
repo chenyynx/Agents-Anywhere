@@ -59,6 +59,7 @@ struct ComposerImageEditor: View {
             Button(String(localized: "放弃"), role: .destructive) { dismiss() }
             Button(String(localized: "继续编辑"), role: .cancel) {}
         }
+        .popupHaptic(showsDiscard)
         .alert(String(localized: "无法保存标记"), isPresented: $showsSaveError) {
             Button(String(localized: "好"), role: .cancel) {}
         } message: {

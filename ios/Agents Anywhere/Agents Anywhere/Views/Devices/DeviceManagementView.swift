@@ -223,22 +223,27 @@ struct DeviceManagementView: View {
             Button(String(localized: "Save")) { Task { await renameDevice() } }
                 .disabled(proposedName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !canManage)
         }
+        .popupHaptic(isRenaming, .prompt)
         .alert(String(localized: "Rotate connector credential?"), isPresented: $confirmsRotation) {
             Button(String(localized: "Cancel"), role: .cancel) {}
             Button(String(localized: "Rotate credential"), role: .destructive) { Task { await rotateCredential() } }
         } message: { Text(String(localized: "The current desktop Connector will disconnect. Replace its saved token with the new credential before reconnecting.")) }
+        .popupHaptic(confirmsRotation)
         .alert(String(localized: "Delete this device?"), isPresented: $confirmsDeletion) {
             Button(String(localized: "Cancel"), role: .cancel) {}
             Button(String(localized: "Delete device"), role: .destructive) { Task { await deleteDevice() } }
         } message: { Text(String(localized: "This will permanently remove \(connector.name) and all its associated data. This action cannot be undone.")) }
+        .popupHaptic(confirmsDeletion)
         .alert(model.sessionFilter == .archived ? String(localized: "Restore these sessions?") : String(localized: "Archive these sessions?"), isPresented: $confirmsArchiveAll) {
             Button(String(localized: "Cancel"), role: .cancel) {}
             Button(model.sessionFilter == .archived ? String(localized: "Restore") : String(localized: "Archive")) { archiveAll() }
         } message: { Text(String(localized: "This applies to all sessions in the selected scope, including those not loaded yet.")) }
+        .popupHaptic(confirmsArchiveAll)
         .alert(projectActionIsDeletion ? String(localized: "Delete project?") : String(localized: "Archive project sessions?"), isPresented: Binding(
             get: { pendingProject != nil }, set: { if !$0 { pendingProject = nil } })) {
             Button(String(localized: "Cancel"), role: .cancel) { pendingProject = nil }
-            Button(projectActionIsDeletion ? String(localized: "Delete") : String(localized: "Archive"), role: .destructive) {
+            Button(projectActionIsDeletion ? String(localized: "Delete") : String(localized: "Archive"),
+                   role: projectActionIsDeletion ? .destructive : nil) {
                 guard let project = pendingProject else { return }; pendingProject = nil
                 let deletesProject = projectActionIsDeletion
                 perform {
@@ -250,6 +255,7 @@ struct DeviceManagementView: View {
             Text(projectActionIsDeletion ? String(localized: "Only empty projects can be deleted. Files on the device are kept.") :
                 String(localized: "Archive all sessions in \(pendingProject?.name ?? "")? The project will remain available for future sessions."))
         }
+        .popupHaptic(pendingProject != nil)
     }
 
     /// The official Code tab's first section: every device in the account as a

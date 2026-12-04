@@ -138,14 +138,18 @@ struct WikiNoteScreen: View {
             }
             Button(String(localized: "Cancel"), role: .cancel) {}
         }
-        .alert(String(localized: "Delete this note"), isPresented: $showsDelete) {
-            Button(String(localized: "Move to .trash"), role: .destructive) {
+        .popupHaptic(showsRename, .prompt)
+        // Same words as the Wiki's other delete: the file goes to 最近删除
+        // and can be restored, so the title names the note and asks.
+        .alert(String(format: String(localized: "删除「%@」？"), note?.title ?? ""), isPresented: $showsDelete) {
+            Button(String(localized: "移到最近删除"), role: .destructive) {
                 Task { await deleteNote() }
             }
             Button(String(localized: "Cancel"), role: .cancel) {}
         } message: {
-            Text(String(localized: "The file moves to .trash inside the vault."))
+            Text("项目会移到「最近删除」，可以随时恢复。")
         }
+        .popupHaptic(showsDelete)
         .alert(String(localized: "Note not found"), isPresented: missingBinding) {
             Button(String(localized: "Create")) {
                 Task { await createMissing() }
@@ -154,6 +158,7 @@ struct WikiNoteScreen: View {
         } message: {
             Text(missingTarget ?? "")
         }
+        .popupHaptic(missingTarget != nil, .prompt)
         .alert("没成功", isPresented: errorBinding) {
             Button(String(localized: "OK"), role: .cancel) { errorText = nil }
         } message: {
@@ -166,6 +171,7 @@ struct WikiNoteScreen: View {
             }
             Button("继续编辑", role: .cancel) {}
         }
+        .popupHaptic(showsDiscard)
     }
 
     // MARK: - Reader
@@ -345,6 +351,7 @@ struct WikiNoteScreen: View {
         } message: {
             Text("重新加载会放弃当前未保存的修改。")
         }
+        .popupHaptic(showsRemoteReload)
     }
 
     /// Leaves the editor without saving and paints the file's current body.
@@ -1140,6 +1147,7 @@ struct WikiNewNoteScreen: View {
                 Button("放弃", role: .destructive) { dismiss() }
                 Button("继续编辑", role: .cancel) {}
             }
+            .popupHaptic(showsDiscard)
             .alert("没能创建", isPresented: errorBinding) {
                 Button(String(localized: "OK"), role: .cancel) { errorText = nil }
             } message: {

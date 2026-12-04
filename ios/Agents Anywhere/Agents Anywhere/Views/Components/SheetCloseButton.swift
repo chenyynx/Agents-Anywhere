@@ -60,5 +60,6 @@ extension View {
             Button(String(localized: "Discard changes"), role: .destructive, action: onDiscard)
             Button(String(localized: "Keep editing"), role: .cancel) {}
         }
+        .popupHaptic(isPresented.wrappedValue)
     }
 }

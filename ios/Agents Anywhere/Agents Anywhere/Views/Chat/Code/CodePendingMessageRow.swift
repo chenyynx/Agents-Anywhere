@@ -39,11 +39,12 @@ struct PendingMessageRow: View {
                 if chat.session.isLocalCreation { chat.onEditCreation?(pending) }
                 else { _ = chat.session.restoreDraft(from: pending) }
             }
-            Button(String(localized: "移除此发送记录")) {
+            Button(String(localized: "移除此发送记录"), role: .destructive) {
                 if chat.session.isLocalCreation { chat.onDiscardCreation?() } else { onDismiss() }
             }
             Button(String(localized: "取消"), role: .cancel) {}
         }
+        .popupHaptic(confirmsDismiss)
     }
 
     /// The held steer has no echo yet and may never get one (the runtime can

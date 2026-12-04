@@ -194,6 +194,7 @@ struct WikiRootView: View {
         } message: { vault in
             Text("从列表移除「\(vault.name)」？只从这台手机移除，设备上的文件不受影响；以后可以用同一路径重新添加。")
         }
+        .popupHaptic(removeTarget != nil)
     }
 
     // MARK: - Toolbar

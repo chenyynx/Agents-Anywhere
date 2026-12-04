@@ -399,6 +399,7 @@ struct WikiDeleteConfirmation: ViewModifier {
             } message: { _ in
                 Text("项目会移到「最近删除」，可以随时恢复。")
             }
+            .popupHaptic(target != nil)
             .alert(
                 String(localized: "删除失败"),
                 isPresented: Binding(

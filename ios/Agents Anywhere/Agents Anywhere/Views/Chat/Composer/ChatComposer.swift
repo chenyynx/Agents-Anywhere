@@ -347,6 +347,15 @@ struct ChatComposer: View {
                     .frame(width: controls.touchTarget, height: controls.touchTarget)
                     .contentShape(Circle())
                     .animation(.snappy(duration: 0.2), value: showsVoiceKey)
+                    // The snappy transaction must only restyle the key, never
+                    // move it. Without a geometry group the bar's placement is
+                    // pushed down to the leaf views, which apply THIS
+                    // transaction to their frames: on cold launch the bar's
+                    // first 1 pt layout (key minX -27) widens to 357 pt in the
+                    // same update as showsVoiceKey 0->1, so the key slid
+                    // in from the left (b1982 log, pp 2026-12-04). The group
+                    // resolves position/size with the parent's transaction.
+                    .geometryGroup()
             }
         }
     }

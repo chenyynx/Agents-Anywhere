@@ -15,6 +15,11 @@ struct AgentsAnywhereApp: App {
 
     init() {
         AppFontRegistry.registerBundledFonts()
+        // The shipped queue UI is core's: no pending-send stack above the
+        // composer, the offline send key stays disabled with the draft in the
+        // composer, queued messages stay in the timeline tail and a paused
+        // queue shows SendQueueBanner. The stack is opt-in only.
+        UserDefaults.standard.register(defaults: [PendingSendStack.defaultsKey: false])
         // Prism's JSContext is built off the main thread now, not by the
         // first highlighted code block on screen.
         SyntaxHighlighting.prewarm()

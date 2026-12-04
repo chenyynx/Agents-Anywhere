@@ -2,11 +2,14 @@ import Foundation
 
 /// Kill switch for the pending-send stack (notice redesign batch 3).
 ///
-/// ON (default): a send while the phone is offline or the session link is
-/// down joins the send queue and clears the composer; waiting messages are
-/// drawn by the pending stack above the composer (bubble + status capsule +
-/// waiting sheet) instead of the timeline tail, and `SendQueueBanner` stands
-/// down.
+/// ON: a send while the phone is offline or the session link is down joins
+/// the send queue and clears the composer; waiting messages are drawn by the
+/// pending stack above the composer (bubble + status capsule + waiting sheet)
+/// instead of the timeline tail, and `SendQueueBanner` stands down.
+///
+/// The app registers this key **false** at launch (`AgentsAnywhereApp`), so
+/// the shipped queue UI is the pre-batch-3 core behaviour; the code default
+/// stays true for the tests that exercise the stack.
 ///
 /// OFF: the pre-batch-3 behaviour exactly — the send key stays disabled while
 /// offline (the draft stays in the composer), queued messages draw as
@@ -14,7 +17,8 @@ import Foundation
 /// `SendQueueBanner`.
 ///
 /// Read live (not cached) so a test or a debug toggle takes effect at once.
-/// `defaults write <bundle> PendingSendStack.enabled -bool NO` turns it off.
+/// `defaults write <bundle> PendingSendStack.enabled -bool YES` opts a debug
+/// build into the stack; the shipped app registers it off.
 nonisolated enum PendingSendStack {
     static let defaultsKey = "PendingSendStack.enabled"
 

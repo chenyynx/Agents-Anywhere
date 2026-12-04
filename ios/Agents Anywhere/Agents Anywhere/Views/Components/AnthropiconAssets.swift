@@ -75,6 +75,10 @@ nonisolated enum AnthropiconAssets {
         // sizes per `DATA/anthropicon-map.tsv`, same source as the rest.
         "anthropicon.menu": [size(13, 11), size(15, 13), size(17, 15)],
         "anthropicon.large.menu": [size(14, 12), size(16, 14), size(18, 16)],
+        // The official dismiss X (`DismissXButton`). Point sizes per
+        // `DATA/anthropicon-map.tsv` (10×10 / 11×11 / 13×13); the SVG is the
+        // A variant from R24 `dismiss-x-button.md` §2.4 (1.261005.20).
+        "anthropicon.x": [size(10, 10), size(11, 11), size(13, 13)],
     ]
 
     private static func size(_ width: CGFloat, _ height: CGFloat) -> CGSize {

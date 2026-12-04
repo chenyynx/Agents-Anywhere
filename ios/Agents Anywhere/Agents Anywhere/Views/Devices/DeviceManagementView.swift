@@ -166,7 +166,7 @@ struct DeviceManagementView: View {
             }
         }
         .overlay(alignment: .top) {
-            ChatErrorToasts(store: toasts, isRetrying: dashboard.isLoading, onRetry: { _ in await dashboard.refresh() })
+            ChatToastNoticeSlot(store: toasts, isRetrying: dashboard.isLoading, onRetry: { _ in await dashboard.refresh() })
                 .padding(.top, 8)
         }
         .overlay(alignment: .bottomTrailing) {

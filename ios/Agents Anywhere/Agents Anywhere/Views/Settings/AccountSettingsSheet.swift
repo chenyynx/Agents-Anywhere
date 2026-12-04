@@ -70,7 +70,7 @@ struct AccountSettingsSheet: View {
                 Button(String(localized: "OK"), role: .cancel) { signOutError = nil }
             } message: { Text(signOutError ?? "") }
         }
-        .overlay(alignment: .top) { ChatErrorToasts(store: toasts, isRetrying: false, onRetry: { _ in }) }
+        .overlay(alignment: .top) { ChatToastNoticeSlot(store: toasts, isRetrying: false, onRetry: { _ in }) }
         .onChange(of: appState.accountError) { _, error in
             guard let error else { return }
             toasts.update(source: "account", failure: .init(kind: .rejected, message: error))

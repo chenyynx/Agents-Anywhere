@@ -10,12 +10,15 @@ import Testing
         #expect(queue.current?.kind == .messageCopied)
         #expect(result.entry.expiresAt == 100 + BottomToastQueue.displayDuration)
 
-        #expect(!queue.expire(now: 101.9))
+        let expiredBeforeDeadline = queue.expire(now: 101.9)
+        #expect(!expiredBeforeDeadline)
         #expect(queue.current != nil)
-        #expect(queue.expire(now: 102))
+        let expiredAtDeadline = queue.expire(now: 102)
+        #expect(expiredAtDeadline)
         #expect(queue.current == nil)
         // Nothing left to expire.
-        #expect(!queue.expire(now: 103))
+        let expiredEmptySlot = queue.expire(now: 103)
+        #expect(!expiredEmptySlot)
     }
 
     /// Copying again while the toast is up keeps one toast (same serial, so
@@ -28,8 +31,10 @@ import Testing
         #expect(!second.isNew)
         #expect(second.entry.serial == first.entry.serial)
         #expect(second.entry.expiresAt == 103.5)
-        #expect(!queue.expire(now: 102.5))
-        #expect(queue.expire(now: 103.5))
+        let expiredBeforeRestartedDeadline = queue.expire(now: 102.5)
+        #expect(!expiredBeforeRestartedDeadline)
+        let expiredAtRestartedDeadline = queue.expire(now: 103.5)
+        #expect(expiredAtRestartedDeadline)
     }
 
     @Test func aDifferentToastReplacesTheCurrentOne() {
@@ -59,10 +64,13 @@ import Testing
         var queue = BottomToastQueue()
         let posted = queue.post(.messageCopied, now: 100)
 
-        #expect(!queue.expire(now: 100.5))
-        #expect(queue.clear(ifCurrent: posted.entry))
+        let expiredBeforeDeadline = queue.expire(now: 100.5)
+        #expect(!expiredBeforeDeadline)
+        let clearedScheduledEntry = queue.clear(ifCurrent: posted.entry)
+        #expect(clearedScheduledEntry)
         #expect(queue.current == nil)
-        #expect(!queue.clear(ifCurrent: posted.entry))
+        let clearedAgain = queue.clear(ifCurrent: posted.entry)
+        #expect(!clearedAgain)
     }
 
     /// A stale timer never clears a newer toast: neither a refresh of the
@@ -72,13 +80,16 @@ import Testing
         let first = queue.post(.messageCopied, now: 100)
         let refreshed = queue.post(.messageCopied, now: 101)
 
-        #expect(!queue.clear(ifCurrent: first.entry))
+        let staleClearIgnored = queue.clear(ifCurrent: first.entry)
+        #expect(!staleClearIgnored)
         #expect(queue.current == refreshed.entry)
 
         let replaced = queue.post(.sessionIDCopied, now: 101.5)
-        #expect(!queue.clear(ifCurrent: refreshed.entry))
+        let refreshedClearIgnored = queue.clear(ifCurrent: refreshed.entry)
+        #expect(!refreshedClearIgnored)
         #expect(queue.current == replaced.entry)
-        #expect(queue.clear(ifCurrent: replaced.entry))
+        let replacedCleared = queue.clear(ifCurrent: replaced.entry)
+        #expect(replacedCleared)
     }
 
     @Test func dismissClearsTheSlot() {
@@ -94,7 +105,8 @@ import Testing
         var queue = BottomToastQueue()
         let first = queue.post(.commandSucceeded(title: "指令已完成。", detail: nil), now: 100)
         #expect(first.entry.expiresAt == 100 + BottomToastQueue.textDisplayDuration)
-        #expect(!queue.expire(now: 103.9))
+        let expiredBeforeTextDeadline = queue.expire(now: 103.9)
+        #expect(!expiredBeforeTextDeadline)
 
         let again = queue.post(.commandSucceeded(title: "指令已完成。", detail: nil), now: 101)
         #expect(!again.isNew)
@@ -115,10 +127,13 @@ import Testing
 
         let otherHost = queue.post(kind, host: "router-b", now: 100.5)
         #expect(otherHost.isNew)
-        #expect(!queue.dismiss(host: "router-a"))
+        let dismissedOtherHost = queue.dismiss(host: "router-a")
+        #expect(!dismissedOtherHost)
         #expect(queue.current?.host == "router-b")
-        #expect(!queue.dismiss(host: nil))
-        #expect(queue.dismiss(host: "router-b"))
+        let dismissedSharedHost = queue.dismiss(host: nil)
+        #expect(!dismissedSharedHost)
+        let dismissedMatchingHost = queue.dismiss(host: "router-b")
+        #expect(dismissedMatchingHost)
         #expect(queue.current == nil)
     }
 }

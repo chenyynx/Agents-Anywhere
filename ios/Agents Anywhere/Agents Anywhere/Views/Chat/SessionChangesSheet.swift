@@ -10,6 +10,7 @@ struct SessionChangesSheet: View {
     @State private var changes: SessionChangesModel
     @State private var showsCommitList = false
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
 
     init(chat: SessionChatModel) {
         self.chat = chat
@@ -77,12 +78,20 @@ struct SessionChangesSheet: View {
             Menu {
                 scopeMenu
             } label: {
-                HStack(spacing: 6) {
+                // Two lines, like a Picker showing its value: the summary,
+                // then the current scope where the switch lives, so it stays
+                // in view while the list scrolls (visual inferred).
+                VStack(spacing: 1) {
                     titleText
-                    AppSymbol("chevron.down", size: 11)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.primary)
+                    HStack(spacing: 3) {
+                        Text(Self.scopeName(changes))
+                            .font(SettingsStyle.text(12))
+                            .lineLimit(1)
+                        AppSymbol("chevron.down", size: 9)
+                    }
+                    .foregroundStyle(SettingsStyle.secondary(colorScheme))
                 }
-                .foregroundStyle(.primary)
             }
             .accessibilityHint(String(localized: "切换变更范围，当前：\(Self.scopeName(changes))"))
         } else {
@@ -190,9 +199,10 @@ struct SessionChangesSheet: View {
 
     @ViewBuilder private var sourceNoteRow: some View {
         if let sourceNote {
+            // Same face, size and grey as the Settings card footer.
             Text(sourceNote)
-                .font(.footnote)
-                .foregroundStyle(.secondary)
+                .font(SettingsStyle.text(12))
+                .foregroundStyle(SettingsStyle.secondary(colorScheme))
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 16)
                 .padding(.vertical, 10)

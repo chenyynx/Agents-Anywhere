@@ -45,7 +45,7 @@ struct TurnSummaryBand: View {
         .frame(minHeight: 33)
         .background(Capsule().fill(fill))
         // Official `PillChrome` is fill + StrokeBorder + optional shadow.
-        // The hairline measures ~#E0E0DE in the reference capture; video
+        // The hairline measures #BBBBBB in the clean 3x capture; video
         // compression washed it out, so it must not be dropped.
         .overlay(
             Capsule().strokeBorder(
@@ -76,7 +76,12 @@ struct TurnSummaryBand: View {
     private var borderColor: Color {
         colorScheme == .dark
             ? Color.white.opacity(0.12)
-            : Color(.sRGB, red: 0.878, green: 0.878, blue: 0.871)
+            // The official white pill's hairline measures #BBBBBB (186,186,186)
+            // in a 3x PNG: one pixel, crisp, same width as ours. The old
+            // #E0E0DE came from a compressed video and was washed out; this
+            // darker ink is what makes the official line read as "thicker"
+            // without changing the 1/displayScale width.
+            : Color(white: 187.0 / 255.0)
     }
 
     private var accessibilityText: String {

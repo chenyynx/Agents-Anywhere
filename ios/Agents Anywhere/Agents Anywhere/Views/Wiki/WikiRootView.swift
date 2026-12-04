@@ -174,11 +174,8 @@ struct WikiRootView: View {
                 }
             }
         }
-        .alert(String(localized: "Wiki created"), isPresented: createdNoticeBinding) {
-            Button(String(localized: "OK"), role: .cancel) { createdNotice = nil }
-        } message: {
-            Text(createdNotice ?? "")
-        }
+        .noticeRouter(.toast, title: String(localized: "Wiki created"), message: $createdNotice,
+                      tone: .success, dismissTitle: String(localized: "OK"))
         .confirmationDialog(
             "移除 Wiki 库",
             isPresented: removeBinding,
@@ -301,9 +298,6 @@ struct WikiRootView: View {
 
     // MARK: - Bindings
 
-    private var createdNoticeBinding: Binding<Bool> {
-        Binding(get: { createdNotice != nil }, set: { if !$0 { createdNotice = nil } })
-    }
 
     private var removeBinding: Binding<Bool> {
         Binding(get: { removeTarget != nil }, set: { if !$0 { removeTarget = nil } })

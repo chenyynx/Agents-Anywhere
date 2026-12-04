@@ -159,11 +159,8 @@ struct WikiNoteScreen: View {
             Text(missingTarget ?? "")
         }
         .popupHaptic(missingTarget != nil, .prompt)
-        .alert("没成功", isPresented: errorBinding) {
-            Button(String(localized: "OK"), role: .cancel) { errorText = nil }
-        } message: {
-            Text(errorText ?? "")
-        }
+        .noticeRouter(.toast, title: String(localized: "没成功"), message: $errorText,
+                      dismissTitle: String(localized: "OK"))
         .alert("放弃这次修改？", isPresented: $showsDiscard) {
             Button("放弃", role: .destructive) {
                 draft = note?.content ?? ""
@@ -562,10 +559,6 @@ struct WikiNoteScreen: View {
 
     private var missingBinding: Binding<Bool> {
         Binding(get: { missingTarget != nil }, set: { if !$0 { missingTarget = nil } })
-    }
-
-    private var errorBinding: Binding<Bool> {
-        Binding(get: { errorText != nil }, set: { if !$0 { errorText = nil } })
     }
 
     // MARK: - Actions
@@ -1148,11 +1141,8 @@ struct WikiNewNoteScreen: View {
                 Button("继续编辑", role: .cancel) {}
             }
             .popupHaptic(showsDiscard)
-            .alert("没能创建", isPresented: errorBinding) {
-                Button(String(localized: "OK"), role: .cancel) { errorText = nil }
-            } message: {
-                Text(errorText ?? "")
-            }
+            .noticeRouter(.toast, title: String(localized: "没能创建"), message: $errorText,
+                          dismissTitle: String(localized: "OK"))
             .task {
                 try? await Task.sleep(for: .milliseconds(320))
                 guard !Task.isCancelled else { return }
@@ -1229,10 +1219,6 @@ struct WikiNewNoteScreen: View {
         .padding(.horizontal, WikiStyle.inset)
         .padding(.top, 8)
         .padding(.bottom, 10)
-    }
-
-    private var errorBinding: Binding<Bool> {
-        Binding(get: { errorText != nil }, set: { if !$0 { errorText = nil } })
     }
 
     private func cancelTapped() {

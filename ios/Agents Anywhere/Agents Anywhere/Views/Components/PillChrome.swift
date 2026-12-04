@@ -1,0 +1,63 @@
+import SwiftUI
+
+/// The official `PillChrome`: a solid capsule fill, a one-pixel hairline
+/// (`StrokeBorder`) and a soft shadow. Shared by the end-of-turn Diff pill
+/// (`TurnSummaryBand`) and the bottom toast that takes its place
+/// (`BottomToastSlot`), so the two read as one surface.
+///
+/// Values are the Diff pill's, moved here unchanged (notice redesign v1):
+/// 12 pt horizontal / 6 pt vertical padding around the label, a 33 pt
+/// minimum height (the official `CodePillLabel`: 6 pt padding around a
+/// 21 pt line box), `systemBackground` fill and a 1 px hairline.
+struct PillChrome: ViewModifier {
+    /// The capsule's minimum height. The Diff pill keeps the official 33 pt;
+    /// the toast measures ~44 pt in the official capture.
+    var minHeight: CGFloat = 33
+
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.displayScale) private var displayScale
+
+    func body(content: Content) -> some View {
+        content
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .frame(minHeight: minHeight)
+            .background(Capsule().fill(fill))
+            // Official `PillChrome` is fill + StrokeBorder + optional shadow.
+            // The hairline measures #BBBBBB in the clean 3x capture; video
+            // compression washed it out, so it must not be dropped.
+            .overlay(
+                Capsule().strokeBorder(
+                    borderColor,
+                    lineWidth: 1 / max(displayScale, 1)
+                )
+            )
+            .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.30 : 0.06),
+                    radius: 4, y: 1)
+    }
+
+    private var fill: Color {
+        // The official pill is solid white on the light page (#F9F9F7) and
+        // the elevated dark surface in dark mode; secondarySystemBackground
+        // read as a grey, page-toned capsule in light mode.
+        Color(uiColor: .systemBackground)
+    }
+
+    private var borderColor: Color {
+        colorScheme == .dark
+            ? Color.white.opacity(0.12)
+            // The official white pill's hairline measures #BBBBBB (186,186,186)
+            // in a 3x PNG: one pixel, crisp, same width as ours. The old
+            // #E0E0DE came from a compressed video and was washed out; this
+            // darker ink is what makes the official line read as "thicker"
+            // without changing the 1/displayScale width.
+            : Color(white: 187.0 / 255.0)
+    }
+}
+
+extension View {
+    /// Wraps the view in the shared `PillChrome` capsule.
+    func pillChrome(minHeight: CGFloat = 33) -> some View {
+        modifier(PillChrome(minHeight: minHeight))
+    }
+}

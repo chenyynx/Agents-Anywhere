@@ -566,9 +566,16 @@ struct SessionChatView: View, Equatable {
     /// below lives here. A band overlaid on the composer renders but sits
     /// outside its bounds, so taps never reach it.
     @ViewBuilder private func turnSummaryBandOverlay(bottomInset: CGFloat) -> some View {
-        ZStack {
-            turnSummaryBand(model.turnDiffStat)
-                .frame(maxWidth: .infinity)
+        ZStack(alignment: .bottom) {
+            // The bottom toast shares this slot (notice redesign v1 §⑥): the
+            // Diff pill only fades while a toast is up, so the 52 pt
+            // `turnSummaryBandInset` above never changes. Both leaves read
+            // the toast themselves; the page body does not.
+            BottomToastYielding {
+                turnSummaryBand(model.turnDiffStat)
+            }
+            .frame(maxWidth: .infinity)
+            BottomToastSlot()
         }
         // The overlay base ends at the screen bottom; the page inset lifts
         // the band's 8 pt bottom gap onto the composer top.
@@ -1168,7 +1175,10 @@ struct SessionChatView: View, Equatable {
                     Self.menuLabel(String(localized: "会话详情与导出"),
                                    icon: "anthropicon.info")
                 }
-                Button { UIPasteboard.general.string = session.id } label: {
+                Button {
+                    UIPasteboard.general.string = session.id
+                    BottomToastCenter.shared.post(.sessionIDCopied)
+                } label: {
                     Self.menuLabel(String(localized: "复制会话 ID"),
                                    icon: "anthropicon.copy")
                 }

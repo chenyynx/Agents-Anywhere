@@ -7,8 +7,9 @@ import UIKit
 /// Official structure (`EVIDENCE/round18/user-row-and-action-bar.md` §3):
 /// `IconButtonRow` with a 20 pt glyph slot, a 32 pt minimum tap width and
 /// 12 pt spacing, no background/padding, one `session-message-action-bar`
-/// accessibility element labelled “Message actions”. Only Copy carries the
-/// `.selection` feedback.
+/// accessibility element labelled “Message actions”. Only Copy carries
+/// feedback: the bottom toast 「已复制消息」 with its light impact (notice
+/// redesign v1), or the official `.selection` when no toast slot takes it.
 ///
 /// The static Anthropicon declarations say `.large`, but the body overrides
 /// every icon to **medium** at render time: five `movz w0,#1` +
@@ -37,9 +38,7 @@ struct CodeTurnActionBar: View {
         HStack(spacing: Self.spacing) {
             glyphButton(asset: copied ? "anthropicon.check" : "anthropicon.copy",
                         label: String(localized: "复制")) {
-                UIPasteboard.general.string = copyText
-                copied = true
-                copyFeedback += 1
+                copyMessage()
             }
             // Placeholder: the official bar's optional SendToButton is drawn,
             // but no transport exists in AA yet (pp 2026-10-26).
@@ -51,16 +50,25 @@ struct CodeTurnActionBar: View {
         .accessibilityLabel(Text("消息操作"))
         .accessibilityIdentifier("session-message-action-bar")
         .accessibilityAction(named: Text("复制")) {
-            UIPasteboard.general.string = copyText
-            copied = true
-            copyFeedback += 1
+            copyMessage()
         }
         .accessibilityAction(named: Text("发送到")) {}
+        // Fallback only: the toast slot plays the copy's light impact. The
+        // `.selection` fires when no slot took the toast, so a copy is never
+        // silent.
         .sensoryFeedback(.selection, trigger: copyFeedback)
         .task(id: copied) {
             guard copied else { return }
             do { try await Task.sleep(for: .seconds(2)) } catch { return }
             copied = false
+        }
+    }
+
+    private func copyMessage() {
+        UIPasteboard.general.string = copyText
+        copied = true
+        if !BottomToastCenter.shared.post(.messageCopied) {
+            copyFeedback += 1
         }
     }
 

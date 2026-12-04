@@ -105,7 +105,7 @@ import Testing
         let value = try scopes()
         let pushed = try #require(value.option("pushedCommits"))
         let names = V2SessionChangesQuery.option(pushed).queryItems.map { "\($0.name)=\($0.value ?? "")" }
-        #expect(names == ["scope=branch", "base=f0rk", "head=origin/feat/x"])
+        #expect(names == ["scope=branch", "base=f0rk", "head=cccc3333cccc3333cccc3333cccc3333cccc3333"])
         let commit = V2SessionChangesQuery.commit("aaaa1111").queryItems.map { "\($0.name)=\($0.value ?? "")" }
         #expect(commit == ["scope=commit", "commit=aaaa1111"])
         #expect(V2SessionChangesQuery.branchDefault.queryItems.map(\.name) == ["scope"])

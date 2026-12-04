@@ -235,6 +235,15 @@ def _turn_changes(
             # The result was lost; the call may or may not have landed, so it
             # is not evidence for either the chain or a rendered patch.
             continue
+        if getattr(item, "status", None) in (
+            "running",
+            "pending",
+            "waiting_approval",
+            "unknown",
+        ):
+            # A live call's lineStat is provisional (a Write may not have
+            # settled); only terminal rows are evidence.
+            continue
         changes = content.get("changes")
         if not isinstance(changes, list):
             continue
@@ -377,6 +386,13 @@ def _edit_chains(items: list[Any], root: str) -> list[dict[str, Any]]:
         if content.get("isError") is True:
             continue
         if content.get("synthetic") is True or content.get("missingResult") is True:
+            continue
+        if getattr(item, "status", None) in (
+            "running",
+            "pending",
+            "waiting_approval",
+            "unknown",
+        ):
             continue
         changes = content.get("changes")
         if not isinstance(changes, list):

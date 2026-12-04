@@ -532,6 +532,30 @@ def test_changes_reads_an_old_write_create_without_line_stat(monkeypatch) -> Non
     assert "+hello" in file["patch"]
 
 
+def test_changes_skips_a_running_file_change(monkeypatch) -> None:
+    monkeypatch.setenv("AGENT_SERVER_CHANGES_CUMULATIVE", "0")
+    rpc = FakeRpc()
+    rpc.response = {
+        "isGit": False,
+        "root": "/home/ubuntu",
+        "files": [],
+        "fileCount": 0,
+        "truncated": False,
+    }
+    store = FakeStore(cwd="/home/ubuntu")
+    item = _write_item(
+        _NOTE, "hello\n", {"addedLineCount": 1, "removedLineCount": 0}
+    )
+    item.status = "running"
+    store.items = [item]
+
+    response = _client(store, rpc).get("/sessions/sess_1/changes")
+
+    result = response.json()["result"]
+    assert result["isGit"] is False
+    assert result["files"] == []
+
+
 def test_changes_skips_synthetic_file_changes(monkeypatch) -> None:
     monkeypatch.setenv("AGENT_SERVER_CHANGES_CUMULATIVE", "0")
     rpc = FakeRpc()

@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import os
+import subprocess
 from pathlib import Path
 
 from connector.local.cumulative_diff import CumulativeDiffBackend
+from connector.server.local_rpc import LocalRpcHandler
 
 
 def _run(root: Path, files: list[dict]) -> dict:
@@ -75,6 +77,7 @@ def test_create_then_edit_is_an_added_file(tmp_path: Path) -> None:
     assert file["status"] == "added"
     assert (file["added"], file["removed"]) == (2, 0)
     assert "--- /dev/null" in file["patch"]
+    assert "@@ -0,0 +1,2 @@" in file["patch"]
     assert "+hello" in file["patch"] and "+there" in file["patch"]
 
 
@@ -233,3 +236,70 @@ def test_a_missing_final_newline_is_marked(tmp_path: Path) -> None:
     file = _file(result)
     assert (file["added"], file["removed"]) == (1, 1)
     assert "\\ No newline at end of file" in file["patch"]
+
+
+def test_a_context_line_without_a_final_newline_gets_the_marker(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "note.md").write_text("a\nc")
+    result = _run(
+        tmp_path,
+        [
+            {
+                "path": "note.md",
+                "steps": [{"action": "edit", "old": "b", "new": "c"}],
+            }
+        ],
+    )
+
+    file = _file(result)
+    assert "\\ No newline at end of file" in file["patch"]
+
+
+def test_an_inexact_reverse_is_rejected_by_replay(tmp_path: Path) -> None:
+    # Reversing `y -> x` gives "x\nx x"; replaying `x -> y` now sees two
+    # `x\n` lines and cannot reproduce the current file, so the chain must be
+    # left to the fallback.
+    (tmp_path / "note.md").write_text("x\nx y\n")
+    result = _run(
+        tmp_path,
+        [
+            {
+                "path": "note.md",
+                "steps": [{"action": "edit", "old": "x\n", "new": "y\n"}],
+            }
+        ],
+    )
+
+    assert result["files"] == []
+
+
+def test_a_generated_patch_applies_to_the_original_file(tmp_path: Path) -> None:
+    original = "a\nb"
+    current = "a\nc"
+    (tmp_path / "note.md").write_text(current)
+    result = _run(
+        tmp_path,
+        [
+            {
+                "path": "note.md",
+                "steps": [{"action": "edit", "old": "b", "new": "c"}],
+            }
+        ],
+    )
+    file = _file(result)
+
+    repo = tmp_path / "apply"
+    repo.mkdir()
+    subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True)
+    (repo / "note.md").write_text(original)
+    patch_file = tmp_path / "note.patch"
+    patch_file.write_text(file["patch"])
+    subprocess.run(
+        ["git", "-C", str(repo), "apply", "--check", str(patch_file)],
+        check=True,
+    )
+
+
+def test_the_rpc_whitelist_exposes_cumulative_diff() -> None:
+    assert "fs.cumulativeDiff" in LocalRpcHandler.METHODS

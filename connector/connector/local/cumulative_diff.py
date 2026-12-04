@@ -312,7 +312,9 @@ def _patch(path: str, old_text: str, new_text: str) -> tuple[str, int, int] | No
         lines.append(f"@@ -{old_header},{old_count} +{new_header},{new_count} @@\n")
         for kind, token, _, _ in hunk:
             if kind == "equal":
-                lines.extend(_body_line(" ", token, marker=False))
+                # An unchanged final line without a newline still needs the
+                # marker, or `git apply` rejects the patch.
+                lines.extend(_body_line(" ", token, marker=True))
             elif kind == "delete":
                 lines.extend(_body_line("-", token, marker=True))
             else:

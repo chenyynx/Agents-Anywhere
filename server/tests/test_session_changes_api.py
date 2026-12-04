@@ -19,6 +19,7 @@ class FakeStore:
         self.items: list[Any] = []
         self.timeline_calls: list[dict[str, Any]] = []
         self.timeline_error: Exception | None = None
+        self.timeline_has_more = False
 
     async def get_session(self, session_id: str, user_id: str | None = None) -> SessionView:
         self.user_ids.append(user_id)
@@ -41,7 +42,7 @@ class FakeStore:
         self.timeline_calls.append({"session_id": session_id, "limit": limit})
         if self.timeline_error is not None:
             raise self.timeline_error
-        return self.items, False
+        return self.items, self.timeline_has_more
 
 
 class FakeRpc:
@@ -97,7 +98,7 @@ def test_changes_proxies_git_diff_with_the_session_workspace() -> None:
     assert store.timeline_calls == [
         {
             "session_id": "sess_1",
-            "limit": sessions_changes.MAX_TURN_FILES + 1,
+            "limit": sessions_changes.MAX_FILE_CHANGE_ROWS,
         }
     ]
     assert rpc.calls == [
@@ -325,6 +326,27 @@ def test_changes_concatenates_per_edit_patches_when_reconstruction_fails() -> No
     assert file["patch"].count("diff --git ") == 2
 
 
+def test_changes_skips_cumulative_when_the_row_window_is_truncated() -> None:
+    rpc = FakeRpc()
+    rpc.response = {
+        "isGit": False,
+        "root": "/home/ubuntu",
+        "files": [],
+        "fileCount": 0,
+        "truncated": False,
+    }
+    store = FakeStore(cwd="/home/ubuntu")
+    store.timeline_has_more = True
+    store.items = [_edit_item(_NOTE, "a\n", "b\n", _ONE_LINE_DIFF)]
+
+    response = _client(store, rpc).get("/sessions/sess_1/changes")
+
+    result = response.json()["result"]
+    assert result["source"] == "turn"
+    assert result["truncated"] is True
+    assert [call[0] for call in rpc.calls] == ["git.diff"]
+
+
 def test_changes_cumulative_flag_off_skips_the_connector(monkeypatch) -> None:
     monkeypatch.setenv("AGENT_SERVER_CHANGES_CUMULATIVE", "0")
     rpc = FakeRpc()
@@ -399,6 +421,198 @@ def test_changes_synthesizes_turn_files_when_no_repository_exists() -> None:
     assert file["path"] == "/home/ubuntu/.claude/memory/MEMORY.md"
     assert file["status"] == "modified"
     assert (file["added"], file["removed"]) == (2, 1)
+
+
+def test_changes_counts_header_like_content_inside_a_hunk() -> None:
+    patch = (
+        "diff --git a/f b/f\n"
+        "--- a/f\n"
+        "+++ b/f\n"
+        "@@ -1 +1,2 @@\n"
+        "--- sql comment\n"
+        "+++i;\n"
+        "+ok\n"
+    )
+    assert sessions_changes._diff_counts(patch) == (2, 1)
+
+
+def test_changes_groups_relative_and_absolute_paths(monkeypatch) -> None:
+    monkeypatch.setenv("AGENT_SERVER_CHANGES_CUMULATIVE", "0")
+    rpc = FakeRpc()
+    rpc.response = {
+        "isGit": False,
+        "root": "/home/ubuntu",
+        "files": [],
+        "fileCount": 0,
+        "truncated": False,
+    }
+    store = FakeStore(cwd="/home/ubuntu")
+    store.items = [
+        _edit_item("note.md", "a\n", "b\n", _ONE_LINE_DIFF),
+        _edit_item("/home/ubuntu/note.md", "b\n", "c\n", _ONE_LINE_DIFF),
+    ]
+
+    response = _client(store, rpc).get("/sessions/sess_1/changes")
+
+    result = response.json()["result"]
+    assert result["fileCount"] == 1
+    file = result["files"][0]
+    assert file["path"] == "/home/ubuntu/note.md"
+    assert (file["added"], file["removed"]) == (2, 2)
+
+
+def test_edit_chains_group_relative_and_absolute_paths() -> None:
+    chains = sessions_changes._edit_chains(
+        [
+            _edit_item("note.md", "a\n", "b\n", _ONE_LINE_DIFF),
+            _edit_item("/home/ubuntu/note.md", "b\n", "c\n", _ONE_LINE_DIFF),
+        ],
+        "/home/ubuntu",
+    )
+
+    assert len(chains) == 1
+    assert chains[0]["path"] == "/home/ubuntu/note.md"
+    assert len(chains[0]["steps"]) == 2
+
+
+def test_changes_reads_a_codex_kind_object(monkeypatch) -> None:
+    monkeypatch.setenv("AGENT_SERVER_CHANGES_CUMULATIVE", "0")
+    rpc = FakeRpc()
+    rpc.response = {
+        "isGit": False,
+        "root": "/home/ubuntu",
+        "files": [],
+        "fileCount": 0,
+        "truncated": False,
+    }
+    store = FakeStore(cwd="/home/ubuntu")
+    store.items = [
+        SimpleNamespace(
+            content={
+                "kind": "file_change",
+                "tool": "apply_patch",
+                "changes": [
+                    {
+                        "path": _NOTE,
+                        "kind": {"type": "modify"},
+                        "diff": _ONE_LINE_DIFF,
+                    }
+                ],
+            }
+        )
+    ]
+
+    response = _client(store, rpc).get("/sessions/sess_1/changes")
+
+    file = response.json()["result"]["files"][0]
+    assert file["status"] == "modified"
+    assert (file["added"], file["removed"]) == (1, 1)
+
+
+def test_changes_reads_an_old_write_create_without_line_stat(monkeypatch) -> None:
+    monkeypatch.setenv("AGENT_SERVER_CHANGES_CUMULATIVE", "0")
+    rpc = FakeRpc()
+    rpc.response = {
+        "isGit": False,
+        "root": "/home/ubuntu",
+        "files": [],
+        "fileCount": 0,
+        "truncated": False,
+    }
+    store = FakeStore(cwd="/home/ubuntu")
+    item = _write_item(_NOTE, "hello\n", {})
+    del item.content["lineStat"]
+    item.content["output"] = "File created successfully at: /home/ubuntu/note.md"
+    store.items = [item]
+
+    response = _client(store, rpc).get("/sessions/sess_1/changes")
+
+    file = response.json()["result"]["files"][0]
+    assert file["status"] == "added"
+    assert "+hello" in file["patch"]
+
+
+def test_changes_skips_synthetic_file_changes(monkeypatch) -> None:
+    monkeypatch.setenv("AGENT_SERVER_CHANGES_CUMULATIVE", "0")
+    rpc = FakeRpc()
+    rpc.response = {
+        "isGit": False,
+        "root": "/home/ubuntu",
+        "files": [],
+        "fileCount": 0,
+        "truncated": False,
+    }
+    store = FakeStore(cwd="/home/ubuntu")
+    item = _edit_item(_NOTE, "a\n", "b\n", _ONE_LINE_DIFF)
+    item.content["synthetic"] = True
+    item.content["missingResult"] = True
+    store.items = [item]
+
+    response = _client(store, rpc).get("/sessions/sess_1/changes")
+
+    result = response.json()["result"]
+    assert result["isGit"] is False
+    assert result["files"] == []
+
+
+def test_changes_reads_the_dsh_change_kind(monkeypatch) -> None:
+    monkeypatch.setenv("AGENT_SERVER_CHANGES_CUMULATIVE", "0")
+    rpc = FakeRpc()
+    rpc.response = {
+        "isGit": False,
+        "root": "/home/ubuntu",
+        "files": [],
+        "fileCount": 0,
+        "truncated": False,
+    }
+    store = FakeStore(cwd="/home/ubuntu")
+    store.items = [
+        SimpleNamespace(
+            content={
+                "kind": "file_change",
+                "tool": "edit",
+                "changes": [
+                    {"path": _NOTE, "kind": "update", "diff": _ONE_LINE_DIFF}
+                ],
+            }
+        )
+    ]
+
+    response = _client(store, rpc).get("/sessions/sess_1/changes")
+
+    file = response.json()["result"]["files"][0]
+    assert (file["added"], file["removed"]) == (1, 1)
+    assert file["status"] == "modified"
+
+
+def test_changes_reads_a_dsh_write_create_with_its_kind(monkeypatch) -> None:
+    monkeypatch.setenv("AGENT_SERVER_CHANGES_CUMULATIVE", "0")
+    rpc = FakeRpc()
+    rpc.response = {
+        "isGit": False,
+        "root": "/home/ubuntu",
+        "files": [],
+        "fileCount": 0,
+        "truncated": False,
+    }
+    store = FakeStore(cwd="/home/ubuntu")
+    store.items = [
+        SimpleNamespace(
+            content={
+                "kind": "file_change",
+                "tool": "write",
+                "lineStat": {"addedLineCount": 1, "removedLineCount": 0},
+                "changes": [{"path": _NOTE, "kind": "add", "diff": "hello\n"}],
+            }
+        )
+    ]
+
+    response = _client(store, rpc).get("/sessions/sess_1/changes")
+
+    file = response.json()["result"]["files"][0]
+    assert file["status"] == "added"
+    assert (file["added"], file["removed"]) == (1, 0)
+    assert "+hello" in file["patch"]
 
 
 def test_changes_keeps_the_non_git_empty_state_without_turn_files() -> None:

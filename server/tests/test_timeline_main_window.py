@@ -236,6 +236,36 @@ async def test_list_file_changes_reads_file_rows_oldest_first(tmp_path) -> None:
 
 
 @pytest.mark.anyio
+@pytest.mark.anyio
+async def test_list_file_changes_survives_a_nul_escape(tmp_path) -> None:
+    """A tool output can store `\\u0000`; PostgreSQL JSONB cannot parse it.
+
+    The reader uses a text predicate precisely so one malformed payload does
+    not take down the whole file-change read.
+    """
+
+    store, session = await _store_with_session()
+    try:
+        nul_item = _file_change_input(session.id, "f-nul", order_seq=2)
+        nul_item.content["output"] = "before\x00after"
+        await store.sync_timeline_items(
+            session_id=session.id,
+            items=[
+                _file_change_input(session.id, "f-ok", order_seq=1),
+                nul_item,
+            ],
+        )
+
+        items, has_more = await store.list_timeline_file_changes(
+            session_id=session.id, limit=10
+        )
+        assert [item.id for item in items] == ["f-ok", "f-nul"]
+        assert has_more is False
+    finally:
+        await store.close()
+
+
+@pytest.mark.anyio
 async def test_list_before_order_seq_main_only_pages_main_rows(tmp_path) -> None:
     store, session = await _store_with_session()
     try:

@@ -37,12 +37,19 @@ MAX_CHANGE_PATHS = 50
 #: The non-git fallback renders the turn's own `file_change` entries; keep the
 #: same file ceiling as a git page so a mobile response stays bounded.
 MAX_TURN_FILES = 500
+#: One file can have hundreds of edits; this is a row budget, not a file
+#: budget. When it is exceeded the oldest rows are missing, so cumulative
+#: reconstruction is disabled (a suffix can replay cleanly but starts from an
+#: intermediate body) and the payload is marked truncated.
+MAX_FILE_CHANGE_ROWS = MAX_TURN_FILES + 1
 #: One file's reconstructed patch shares the git page's per-file ceiling.
 MAX_TURN_PATCH_CHARS = 256_000
 MAX_EDIT_STEPS = 200
-#: The RPC frame is capped at 16 MiB; JSON escaping of old/new snippets can
-#: expand them, so the chain budget stays well below the frame limit.
-MAX_EDIT_CHARS = 4 * 1024 * 1024
+#: The connector's websocket client defaults to a 1 MiB inbound frame before
+#: today's explicit 32 MiB cap; JSON escaping of old/new snippets can expand
+#: CJK text to 6 bytes per character, so the chain budget stays far below the
+#: frame limit.
+MAX_EDIT_CHARS = 2 * 1024 * 1024
 CUMULATIVE_TIMEOUT_SECONDS = 20.0
 #: Kill switch for the non-git cumulative reconstruction. Set to 0/off to
 #: return the per-edit concatenation without touching the connector.
@@ -84,25 +91,34 @@ def _change_paths(items: list[Any]) -> list[str]:
     return paths
 
 
-def _line_stat_state(content: dict[str, Any]) -> str:
-    """How the item's own lineStat classifies a Write.
+def _write_kind(content: dict[str, Any]) -> str:
+    """Whether a Write was a create, an overwrite, or unknown.
 
     The connector's `changes[].action` says "add" for every Write, so it
-    cannot distinguish a create from an overwrite. The settled lineStat can:
-    a counted Write is a create; `skipped` is the official Write-update
-    verdict; anything else is not evidence of a create.
+    cannot distinguish the two. The settled lineStat is authoritative when
+    present: counted is a create, skipped is the official Write-update verdict.
+    Rows written before lineStat existed fall back to the result text, which
+    the connector itself uses for the same classification.
     """
 
     stat = content.get("lineStat")
-    if not isinstance(stat, dict):
-        return "missing"
-    if stat.get("skipped") is True:
-        return "skipped"
-    if stat.get("uncounted") is True:
-        return "uncounted"
-    if isinstance(stat.get("addedLineCount"), int):
-        return "counted"
-    return "missing"
+    if isinstance(stat, dict):
+        if stat.get("skipped") is True:
+            return "update"
+        if isinstance(stat.get("addedLineCount"), int):
+            return "create"
+    output = (
+        content.get("outputText")
+        or content.get("output")
+        or content.get("result")
+        or ""
+    )
+    lower = output.lower() if isinstance(output, str) else ""
+    if "has been updated" in lower or "file updated" in lower:
+        return "update"
+    if "created successfully" in lower or "file created" in lower:
+        return "create"
+    return "unknown"
 
 
 def _added_file_patch(path: str, raw: str) -> tuple[str, int]:
@@ -123,22 +139,59 @@ def _added_file_patch(path: str, raw: str) -> tuple[str, int]:
     )
     if body:
         patch += body + "\n"
+    if raw and not raw.endswith("\n"):
+        patch += "\\ No newline at end of file\n"
     return patch, count
 
 
 def _diff_counts(patch: str) -> tuple[int, int]:
-    """Count added/removed lines, skipping the `---`/`+++` file headers."""
+    """Count hunk body lines; a content line may itself start `---`/`+++`.
+
+    A removed SQL comment renders as `--- comment` and an added `++i;` as
+    `+++i;`. Prefix checks are only safe outside a hunk, so the file headers
+    are skipped by position, not by spelling.
+    """
 
     added = 0
     removed = 0
+    in_hunk = False
     for line in patch.splitlines():
-        if line.startswith(("+++", "---")):
+        if line.startswith("diff --git"):
+            in_hunk = False
+            continue
+        if line.startswith("@@"):
+            in_hunk = True
+            continue
+        if not in_hunk:
             continue
         if line.startswith("+"):
             added += 1
         elif line.startswith("-"):
             removed += 1
     return added, removed
+
+
+def _canonical_path(root: str, path: str) -> str:
+    """Group the same file written as a relative or absolute path.
+
+    The server cannot resolve `~` for the connector's user, so `~` is left
+    alone; relative paths are joined to the session root lexically (the
+    connector still resolves and bounds the final path).
+    """
+
+    text = path.strip()
+    if text.startswith("~"):
+        return text
+    # The server is POSIX; a Windows connector's absolute path must not be
+    # joined to the session root lexically.
+    if (len(text) >= 3 and text[1] == ":" and text[2] in "\\/") or text.startswith(
+        "\\\\"
+    ):
+        return text
+    normalized = os.path.normpath(text)
+    if os.path.isabs(normalized):
+        return normalized
+    return os.path.normpath(os.path.join(root, normalized))
 
 
 def _new_turn_entry(path: str) -> dict[str, Any]:
@@ -156,7 +209,9 @@ def _new_turn_entry(path: str) -> dict[str, Any]:
     }
 
 
-def _turn_changes(items: list[Any], root: str) -> dict[str, Any] | None:
+def _turn_changes(
+    items: list[Any], root: str, *, truncated_rows: bool = False
+) -> dict[str, Any] | None:
     """The turn's own file-change entries as a Changes payload.
 
     Non-git files (a memory note, a scratch file outside any repository) have
@@ -176,6 +231,10 @@ def _turn_changes(items: list[Any], root: str) -> dict[str, Any] | None:
             # A failed call did not change the file; its attempted diff must
             # not appear as a workspace change.
             continue
+        if content.get("synthetic") is True or content.get("missingResult") is True:
+            # The result was lost; the call may or may not have landed, so it
+            # is not evidence for either the chain or a rendered patch.
+            continue
         changes = content.get("changes")
         if not isinstance(changes, list):
             continue
@@ -185,18 +244,23 @@ def _turn_changes(items: list[Any], root: str) -> dict[str, Any] | None:
             path = change.get("path")
             if not isinstance(path, str) or not path.strip():
                 continue
+            path = _canonical_path(root, path)
             patch = change.get("diff")
             if not isinstance(patch, str):
                 patch = ""
-            action = _action(change.get("action"))
-            tool = change.get("toolName") or content.get("toolName")
-            if tool == "Write":
+            action = _change_action(change)
+            tool = (
+                change.get("toolName")
+                or content.get("toolName")
+                or content.get("tool")
+            )
+            if _tool_key(tool) == "write":
                 # `changes[].diff` for a Write is the raw file body, not a
                 # unified diff, and `action` is always "add". Only a counted
                 # lineStat proves this was a create; an update (skipped) or
                 # an unknown result has no reconstructible pre-image, so it
                 # must not be rendered as a whole-file addition.
-                if _line_stat_state(content) != "counted":
+                if _write_kind(content) != "create":
                     continue
                 entry = entries.get(path)
                 if entry is None:
@@ -227,7 +291,7 @@ def _turn_changes(items: list[Any], root: str) -> dict[str, Any] | None:
     if not entries:
         return None
     files: list[dict[str, Any]] = []
-    truncated = False
+    truncated = truncated_rows
     total_chars = 0
     for entry in entries.values():
         patch = "".join(
@@ -278,7 +342,25 @@ def _action(value: Any) -> str:
     return value if isinstance(value, str) else ""
 
 
-def _edit_chains(items: list[Any]) -> list[dict[str, Any]]:
+def _change_action(change: dict[str, Any]) -> str:
+    """The change's action across runtimes.
+
+    Claude puts it in `action`; DSH puts "add"/"update" in `kind`; Codex's
+    native change carries a `kind` object. An empty `action` falls through to
+    `kind` instead of masking it.
+    """
+
+    raw = change.get("action")
+    if raw is None or raw == "":
+        raw = change.get("kind")
+    return _action(raw)
+
+
+def _tool_key(value: Any) -> str:
+    return value.casefold() if isinstance(value, str) else ""
+
+
+def _edit_chains(items: list[Any], root: str) -> list[dict[str, Any]]:
     """The per-file edit chains the connector can undo in reverse.
 
     Only Edit's literal old/new snippets (and a first Write/create) are
@@ -294,6 +376,8 @@ def _edit_chains(items: list[Any]) -> list[dict[str, Any]]:
             continue
         if content.get("isError") is True:
             continue
+        if content.get("synthetic") is True or content.get("missingResult") is True:
+            continue
         changes = content.get("changes")
         if not isinstance(changes, list):
             continue
@@ -306,6 +390,7 @@ def _edit_chains(items: list[Any]) -> list[dict[str, Any]]:
             path = change.get("path")
             if not isinstance(path, str) or not path.strip():
                 continue
+            path = _canonical_path(root, path)
             steps = chains.setdefault(path, [])
             if len(steps) >= MAX_EDIT_STEPS:
                 # Do not silently reconstruct from a prefix: a partial chain
@@ -313,10 +398,15 @@ def _edit_chains(items: list[Any]) -> list[dict[str, Any]]:
                 # session. The per-edit fallback keeps every hunk.
                 steps.append({"action": "unsupported"})
                 continue
-            action = _action(change.get("action"))
-            tool = change.get("toolName") or item_tool
+            action = _change_action(change)
+            tool = (
+                change.get("toolName")
+                or item_tool
+                or content.get("tool")
+            )
+            tool_key = _tool_key(tool)
             if action in ("create", "add"):
-                if tool == "Write" and _line_stat_state(content) != "counted":
+                if tool_key == "write" and _write_kind(content) != "create":
                     steps.append({"action": "unsupported"})
                 else:
                     steps.append({"action": "create"})
@@ -327,7 +417,7 @@ def _edit_chains(items: list[Any]) -> list[dict[str, Any]]:
             if action not in ("update", "modify"):
                 steps.append({"action": "unsupported"})
                 continue
-            if tool == "Edit":
+            if tool_key == "edit":
                 old = source.get("old_string")
                 new = source.get("new_string")
                 if isinstance(old, str) and isinstance(new, str):
@@ -346,7 +436,7 @@ def _edit_chains(items: list[Any]) -> list[dict[str, Any]]:
                 else:
                     steps.append({"action": "unsupported"})
                 continue
-            if tool == "MultiEdit":
+            if tool_key == "multiedit":
                 edits = source.get("edits")
                 if not isinstance(edits, list):
                     steps.append({"action": "unsupported"})
@@ -374,7 +464,9 @@ def _edit_chains(items: list[Any]) -> list[dict[str, Any]]:
                 continue
             # Write-update overwrote a file whose previous body is unknown;
             # patch-style runtimes carry no old/new snippets either.
-            steps.append({"action": "overwrite" if tool == "Write" else "unsupported"})
+            steps.append(
+                {"action": "overwrite" if tool_key == "write" else "unsupported"}
+            )
     result: list[dict[str, Any]] = []
     for path, steps in chains.items():
         if not steps:
@@ -432,6 +524,8 @@ def _merge_changes(
     cumulative: dict[str, Any] | None,
     fallback: dict[str, Any] | None,
     root: str,
+    *,
+    truncated_rows: bool = False,
 ) -> dict[str, Any] | None:
     cumulative_files = (
         cumulative.get("files") if isinstance(cumulative, dict) else None
@@ -453,8 +547,10 @@ def _merge_changes(
         return fallback
     files: list[dict[str, Any]] = []
     total_chars = 0
-    truncated = bool(cumulative.get("truncated")) or bool(
-        isinstance(fallback, dict) and fallback.get("truncated")
+    truncated = (
+        truncated_rows
+        or bool(cumulative.get("truncated"))
+        or bool(isinstance(fallback, dict) and fallback.get("truncated"))
     )
     for file in merged.values():
         patch = file.get("patch")
@@ -515,9 +611,10 @@ async def get_session_changes(
     # repository is then invisible to `git rev-parse <cwd>`, so the connector
     # also receives the recent file positions as a bounded fallback.
     change_items: list[Any] = []
+    change_rows_truncated = False
     try:
-        change_items, _ = await store.list_timeline_file_changes(
-            session_id=session_id, limit=MAX_TURN_FILES + 1
+        change_items, change_rows_truncated = await store.list_timeline_file_changes(
+            session_id=session_id, limit=MAX_FILE_CHANGE_ROWS
         )
         change_paths = _change_paths(change_items)
     except Exception:
@@ -553,10 +650,24 @@ async def get_session_changes(
     # branch diff. Its own turn row still carries the patch, so show that
     # instead of the "not a git repository" empty state.
     if not result.get("isGit"):
-        chains = _edit_chains(change_items)
+        # A row-truncated window can start a chain in the middle; replaying
+        # that suffix is not the session's cumulative diff. Keep the per-edit
+        # patches and say the payload is truncated instead.
+        chains = (
+            []
+            if change_rows_truncated
+            else _edit_chains(change_items, session.cwd)
+        )
         cumulative = await _cumulative_changes(manager, session, chains)
-        fallback = _turn_changes(change_items, session.cwd)
-        merged = _merge_changes(cumulative, fallback, session.cwd)
+        fallback = _turn_changes(
+            change_items, session.cwd, truncated_rows=change_rows_truncated
+        )
+        merged = _merge_changes(
+            cumulative,
+            fallback,
+            session.cwd,
+            truncated_rows=change_rows_truncated,
+        )
         if merged is not None:
             result = merged
     files = result.get("files")

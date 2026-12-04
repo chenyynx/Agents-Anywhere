@@ -133,6 +133,38 @@ def test_default_base_uses_the_integration_branch_not_the_pushed_branch(
     assert _by_path(result)["a.txt"]["status"] == "modified"
 
 
+def test_default_base_skips_an_unrelated_integration_branch(tmp_path: Path) -> None:
+    repo = _repo(tmp_path)
+    (repo / "a.txt").write_text("one\n")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-qm", "init")
+    fork = subprocess.check_output(
+        ["git", "-C", str(repo), "rev-parse", "HEAD"], text=True
+    ).strip()
+
+    (repo / "other.txt").write_text("other\n")
+    _git(repo, "add", ".")
+    tree = subprocess.check_output(
+        ["git", "-C", str(repo), "write-tree"], text=True
+    ).strip()
+    unrelated = subprocess.check_output(
+        ["git", "-C", str(repo), "commit-tree", tree, "-m", "unrelated"],
+        text=True,
+    ).strip()
+    _git(repo, "update-ref", "refs/remotes/origin/core", unrelated)
+    _git(repo, "update-ref", "refs/remotes/origin/main", fork)
+    _git(repo, "reset", "-q", "--hard", "HEAD")
+
+    (repo / "a.txt").write_text("two\n")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-qm", "change")
+
+    result = GitBackend()._diff_sync({"root": str(repo)})
+
+    assert result["base"] == fork
+    assert _by_path(result)["a.txt"]["status"] == "modified"
+
+
 def test_the_fallback_ignores_paths_outside_the_workspace(tmp_path: Path) -> None:
     root = tmp_path / "root"
     root.mkdir()

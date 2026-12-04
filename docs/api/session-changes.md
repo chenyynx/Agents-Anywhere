@@ -35,9 +35,10 @@ Claude 历史回放从 transcript 的 `toolUseResult.structuredPatch` / `type`
 
 - `scope=branch`（v1 只支持这一个值）
 - `base`（可选，revision；缺省时 connector 优先取集成分支 `origin/core`，
-  其次 `origin/main`/`origin/master` 的 merge-base，没有再回退到上游分支，
-  最后取 `HEAD`。分支已 push、upstream 就是自己时不会再退化成只看未提交
-  改动；仓库还没有第一个提交时用空树，文件按新增列出）
+  其次 `origin/main`/`origin/master` 的 merge-base；这些分支都不存在时回退
+  到上游分支，最后取 `HEAD`。只要存在上述集成分支，分支已 push、upstream
+  就是自己时也不会退化成只看未提交改动；仓库还没有第一个提交时用空树，
+  文件按新增列出）
 - `head`（可选，revision；缺省时比较 worktree，并额外把未跟踪文件作为新增
   文件列出）
 
@@ -78,15 +79,20 @@ Claude 历史回放从 transcript 的 `toolUseResult.structuredPatch` / `type`
 
 会话 cwd 不是仓库、但编辑的文件在某个 worktree 里时，server 把最近的
 `file_change` 路径随 `git.diff` 传给 connector，由它在工作区内找到拥有这些
-文件的仓库（worktree 的 `.git` 是文件，也接受）。
+文件的仓库（worktree 的 `.git` 是文件，也接受）。如果会话同时编辑了仓库内和
+仓库外文件，找到仓库后页面按仓库范围显示，仓库外的文件不混入；仓库外的文件
+单独出现在非 Git 会话中。
 
 文件不在任何仓库时（记忆文件、临时笔记），server 先调用 connector 的
 `fs.cumulativeDiff`：connector 读当前文件，按 `old_string`/`new_string`
 倒序撤销本次会话的 Edit，得到会话前的内容，再生成一份累计 unified diff。
 只有 Edit 链（以及首次 Write/create）能重建；Write 覆盖、delete、二进制、
-片段不唯一、文件被外部改动等逐文件回退。Write 覆盖没有可重建的改前内容，
-拼接回退也不会把它的完整新内容伪装成「新增文件」；该文件在该回退下不显示。
-两种情况都返回同一 `files` 结构：
+片段不唯一、以及**会打断逆向链**的外部改动逐文件回退。能逆向成功的外部改动
+会被并入会话前基线，页面只显示会话内的编辑。单文件超过 20,000 行、请求中的
+编辑片段超过 2 MiB 字符、或文件变更行超过 501 行时不做累计重建，直接走拼接
+并把 `truncated` 置 true。Write 覆盖没有可重建的改前内容，拼接回退也不会把
+它的完整新内容伪装成「新增文件」；该文件在该回退下不显示。两种情况都返回
+同一 `files` 结构：
 
 - 重建成功：`isGit: true`、`base: "turn"`、`source: "cumulative"`
 - 逐文件回退：`isGit: true`、`base: "turn"`、`source: "turn"`；同一路径的
@@ -108,4 +114,5 @@ connector 在线和 `cwd`。命令不写 index、不 commit、不改工作区
 `fs.cumulativeDiff` 同样是本地 RPC 白名单方法：只读工作区内的常规文件
 （`O_NONBLOCK` + `fstat`，FIFO/设备/越界符号链接直接跳过），单文件读取上限
 2 MiB，patch 总量 2 MiB、最多 500 文件；编辑链只作为字符串匹配使用，不执行
-任何命令，也不写文件。
+任何命令，也不写文件。请求里的 old/new 片段总量限制为 2 MiB 字符；connector
+的 WebSocket 入站帧上限显式设为 32 MiB（库默认 1 MiB，低于该请求）。

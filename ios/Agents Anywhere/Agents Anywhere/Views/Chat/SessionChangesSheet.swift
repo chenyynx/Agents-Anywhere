@@ -42,7 +42,7 @@ struct SessionChangesSheet: View {
                     Button {
                         dismiss()
                     } label: {
-                        AppSymbol("xmark", size: 15)
+                        AppSymbol("xmark", size: 20)
                             .foregroundStyle(.primary)
                     }
                     .accessibilityLabel(String(localized: "关闭"))

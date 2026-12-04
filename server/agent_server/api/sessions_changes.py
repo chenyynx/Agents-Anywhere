@@ -32,10 +32,6 @@ MAX_CHANGES_RESPONSE_BYTES = 14 * 1024 * 1024
 CHANGES_TIMEOUT_SECONDS = 60.0
 
 SUPPORTED_SCOPES = frozenset({"branch"})
-#: How far back the repo-resolution fallback looks for edited paths. The
-#: page is session-scoped, but the files that prove which repository the
-#: session is working in are the ones the recent turns touched.
-RECENT_TIMELINE_LIMIT = 200
 MAX_CHANGE_PATHS = 50
 #: The non-git fallback renders the turn's own `file_change` entries; keep the
 #: same file ceiling as a git page so a mobile response stays bounded.
@@ -44,8 +40,8 @@ MAX_TURN_FILES = 500
 logger = logging.getLogger(__name__)
 
 
-def _recent_change_paths(items: list[Any]) -> list[str]:
-    """The file positions of the latest file-change tool calls, deduped.
+def _change_paths(items: list[Any]) -> list[str]:
+    """The file positions of the session's file-change tool calls, deduped.
 
     `content.path` is the single-file shape; multi-file calls carry
     `content.changes[].path`. Only a bounded, order-preserving sample is
@@ -191,15 +187,15 @@ async def get_session_changes(
     # below it (`cwd=/home/ubuntu`, edits in `/home/ubuntu/<worktree>`). The
     # repository is then invisible to `git rev-parse <cwd>`, so the connector
     # also receives the recent file positions as a bounded fallback.
-    recent_items: list[Any] = []
+    change_items: list[Any] = []
     try:
-        recent_items, _ = await store.list_timeline_latest(
-            session_id=session_id, limit=RECENT_TIMELINE_LIMIT, main_only=True
+        change_items, _ = await store.list_timeline_file_changes(
+            session_id=session_id, limit=MAX_TURN_FILES + 1
         )
-        change_paths = _recent_change_paths(recent_items)
+        change_paths = _change_paths(change_items)
     except Exception:
         logger.warning(
-            "recent timeline read failed while resolving change paths",
+            "timeline file-change read failed while resolving change paths",
             exc_info=True,
         )
         change_paths = []
@@ -230,7 +226,7 @@ async def get_session_changes(
     # branch diff. Its own turn row still carries the patch, so show that
     # instead of the "not a git repository" empty state.
     if not result.get("isGit"):
-        synthesized = _turn_changes(recent_items, session.cwd)
+        synthesized = _turn_changes(change_items, session.cwd)
         if synthesized is not None:
             result = synthesized
     files = result.get("files")

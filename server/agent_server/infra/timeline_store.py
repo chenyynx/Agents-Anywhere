@@ -5,8 +5,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from sqlalchemy import and_, case, delete, func, insert, literal, not_, or_, select, text
-from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy import and_, case, cast, delete, func, insert, literal, not_, or_, select, text
+from sqlalchemy.dialects.postgresql import JSONB, insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from agent_server.core.models import TimelineItem
@@ -883,6 +883,42 @@ class SqlTimelineStore:
             ).mappings().all()
         has_more = len(rows) > limit
         items = [TimelineItem.model_validate_json(row["payload_json"]) for row in rows[:limit]]
+        items.reverse()
+        return items, has_more
+
+    async def list_file_changes(
+        self,
+        session_id: str,
+        *,
+        limit: int,
+    ) -> tuple[list[TimelineItem], bool]:
+        """The newest file-change rows, oldest first.
+
+        The Changes sheet's non-git fallback needs every file the session
+        touched, not just the rows in a fixed timeline window; the JSONB
+        predicate reads only those payloads.
+        """
+
+        kind = cast(timeline_items.c.payload_json, JSONB)["content"]["kind"].astext
+        async with self._engine.connect() as conn:
+            rows = (
+                await conn.execute(
+                    timeline_items.select()
+                    .where(timeline_items.c.session_id == session_id)
+                    .where(kind == "file_change")
+                    .order_by(
+                        timeline_items.c.order_seq.desc(),
+                        timeline_items.c.updated_seq.desc(),
+                        timeline_items.c.id.desc(),
+                    )
+                    .limit(limit + 1)
+                )
+            ).mappings().all()
+        has_more = len(rows) > limit
+        items = [
+            TimelineItem.model_validate_json(row["payload_json"])
+            for row in rows[:limit]
+        ]
         items.reverse()
         return items, has_more
 

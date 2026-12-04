@@ -2103,6 +2103,14 @@ class TimelineRepositoryMixin:
             session_id, limit=limit, main_only=main_only
         )
 
+    async def list_timeline_file_changes(
+        self,
+        *,
+        session_id: str,
+        limit: int,
+    ) -> tuple[list[TimelineItem], bool]:
+        return await self.timeline.list_file_changes(session_id, limit=limit)
+
     async def list_timeline_before_order_seq(
         self,
         *,

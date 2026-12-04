@@ -35,12 +35,10 @@ class FakeStore:
             updatedSeq=0,
         )
 
-    async def list_timeline_latest(
-        self, *, session_id: str, limit: int, main_only: bool = False
+    async def list_timeline_file_changes(
+        self, *, session_id: str, limit: int
     ) -> tuple[list[Any], bool]:
-        self.timeline_calls.append(
-            {"session_id": session_id, "limit": limit, "main_only": main_only}
-        )
+        self.timeline_calls.append({"session_id": session_id, "limit": limit})
         if self.timeline_error is not None:
             raise self.timeline_error
         return self.items, False
@@ -90,8 +88,7 @@ def test_changes_proxies_git_diff_with_the_session_workspace() -> None:
     assert store.timeline_calls == [
         {
             "session_id": "sess_1",
-            "limit": sessions_changes.RECENT_TIMELINE_LIMIT,
-            "main_only": True,
+            "limit": sessions_changes.MAX_TURN_FILES + 1,
         }
     ]
     assert rpc.calls == [

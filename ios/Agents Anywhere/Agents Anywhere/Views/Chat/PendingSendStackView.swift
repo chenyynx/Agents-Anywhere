@@ -18,11 +18,17 @@ import UIKit
 /// this leaf so the page body never observes the queue. With the
 /// `PendingSendStack` kill switch off it is always empty.
 ///
-/// Haptics: every cue here is claimed through `HapticGate.claimPopupHaptic()`,
-/// so a refused recall — which also raises the composer notice's warning —
-/// buzzes once, not twice.
+/// Haptics: the sheet cue and a refused recall are claimed through
+/// `HapticGate.claimPopupHaptic()`, so a refused recall — which also raises
+/// the composer notice's warning — buzzes once, not twice. Copy follows the
+/// turn action bar: the bottom toast 「已复制消息」 plays its light impact,
+/// and the plain `.selection` fires only when no slot took the toast, so a
+/// copy is never silent.
 struct PendingSendStackView: View {
     let model: SessionChatModel
+    /// Opens one of a waiting message's attachments, exactly like the settled
+    /// bubble's tap (the same page-owned preview).
+    var onAttachment: (V2AttachmentContent, UIImage?) -> Void = { _, _ in }
     /// Matches the transcript's user rows so a message does not jump sideways
     /// when it moves from the stack into the timeline.
     var horizontalInset: CGFloat = 0
@@ -40,7 +46,8 @@ struct PendingSendStackView: View {
             isOffline: model.session.isSendPathOffline)
         VStack(alignment: .trailing, spacing: 8) {
             if let newest = items.last {
-                PendingSendBubble(item: newest, model: model)
+                PendingSendBubble(item: newest, model: model,
+                                  onAttachment: onAttachment)
                     .id(newest.id)
                     .transition(.opacity)
             }
@@ -57,7 +64,7 @@ struct PendingSendStackView: View {
         .padding(.bottom, items.isEmpty ? 0 : bottomGap)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: items.map(\.id))
         .sheet(isPresented: $showsWaitingSheet) {
-            PendingSendWaitingSheet(model: model)
+            PendingSendWaitingSheet(model: model, onAttachment: onAttachment)
         }
         // Every popup vibrates: the sheet's arrival, a capsule turning into a
         // failure the user must act on, and a refused recall.
@@ -88,8 +95,14 @@ struct PendingSendStackView: View {
 struct PendingSendBubble: View {
     let item: V2QueuedMessage
     let model: SessionChatModel
+    /// The scoped toast slot that shows this bubble's copy toast. Nil: the
+    /// chat page's shared slot (the stack's bubble). The waiting sheet passes
+    /// its own host, because a page-level slot would draw behind the sheet.
+    var toastHost: String? = nil
     /// Lines shown before truncating; the menu's 显示完整消息 shows the rest.
     var lineLimit: Int? = 4
+    /// Opens an attachment with the page's own preview, like the settled row.
+    var onAttachment: (V2AttachmentContent, UIImage?) -> Void = { _, _ in }
     /// Called after a successful recall (the waiting sheet closes on it so the
     /// restored draft is in view).
     var onRecalled: () -> Void = {}
@@ -112,6 +125,7 @@ struct PendingSendBubble: View {
                 if !attachments.isEmpty {
                     CodeAttachmentRow(files: attachments,
                                       state: { _ in .complete },
+                                      onAttachment: openAttachment,
                                       loadThumbnail: model.thumbnail)
                 }
                 if !item.content.isEmpty {
@@ -143,7 +157,10 @@ struct PendingSendBubble: View {
         .sensoryFeedback(.impact(weight: .light), trigger: showsFullMessage) { _, shown in
             shown && HapticGate.claimPopupHaptic()
         }
-        .sensoryFeedback(.selection, trigger: copyTick) { _, _ in HapticGate.claimPopupHaptic() }
+        // Fallback only: the toast slot plays the copy's light impact. The
+        // `.selection` fires when no slot took the toast, so a copy is never
+        // silent.
+        .sensoryFeedback(.selection, trigger: copyTick)
         .sensoryFeedback(.impact(weight: .light), trigger: recallTick) { _, _ in HapticGate.claimPopupHaptic() }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(accessibilityLabel)
@@ -168,7 +185,9 @@ struct PendingSendBubble: View {
         if !item.content.isEmpty {
             Button {
                 UIPasteboard.general.string = item.content
-                copyTick += 1
+                if !BottomToastCenter.shared.post(.messageCopied, host: toastHost) {
+                    copyTick += 1
+                }
             } label: {
                 Label(String(localized: "复制"), menuSymbol: "anthropicon.copy")
             }
@@ -179,6 +198,16 @@ struct PendingSendBubble: View {
         guard model.recallQueuedMessage(id: item.id) else { return }
         recallTick += 1
         onRecalled()
+    }
+
+    /// A queued attachment whose bytes are not on the server yet has no file
+    /// to download; only an image can be routed from its local bytes (the
+    /// page's local-image preview). A document card stays inert instead of
+    /// firing a download that can only 404 behind an unrelated error.
+    private func openAttachment(_ content: V2AttachmentContent, thumbnail: UIImage?) {
+        if content.isImage || item.isUploadComplete {
+            onAttachment(content, thumbnail)
+        }
     }
 
     private var accessibilityLabel: String {
@@ -240,7 +269,9 @@ struct PendingSendStatusCapsule: View {
                 .accessibilityIdentifier("chat.pending.retry")
             }
         }
-        .pillChrome()
+        // The design's token table paints the waiting capsule with the same
+        // fill as the bubble above it.
+        .pillChrome(fill: CodePageTheme.userBubbleFill.resolved(for: colorScheme))
         .frame(minHeight: 44)
     }
 }
@@ -249,6 +280,12 @@ struct PendingSendStatusCapsule: View {
 /// same long-press menu as the stack's bubble.
 struct PendingSendWaitingSheet: View {
     let model: SessionChatModel
+    /// The same page-owned attachment preview the stack's bubble uses.
+    var onAttachment: (V2AttachmentContent, UIImage?) -> Void = { _, _ in }
+
+    /// The sheet's own toast slot: a copy's toast must be drawn over the
+    /// sheet, not by the chat page slot it covers.
+    private static let toastHost = "pending-send-waiting"
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
@@ -261,17 +298,21 @@ struct PendingSendWaitingSheet: View {
                 VStack(alignment: .trailing, spacing: 8) {
                     ForEach(items) { item in
                         PendingSendBubble(item: item, model: model,
+                                          toastHost: Self.toastHost,
+                                          onAttachment: onAttachment,
                                           onRecalled: { dismiss() })
                     }
                 }
                 .padding(.horizontal, CodePageTheme.userBubbleHorizontalPadding)
                 .padding(.vertical, CodePageTheme.userBubbleVerticalPadding)
             }
+            .overlay(alignment: .bottom) {
+                BottomToastSlot(host: Self.toastHost)
+            }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                // The X stays the shared `SheetCloseToolbar` (its `aa-X`
-                // label); it takes no label override, and changing it would
-                // change every sheet. See notes/notice-integration.md.
+                // The shared `SheetCloseToolbar` draws the Anthropicon X
+                // (`anthropicon.x`) for every sheet, this one included.
                 SheetCloseToolbar { dismiss() }
                 ToolbarItem(placement: .principal) {
                     VStack(spacing: 2) {

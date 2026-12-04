@@ -8,11 +8,17 @@ import SwiftUI
 /// Values are the Diff pill's, moved here unchanged (notice redesign v1):
 /// 12 pt horizontal / 6 pt vertical padding around the label, a 33 pt
 /// minimum height (the official `CodePillLabel`: 6 pt padding around a
-/// 21 pt line box), `systemBackground` fill and a 1 px hairline.
+/// 21 pt line box), `systemBackground` fill and a 1 px hairline. A caller
+/// may override the fill with a design token (the pending-send capsule uses
+/// the user-bubble fill).
 struct PillChrome: ViewModifier {
     /// The capsule's minimum height. The Diff pill keeps the official 33 pt;
     /// the toast measures ~44 pt in the official capture.
     var minHeight: CGFloat = 33
+    /// Nil keeps the official pill's `systemBackground`; the pending-send
+    /// status capsule passes the user-bubble fill from the design's token
+    /// table so it reads as part of the waiting bubble above it.
+    var fillOverride: Color? = nil
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.displayScale) private var displayScale
@@ -40,7 +46,7 @@ struct PillChrome: ViewModifier {
         // The official pill is solid white on the light page (#F9F9F7) and
         // the elevated dark surface in dark mode; secondarySystemBackground
         // read as a grey, page-toned capsule in light mode.
-        Color(uiColor: .systemBackground)
+        fillOverride ?? Color(uiColor: .systemBackground)
     }
 
     private var borderColor: Color {
@@ -57,7 +63,7 @@ struct PillChrome: ViewModifier {
 
 extension View {
     /// Wraps the view in the shared `PillChrome` capsule.
-    func pillChrome(minHeight: CGFloat = 33) -> some View {
-        modifier(PillChrome(minHeight: minHeight))
+    func pillChrome(minHeight: CGFloat = 33, fill: Color? = nil) -> some View {
+        modifier(PillChrome(minHeight: minHeight, fillOverride: fill))
     }
 }

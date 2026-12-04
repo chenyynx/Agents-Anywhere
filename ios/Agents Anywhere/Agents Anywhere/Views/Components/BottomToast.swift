@@ -178,7 +178,8 @@ extension BottomToastKind {
     /// Anthropicon artwork only (redesign rule: no SF Symbols, no Lucide).
     var iconName: String {
         switch self {
-        case .messageCopied, .copied, .sessionIDCopied: return "anthropicon.copy"
+        case .messageCopied, .sessionIDCopied: return "anthropicon.copy"
+        case .copied: return "anthropicon.clipboard"
         case .commandSucceeded: return "anthropicon.check"
         case .notice(_, _, let isFailure): return isFailure ? "anthropicon.warning" : "anthropicon.check"
         }

@@ -271,16 +271,20 @@ import Testing
         #expect(several?.text == "3 条等待中 · 您已离线。重新连接后将发送您的消息。")
         #expect(several?.opensSheet == true)
 
-        // A single message waiting for the running turn needs no capsule.
-        #expect(PendingSendCapsule.resolve(count: 1, pause: nil, isOffline: false) == nil)
+        // A single message waiting for the running turn keeps the official
+        // status line («正在等待 Claude»), not no line at all.
+        let waiting = PendingSendCapsule.resolve(count: 1, pause: nil, isOffline: false)
+        #expect(waiting?.text == "正在等待 Claude")
+        #expect(waiting?.opensSheet == false)
+        #expect(waiting?.offersRetry == false)
         #expect(PendingSendCapsule.resolve(count: 2, pause: nil, isOffline: false)?.text
-            == "2 条等待中 · Claude 会尽快读取这些消息")
+            == "2 条等待中 · 正在等待 Claude")
 
         // An explicit failure wins over offline and carries the retry.
         let failed = PendingSendCapsule.resolve(count: 2, pause: .failure("x"), isOffline: true)
         #expect(failed?.tone == .failure)
         #expect(failed?.offersRetry == true)
-        #expect(failed?.text == "2 条等待中 · 消息发送失败")
+        #expect(failed?.text == "2 条等待中 · 未送达")
 
         // A sticky offline pause with the path back up is not a dead end:
         // it offers the retry instead of claiming the phone is offline.

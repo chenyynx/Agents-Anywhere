@@ -47,7 +47,8 @@ struct PendingSendStackView: View {
         VStack(alignment: .trailing, spacing: 8) {
             if let newest = items.last {
                 PendingSendBubble(item: newest, model: model,
-                                  onAttachment: onAttachment)
+                                  onAttachment: onAttachment,
+                                  deckEdges: min(items.count - 1, 2))
                     .id(newest.id)
                     .transition(.opacity)
             }
@@ -106,6 +107,10 @@ struct PendingSendBubble: View {
     /// Called after a successful recall (the waiting sheet closes on it so the
     /// restored draft is in view).
     var onRecalled: () -> Void = {}
+    /// How many older waiting cards peek above this one (the official
+    /// `CardDeck`): each is inset 10 pt per side and offset 4 pt up. The
+    /// sheet's list rows pass 0.
+    var deckEdges: Int = 0
 
     @Environment(\.colorScheme) private var colorScheme
     @State private var showsFullMessage = false
@@ -143,6 +148,24 @@ struct PendingSendBubble: View {
                                              style: .continuous)
                                 .fill(CodePageTheme.userBubbleFill.resolved(for: colorScheme))
                         }
+                }
+            }
+            .background(alignment: .top) {
+                // Official `CardDeck`: the older waiting cards sit behind the
+                // newest one, inset 10 pt per side and 4 pt up, so only their
+                // top edge shows (measured on the 2-message capture).
+                if deckEdges > 0 {
+                    ZStack(alignment: .top) {
+                        ForEach(1...deckEdges, id: \.self) { depth in
+                            RoundedRectangle(cornerRadius: CodePageTheme.userBubbleCornerRadius,
+                                             style: .continuous)
+                                .fill(CodePageTheme.userBubbleFill.resolved(for: colorScheme))
+                                .padding(.horizontal, CGFloat(depth) * 10)
+                                .offset(y: -CGFloat(depth) * 4)
+                        }
+                    }
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
                 }
             }
             .contentShape(.contextMenuPreview,

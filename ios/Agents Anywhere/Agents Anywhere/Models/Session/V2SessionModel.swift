@@ -459,6 +459,11 @@ final class V2SessionModel: Identifiable {
     }
     var draftAttachmentIDs: [V2AttachmentID] = []
     @ObservationIgnored private weak var repository: V2SessionRepository?
+    /// PendingSendStack: runs when the send path comes back (phone network or
+    /// session link offline → online), so the chat layer can finish uploads
+    /// and lift a sticky offline pause without a view on screen. Set by
+    /// `SessionChatModel`; never called with the kill switch off.
+    @ObservationIgnored var onSendPathRestored: (() -> Void)?
     @ObservationIgnored private var rowsByID: [V2TimelineItemID: V2TimelineItemModel] = [:]
 
     init(id: V2SessionID, scope: V2ClientScope, repository: V2SessionRepository,
@@ -1285,9 +1290,14 @@ final class V2SessionModel: Identifiable {
     func update(_ observation: V2SessionObservation, network: V2NetworkStatus) {
         guard isValid else { return }
         let data = observation.data
+        let wasSendPathOffline = isSendPathOffline
         if metadata != data?.session { metadata = data?.session }
         if connection != observation.connection { connection = observation.connection }
         if self.network != network { self.network = network }
+        if wasSendPathOffline, !isSendPathOffline, PendingSendStack.enabled {
+            // The hook only schedules work; the rest of this apply lands first.
+            onSendPathRestored?()
+        }
         if failure != observation.error { failure = observation.error }
         if recoveryNotice != observation.recoveryNotice { recoveryNotice = observation.recoveryNotice }
         if acknowledgedNotifications != observation.acknowledgedNotifications {

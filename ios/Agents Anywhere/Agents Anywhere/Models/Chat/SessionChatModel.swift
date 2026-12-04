@@ -173,6 +173,12 @@ final class SessionChatModel {
                 self?.holdsSettledHeader = false
             }
         }
+        // PendingSendStack: the reconnect trigger lives with the model (it is
+        // kept by the pane store beyond the page), not with the stack view, so
+        // offline-queued uploads finish even when the page is not on screen.
+        session.onSendPathRestored = { [weak self] in
+            Task { @MainActor [weak self] in await self?.resumeSendQueueAfterReconnect() }
+        }
     }
 
     /// b1926: a reopened session the client already knows (cached window and
@@ -963,8 +969,8 @@ final class SessionChatModel {
     /// Commits the composer to the queue because the send path is down: the
     /// composer clears and the message waits in the pending stack. Attachments
     /// are not uploaded while offline (the attempt could only fail and pause
-    /// the queue with a sticky reason); the stack finishes them on reconnect
-    /// through `completeQueuedUploads`.
+    /// the queue with a sticky reason); `resumeSendQueueAfterReconnect`
+    /// finishes them when the path comes back.
     private func enqueueOfflineDraft() {
         guard let item = session.enqueueDraft() else {
             surfaceBlockedSendIfNeeded()
@@ -1100,6 +1106,28 @@ final class SessionChatModel {
         if let rearm { session.sendQueue.pause(rearm) }
         session.localWorkDidChange()
         session.evaluateSendQueue()
+    }
+
+    /// Single flight for `resumeSendQueueAfterReconnect`: two quick
+    /// reconnects must not upload the same attachment twice.
+    @ObservationIgnored private var isResumingSendQueue = false
+
+    /// The send path came back (`V2SessionModel.onSendPathRestored`). Uploads
+    /// were never attempted offline (they could only fail and pin a sticky
+    /// pause), so finish them now and let the head pass the drain's upload
+    /// gate; a sticky offline pause left by a failed upload is lifted the way
+    /// the old banner's retry did. A failure pause still waits for the user.
+    /// Kill switch off: nothing, exactly the old behaviour.
+    func resumeSendQueueAfterReconnect() async {
+        guard PendingSendStack.enabled, !isResumingSendQueue, session.isValid,
+              !session.isSendPathOffline else { return }
+        isResumingSendQueue = true
+        defer { isResumingSendQueue = false }
+        if session.sendQueue.explicitPause == .offline {
+            await retrySendQueue()
+        } else if session.sendQueue.items.contains(where: { !$0.isUploadComplete }) {
+            await completeQueuedUploads()
+        }
     }
 
     /// Uploads every queued message's remaining attachments. A failure pauses

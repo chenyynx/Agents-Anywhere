@@ -75,7 +75,7 @@ struct WorkspaceFilePreviewSheet: View {
         }
         .appSheetPresentation(.expanded)
         .overlay(alignment: .top) {
-            ChatErrorToasts(store: toasts, isRetrying: false, onRetry: { _ in })
+            ChatToastNoticeSlot(store: toasts, isRetrying: false, onRetry: { _ in })
         }
         .sheet(item: $downloadedFile) { file in
             WorkspaceFileActivitySheet(file: file) { error in

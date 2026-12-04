@@ -37,18 +37,26 @@ struct WorkspaceFilePreviewSheet: View {
                         onDownloading: { isDownloading = $0 })
                         .id(url)
                 }
-                if let error {
-                    // A file preview that fails to load is a danger notice in
-                    // place (notice redesign v1 §②), not a system empty view.
-                    // The page background hides the failed WebView underneath,
-                    // as the old ContentUnavailableView did.
+                if !canRead && url == nil {
+                    // With nothing to preview the old bottom strip was the only
+                    // child of the stack, so it floated mid-sheet (pp 2026-12-05).
+                    // The official offline page is a centred empty state.
                     ZStack {
                         Color(uiColor: .systemBackground)
-                        ChatDangerNoticeCard(
+                        FullScreenEmptyState.offline { attempt += 1 }
+                    }
+                } else if let error {
+                    // A preview that fails is a page-level state, like the
+                    // official offline page — not a danger card floating in an
+                    // empty sheet (pp 2026-12-05). The page background hides the
+                    // failed WebView underneath.
+                    ZStack {
+                        Color(uiColor: .systemBackground)
+                        FullScreenEmptyState(
+                            icon: "anthropicon.warning",
                             title: String(localized: "无法预览文件"),
                             message: error,
                             onRetry: canRead ? { attempt += 1 } : nil)
-                            .padding(.horizontal, 24)
                     }
                 } else if loading { ProgressView(String(localized: "加载预览…")).padding(20).background(.regularMaterial, in: .rect(cornerRadius: 18)) }
             }
@@ -60,7 +68,9 @@ struct WorkspaceFilePreviewSheet: View {
             .ignoresSafeArea(.container, edges: .bottom)
             .navigationTitle(name.isEmpty ? String(localized: "文件预览") : name).navigationBarTitleDisplayMode(.inline)
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                if !canRead { Text(String(localized: "设备或网络已离线，恢复连接后可重新加载。"))
+                // Only a preview that is already on screen keeps the old bottom
+                // strip; the empty state above owns the whole page otherwise.
+                if !canRead, url != nil, error == nil { Text(String(localized: "设备或网络已离线，恢复连接后可重新加载。"))
                     .font(.footnote).foregroundStyle(.secondary).padding(12).frame(maxWidth: .infinity).background(.regularMaterial) }
             }
             .toolbar {

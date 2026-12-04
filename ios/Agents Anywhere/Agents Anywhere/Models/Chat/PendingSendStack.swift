@@ -52,8 +52,11 @@ nonisolated struct PendingSendCapsule: Equatable {
         let reason: String
         switch tone {
         case .offline: reason = String(localized: "您已离线。重新连接后将发送您的消息。")
-        case .failure: reason = String(localized: "消息发送失败")
-        case .waiting: reason = String(localized: "Claude 会尽快读取这些消息")
+        // Official Chat page status label (`queued_message_not_sent`).
+        case .failure: reason = String(localized: "未送达")
+        // Official Chat page status label (`queued_message_status_waiting`);
+        // the sheet's 「Claude 会尽快读取这些消息」 is a separate note.
+        case .waiting: reason = String(localized: "正在等待 Claude")
         }
         guard count > 1 else { return reason }
         return String(localized: "\(count) 条等待中") + " · " + reason
@@ -77,7 +80,10 @@ nonisolated struct PendingSendCapsule: Equatable {
         case .offline?: tone = isOffline ? .offline : .failure
         case nil: tone = isOffline ? .offline : .waiting
         }
-        if tone == .waiting && count == 1 { return nil }
+        // One waiting message still gets the official status line: the
+        // official Chat stack always draws `QueuedMessagesLine` above the
+        // composer (pp 2026-12-05: a single queued message showed no line and
+        // looked already sent).
         return PendingSendCapsule(count: count, tone: tone)
     }
 }

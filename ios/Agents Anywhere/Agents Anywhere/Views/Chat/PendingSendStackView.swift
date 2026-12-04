@@ -174,18 +174,18 @@ struct PendingSendBubble: View {
             Button {
                 showsFullMessage = true
             } label: {
-                Label(String(localized: "显示完整消息"), menuSymbol: "anthropicon.expand")
+                Label(String(localized: "显示完整消息"), menuSymbol: "anthropicon.arrowsOut")
             }
         }
         Button {
             recall()
         } label: {
-            Label(String(localized: "撤回发送"), menuSymbol: "anthropicon.edit")
+            Label(String(localized: "撤回发送"), menuSymbol: "anthropicon.x")
         }
         if !item.content.isEmpty {
             Button {
                 UIPasteboard.general.string = item.content
-                if !BottomToastCenter.shared.post(.messageCopied, host: toastHost) {
+                if !BottomToastCenter.shared.post(.copied, host: toastHost) {
                     copyTick += 1
                 }
             } label: {
@@ -230,7 +230,7 @@ struct PendingSendStatusCapsule: View {
     let onRetry: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
-    @ScaledMetric(relativeTo: .body) private var retrySize: CGFloat = 15
+    @ScaledMetric(relativeTo: .body) private var retrySize: CGFloat = 13
 
     /// How far the retry's hit area reaches above and below its ~21 pt line
     /// so it is ~44 pt tall (past the 33 pt capsule, inside the 44 pt row).
@@ -240,7 +240,9 @@ struct PendingSendStatusCapsule: View {
         HStack(spacing: 8) {
             Button(action: onOpen) {
                 Text(verbatim: capsule.text)
-                    .font(.custom(CodePageTheme.sansFontName, size: 15, relativeTo: .body))
+                    // Official Chat page line: 13 pt inside the compact
+                    // 24 pt capsule, not the 15/33 Code-page pill.
+                    .font(.custom(CodePageTheme.sansFontName, size: 13, relativeTo: .footnote))
                     .fontWeight(CodePageTheme.toolRowFontWeight)
                     .foregroundStyle(AppTheme.composerControlGlyph(colorScheme))
                     .lineLimit(1)
@@ -269,9 +271,9 @@ struct PendingSendStatusCapsule: View {
                 .accessibilityIdentifier("chat.pending.retry")
             }
         }
-        // The design's token table paints the waiting capsule with the same
-        // fill as the bubble above it.
-        .pillChrome(fill: CodePageTheme.userBubbleFill.resolved(for: colorScheme))
+        // The official Chat line is a 24 pt capsule in a 44 pt row; the fill
+        // is the waiting bubble's own token.
+        .pillChrome(minHeight: 24, fill: CodePageTheme.userBubbleFill.resolved(for: colorScheme))
         .frame(minHeight: 44)
     }
 }
@@ -297,10 +299,19 @@ struct PendingSendWaitingSheet: View {
             ScrollView {
                 VStack(alignment: .trailing, spacing: 8) {
                     ForEach(items) { item in
-                        PendingSendBubble(item: item, model: model,
-                                          toastHost: Self.toastHost,
-                                          onAttachment: onAttachment,
-                                          onRecalled: { dismiss() })
+                        // The official sheet puts `QueuedMessageStatusLabel`
+                        // under every bubble, not once at the top.
+                        VStack(spacing: 8) {
+                            PendingSendBubble(item: item, model: model,
+                                              toastHost: Self.toastHost,
+                                              onAttachment: onAttachment,
+                                              onRecalled: { dismiss() })
+                                .frame(maxWidth: .infinity, alignment: .trailing)
+                            if let status = rowStatusText {
+                                PendingSendRowStatus(text: status)
+                            }
+                        }
+                        .frame(maxWidth: .infinity)
                     }
                 }
                 .padding(.horizontal, CodePageTheme.userBubbleHorizontalPadding)
@@ -330,9 +341,39 @@ struct PendingSendWaitingSheet: View {
         }
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
+        // The official sheet is the same warm page surface as the chat, not
+        // the system glass the old AA sheets use (pp 2026-12-05).
+        .presentationBackground(Color(uiColor: CodePageTheme.pageBackgroundUIColor))
+        .toolbarBackground(Color(uiColor: CodePageTheme.pageBackgroundUIColor), for: .navigationBar)
+        .toolbarBackground(.visible, for: .navigationBar)
         .onChange(of: items.isEmpty) { _, empty in
             if empty { dismiss() }
         }
+    }
+
+    /// The official row label (`QueuedMessageStatusLabel`): one status under
+    /// every waiting bubble. `resolve(count: 1)` gives the bare reason.
+    private var rowStatusText: String? {
+        PendingSendCapsule.resolve(
+            count: 1,
+            pause: model.session.queuePauseForDisplay,
+            isOffline: model.session.isSendPathOffline
+        )?.text
+    }
+}
+
+/// One centred status line under a waiting bubble in the sheet.
+private struct PendingSendRowStatus: View {
+    let text: String
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        Text(verbatim: text)
+            .font(.custom(CodePageTheme.sansFontName, size: 13, relativeTo: .footnote))
+            .fontWeight(CodePageTheme.toolRowFontWeight)
+            .foregroundStyle(CodePageTheme.text400Color.resolved(for: colorScheme))
+            .multilineTextAlignment(.center)
+            .frame(maxWidth: .infinity)
     }
 }
 
@@ -360,5 +401,8 @@ struct PendingSendFullMessageSheet: View {
         }
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
+        .presentationBackground(Color(uiColor: CodePageTheme.pageBackgroundUIColor))
+        .toolbarBackground(Color(uiColor: CodePageTheme.pageBackgroundUIColor), for: .navigationBar)
+        .toolbarBackground(.visible, for: .navigationBar)
     }
 }

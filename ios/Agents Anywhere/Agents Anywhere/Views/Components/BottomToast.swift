@@ -153,6 +153,7 @@ extension BottomToastKind {
     var title: String {
         switch self {
         case .messageCopied: return String(localized: "已复制消息")
+        case .copied: return String(localized: "已复制")
         case .sessionIDCopied: return String(localized: "已复制会话 ID")
         case .commandSucceeded(let title, _), .notice(let title, _, _): return title
         }
@@ -161,7 +162,7 @@ extension BottomToastKind {
     /// The optional second line (13 pt, secondary ink).
     var detail: String? {
         switch self {
-        case .messageCopied, .sessionIDCopied: return nil
+        case .messageCopied, .copied, .sessionIDCopied: return nil
         case .commandSucceeded(_, let detail), .notice(_, let detail, _):
             guard let detail, !detail.isEmpty else { return nil }
             return detail
@@ -177,7 +178,7 @@ extension BottomToastKind {
     /// Anthropicon artwork only (redesign rule: no SF Symbols, no Lucide).
     var iconName: String {
         switch self {
-        case .messageCopied, .sessionIDCopied: return "anthropicon.copy"
+        case .messageCopied, .copied, .sessionIDCopied: return "anthropicon.copy"
         case .commandSucceeded: return "anthropicon.check"
         case .notice(_, _, let isFailure): return isFailure ? "anthropicon.warning" : "anthropicon.check"
         }

@@ -65,6 +65,9 @@ func event(_ type: String, seq: Int = 10, id: String? = nil, sessionID: String =
     }
     var calls: [Call] = []
     var uploads: [UploadCall] = []
+    /// Lets a test hold an upload in flight (e.g. to overlap two callers that
+    /// would otherwise run back to back).
+    var onUpload: ((UploadCall) async throws -> Void)?
     var respond: ((Call) async throws -> Data)?
     var onDownload: ((URL) async throws -> URL)?
 
@@ -82,7 +85,9 @@ func event(_ type: String, seq: Int = 10, id: String? = nil, sessionID: String =
     }
 
     func upload<Response: Decodable>(_ request: HTTPUploadRequest<Response>) async throws -> Response {
-        uploads.append(UploadCall(path: request.path, files: request.files))
+        let call = UploadCall(path: request.path, files: request.files)
+        uploads.append(call)
+        try await onUpload?(call)
         return try JSONDecoder().decode(Response.self, from: fixtureData("upload"))
     }
 

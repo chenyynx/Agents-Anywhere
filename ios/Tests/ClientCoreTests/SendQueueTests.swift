@@ -489,6 +489,109 @@ import Testing
         #expect(http.uploads.count == 1)
     }
 
+    @Test func concurrentUploadPassesJoinInsteadOfUploadingTwice() async throws {
+        let http = TestHTTPTransport()
+        let (repo, model) = makeSession(http)
+        let chat = makeChat(model, repo, http)
+        defer { repo.reset() }
+        try applyLive(model, status: .running, sendAvailable: false)
+        model.composer.attachments = [ChatAttachment(id: "local-1", name: "note.txt", data: Data([1]), mediaType: "text/plain")]
+        model.draft = "with a file"
+        let item = try #require(model.enqueueDraft())
+        #expect(!item.isUploadComplete)
+
+        let gate = TestGate()
+        // Never leave a suspended upload behind when an assertion throws.
+        defer { gate.release() }
+        http.onUpload = { _ in await gate.wait() }
+        let first = Task { await chat.completeQueuedUploads() }
+        try await eventually { http.uploads.count == 1 }
+        // The second caller (another entrance to the queue) joins the pass in
+        // flight: it must not start a second upload of the same attachment.
+        let second = Task { await chat.completeQueuedUploads() }
+        try await Task.sleep(for: .milliseconds(20))
+        #expect(http.uploads.count == 1)
+
+        gate.release()
+        await first.value
+        await second.value
+        #expect(item.isUploadComplete)
+        #expect(http.uploads.count == 1)
+    }
+
+    @Test func anUploadPassRerunsForMessagesQueuedWhileItRan() async throws {
+        let http = TestHTTPTransport()
+        let (repo, model) = makeSession(http)
+        let chat = makeChat(model, repo, http)
+        defer { repo.reset() }
+        try applyLive(model, status: .running, sendAvailable: false)
+        model.composer.attachments = [ChatAttachment(id: "local-1", name: "one.txt", data: Data([1]), mediaType: "text/plain")]
+        model.draft = "first"
+        let first = try #require(model.enqueueDraft())
+
+        let gate = TestGate()
+        // Never leave a suspended upload behind when an assertion throws.
+        defer { gate.release() }
+        http.onUpload = { _ in await gate.wait() }
+        let pass = Task { await chat.completeQueuedUploads() }
+        try await eventually { http.uploads.count == 1 }
+
+        // A second message with its own attachment arrives while the pass is
+        // still iterating the snapshot it started from.
+        model.composer.attachments = [ChatAttachment(id: "local-2", name: "two.txt", data: Data([2]), mediaType: "text/plain")]
+        model.draft = "second"
+        let second = try #require(model.enqueueDraft())
+        #expect(!second.isUploadComplete)
+
+        // A second entrance joins the pass; its rerun is what picks the new
+        // message up after the snapshot pass ends.
+        let joiner = Task { await chat.completeQueuedUploads() }
+        try await Task.sleep(for: .milliseconds(20))
+        gate.release()
+        await pass.value
+        await joiner.value
+
+        #expect(first.isUploadComplete)
+        #expect(second.isUploadComplete)
+        #expect(http.uploads.count == 2)
+    }
+
+    @Test func aReconnectDuringRecoverySchedulesOneMoreUploadPass() async throws {
+        let http = TestHTTPTransport()
+        let (repo, model) = makeSession(http)
+        let chat = makeChat(model, repo, http)
+        defer { repo.reset() }
+        try applyLive(model, status: .running, sendAvailable: false)
+        model.composer.attachments = [ChatAttachment(id: "local-1", name: "one.txt", data: Data([1]), mediaType: "text/plain")]
+        model.draft = "first"
+        let first = try #require(model.enqueueDraft())
+        model.sendQueue.pause(.offline)
+
+        let gate = TestGate()
+        // Never leave a suspended upload behind when an assertion throws.
+        defer { gate.release() }
+        http.onUpload = { _ in await gate.wait() }
+        let recovery = Task { await chat.resumeSendQueueAfterReconnect() }
+        try await eventually { http.uploads.count == 1 }
+
+        // A message queued while the recovery pass is uploading.
+        model.composer.attachments = [ChatAttachment(id: "local-2", name: "two.txt", data: Data([2]), mediaType: "text/plain")]
+        model.draft = "second"
+        let second = try #require(model.enqueueDraft())
+        #expect(!second.isUploadComplete)
+
+        // The second reconnect lands mid-recovery. It must not be dropped: the
+        // pass it asks for is what uploads `second` and releases the queue.
+        await chat.resumeSendQueueAfterReconnect()
+
+        gate.release()
+        await recovery.value
+        try await eventually { second.isUploadComplete }
+        #expect(first.isUploadComplete)
+        #expect(http.uploads.count == 2)
+        #expect(model.sendQueue.explicitPause == nil)
+    }
+
     @Test func retryKeepsThePauseWhenAnUploadStillCannotComplete() async throws {
         let http = TestHTTPTransport()
         let (repo, model) = makeSession(http)

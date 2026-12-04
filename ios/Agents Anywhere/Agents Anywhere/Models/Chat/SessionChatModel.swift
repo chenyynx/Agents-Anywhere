@@ -1109,8 +1109,13 @@ final class SessionChatModel {
     }
 
     /// Single flight for `resumeSendQueueAfterReconnect`: two quick
-    /// reconnects must not upload the same attachment twice.
+    /// reconnects must not upload the same attachment twice. A reconnect that
+    /// lands while a pass is still running asks for one more pass instead of
+    /// being dropped — the queue may have gained a message in between, and a
+    /// dropped pass would leave it stuck behind an offline pause until the
+    /// user taps retry.
     @ObservationIgnored private var isResumingSendQueue = false
+    @ObservationIgnored private var resumeSendQueueRerunRequested = false
 
     /// The send path came back (`V2SessionModel.onSendPathRestored`). Uploads
     /// were never attempted offline (they could only fail and pin a sticky
@@ -1119,16 +1124,32 @@ final class SessionChatModel {
     /// the old banner's retry did. A failure pause still waits for the user.
     /// Kill switch off: nothing, exactly the old behaviour.
     func resumeSendQueueAfterReconnect() async {
-        guard PendingSendStack.enabled, !isResumingSendQueue, session.isValid,
+        guard PendingSendStack.enabled, session.isValid,
               !session.isSendPathOffline else { return }
+        if isResumingSendQueue {
+            resumeSendQueueRerunRequested = true
+            return
+        }
         isResumingSendQueue = true
         defer { isResumingSendQueue = false }
-        if session.sendQueue.explicitPause == .offline {
-            await retrySendQueue()
-        } else if session.sendQueue.items.contains(where: { !$0.isUploadComplete }) {
-            await completeQueuedUploads()
-        }
+        repeat {
+            resumeSendQueueRerunRequested = false
+            if session.sendQueue.explicitPause == .offline {
+                await retrySendQueue()
+            } else if session.sendQueue.items.contains(where: { !$0.isUploadComplete }) {
+                await completeQueuedUploads()
+            }
+        } while resumeSendQueueRerunRequested && session.isValid && !session.isSendPathOffline
     }
+
+    /// Single flight for the queued-attachment pass. Opening the page, a
+    /// reconnect and the banner's retry can overlap; two concurrent passes
+    /// upload the same attachment twice and can pause the queue for a failure
+    /// the other pass was about to clear. A caller that arrives mid-pass joins
+    /// it and asks for one more pass afterwards, since the queue can gain a
+    /// message while the pass iterates its snapshot.
+    @ObservationIgnored private var queuedUploadsPass: Task<Void, Never>?
+    @ObservationIgnored private var queuedUploadsRerunRequested = false
 
     /// Uploads every queued message's remaining attachments. A failure pauses
     /// the queue with the failure reason (the banner is the only outlet for it,
@@ -1136,11 +1157,36 @@ final class SessionChatModel {
     /// drain. Called after a connect/foreground too, to finish uploads that
     /// began while offline.
     func completeQueuedUploads() async {
-        for item in session.sendQueue.items where !item.isUploadComplete {
-            // A failed upload pauses the queue; stop here and leave the rest.
-            if await uploadQueuedAttachments(item) == false { return }
+        if let pass = queuedUploadsPass {
+            queuedUploadsRerunRequested = true
+            await pass.value
+            return
         }
-        session.evaluateSendQueue()
+        let pass = Task { @MainActor [weak self] in
+            guard let self else { return }
+            while true {
+                self.queuedUploadsRerunRequested = false
+                var failed = false
+                for item in self.session.sendQueue.items where !item.isUploadComplete {
+                    // A failed upload pauses the queue; stop here and leave
+                    // the rest.
+                    if await self.uploadQueuedAttachments(item) == false {
+                        failed = true
+                        break
+                    }
+                }
+                // A failure owns the pause. The attempt that just failed IS
+                // the joiner's attempt (their entrance landed mid-flight), so
+                // a rerun must not retry the same upload immediately.
+                if failed || !self.queuedUploadsRerunRequested || !self.session.isValid {
+                    self.queuedUploadsPass = nil
+                    if !failed { self.session.evaluateSendQueue() }
+                    return
+                }
+            }
+        }
+        queuedUploadsPass = pass
+        await pass.value
     }
 
     /// Uploads one queued message's missing attachments, mirroring the send

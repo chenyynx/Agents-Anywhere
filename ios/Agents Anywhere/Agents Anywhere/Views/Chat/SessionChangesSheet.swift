@@ -451,7 +451,7 @@ private struct ChangesFileHeader: View {
 
     private var statusBadge: some View {
         Text(statusLabel)
-            .font(.system(size: 10, weight: .semibold))
+            .font(SettingsStyle.text(10, weight: .semibold))
             .foregroundStyle(foreground)
             .padding(.horizontal, 6)
             .padding(.vertical, 2)
@@ -471,7 +471,7 @@ private struct ChangesFileHeader: View {
         switch file.status {
         case "added": CodePageTheme.diffIndicatorAddText.resolved(for: colorScheme)
         case "deleted": CodePageTheme.diffIndicatorRemoveText.resolved(for: colorScheme)
-        default: .secondary
+        default: SettingsStyle.secondary(colorScheme)
         }
     }
 }

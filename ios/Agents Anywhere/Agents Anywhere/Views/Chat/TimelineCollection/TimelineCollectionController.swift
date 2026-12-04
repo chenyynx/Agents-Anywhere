@@ -5019,6 +5019,17 @@ extension TimelineCollectionController: UICollectionViewDelegate {
     }
 
     func scrollViewShouldScrollToTop(_ scrollView: UIScrollView) -> Bool {
+        // UIKit's status-bar tap is the only production caller. Its fly logs
+        // as `timeline.mover start trigger=explicit` with a `reading(first
+        // row)` placement and nothing else named its cause (b1968 line 3734:
+        // 505 → -113 three seconds after a drawer open). One line per tap so
+        // an unexplained fly to the top can be attributed.
+        ClientDiagnosticsLog.shared.record(
+            kind: "timeline.scrollToTop", sessionID: diagnosticSessionID,
+            detail: ["action": "tap",
+                     "suspended": navigationSuspended ? "1" : "0",
+                     "offsetY": String(format: "%.1f", scrollView.contentOffset.y)],
+            dedupe: false)
         guard !navigationSuspended else { return false }
         if phase.phase == .decelerating {
             let transition = phase.apply(.didEndDecelerating)

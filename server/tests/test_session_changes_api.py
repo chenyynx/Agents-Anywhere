@@ -860,3 +860,1001 @@ def test_scopes_passes_a_non_git_answer_through_as_supported() -> None:
     assert response.status_code == 200
     assert response.json()["result"]["supported"] is True
     assert response.json()["result"]["isGit"] is False
+
+
+# --- M4b part 1: the session's files outside the repository ---------------
+
+_REPO_FILE = "/work/repo/src/a.ts"
+_REPO_DIFF = "diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1 +1 @@\n-x\n+y\n"
+#: Inside a cwd that is the parent of the repository (`cwd=/work`), so the
+#: connector's cumulative reconstruction can read it.
+_WORK_NOTE = "/work/notes/n.md"
+
+
+def _git_file(path: str, patch: str = _REPO_DIFF) -> dict[str, Any]:
+    return {
+        "path": path,
+        "oldPath": None,
+        "status": "modified",
+        "added": 1,
+        "removed": 1,
+        "binary": False,
+        "patch": patch,
+        "truncated": False,
+    }
+
+
+def _repo_result(
+    files: list[dict[str, Any]], outside: list[str] | None, **extra: Any
+) -> dict[str, Any]:
+    result: dict[str, Any] = {
+        "isGit": True,
+        "root": "/work/repo",
+        "base": "abc",
+        "head": None,
+        "files": files,
+        "fileCount": len(files),
+        "truncated": False,
+    }
+    if outside is not None:
+        result["outsidePaths"] = outside
+    result.update(extra)
+    return result
+
+
+def _cumulative_for(path: str, *, truncated: bool = False) -> dict[str, Any]:
+    return {
+        "files": [_git_file(path, _ONE_LINE_DIFF)],
+        "fileCount": 1,
+        "truncated": truncated,
+        "source": "cumulative",
+    }
+
+
+def _methods(rpc: FakeRpc) -> list[str]:
+    return [call[0] for call in rpc.calls]
+
+
+def _page(store: FakeStore, rpc: FakeRpc, **params: Any) -> dict[str, Any]:
+    response = _client(store, rpc).get("/sessions/sess_1/changes", params=params)
+    assert response.status_code == 200, response.text
+    return response.json()["result"]
+
+
+def test_repo_page_merges_files_that_are_all_outside_the_repository() -> None:
+    rpc = FakeRpc()
+    rpc.response = _repo_result([], [_WORK_NOTE])
+    rpc.responses["fs.cumulativeDiff"] = _cumulative_for(_WORK_NOTE)
+    store = FakeStore(cwd="/work")
+    store.items = [_edit_item(_WORK_NOTE, "a\n", "b\n", _ONE_LINE_DIFF)]
+
+    result = _page(store, rpc)
+
+    assert rpc.calls[0][1]["classifyPaths"] == [_WORK_NOTE]
+    assert _methods(rpc) == ["git.diff", "fs.cumulativeDiff"]
+    assert [entry["path"] for entry in rpc.calls[1][1]["files"]] == [_WORK_NOTE]
+    assert rpc.calls[1][1]["root"] == "/work"
+    # Still the repository page: the scope menu keys on a git payload with
+    # no payload-level source.
+    assert result["isGit"] is True
+    assert result["root"] == "/work/repo"
+    assert "source" not in result
+    assert "outsidePaths" not in result
+    assert "outsideIncomplete" not in result
+    assert result["fileCount"] == 1
+    assert result["truncated"] is False
+    [note] = result["files"]
+    assert note["path"] == _WORK_NOTE
+    assert note["outsideRepo"] is True
+    assert note["source"] == "cumulative"
+    assert note["patch"] == _ONE_LINE_DIFF
+
+
+def test_repo_page_keeps_git_files_first_and_marks_only_the_outside_ones() -> None:
+    rpc = FakeRpc()
+    rpc.response = _repo_result([_git_file("src/a.ts")], [_NOTE])
+    store = FakeStore()
+    store.items = [
+        _edit_item(_REPO_FILE, "x\n", "y\n", _REPO_DIFF),
+        _edit_item(_NOTE, "a\n", "b\n", _ONE_LINE_DIFF),
+    ]
+
+    result = _page(store, rpc)
+
+    assert rpc.calls[0][1]["classifyPaths"] == [_REPO_FILE, _NOTE]
+    assert [file["path"] for file in result["files"]] == ["src/a.ts", _NOTE]
+    assert "outsideRepo" not in result["files"][0]
+    assert "source" not in result["files"][0]
+    assert result["files"][1]["outsideRepo"] is True
+    assert result["files"][1]["source"] == "turn"
+    assert result["fileCount"] == 2
+
+
+def test_outside_files_fall_back_to_per_edit_patches_when_reconstruction_fails() -> None:
+    rpc = FakeRpc()
+    rpc.response = _repo_result([_git_file("src/a.ts")], [_WORK_NOTE])
+    rpc.cumulative_error = RuntimeError("unsupported connector method")
+    store = FakeStore(cwd="/work")
+    store.items = [
+        _edit_item(_WORK_NOTE, "a\n", "b\n", _ONE_LINE_DIFF),
+        _edit_item(_WORK_NOTE, "b\n", "c\n", "--- a/n.md\n+++ b/n.md\n@@ -1 +1 @@\n-b\n+c\n"),
+    ]
+
+    result = _page(store, rpc)
+
+    assert _methods(rpc) == ["git.diff", "fs.cumulativeDiff"]
+    note = result["files"][1]
+    assert note["path"] == _WORK_NOTE
+    assert note["source"] == "turn"
+    assert note["outsideRepo"] is True
+    assert (note["added"], note["removed"]) == (2, 2)
+    assert note["patch"].count("diff --git ") == 2
+    assert "outsideIncomplete" not in result
+
+
+# M1: one file never shows twice.
+
+
+def test_an_outside_path_git_already_lists_is_not_shown_twice() -> None:
+    lib = "/work/repo/lib/x.txt"
+    rpc = FakeRpc()
+    # An older connector judged a tracked directory with a later `git init`
+    # as nested and echoed its file although git lists it.
+    rpc.response = _repo_result([_git_file("lib/x.txt")], [lib])
+    store = FakeStore()
+    store.items = [_edit_item(lib, "x\n", "y\n", _REPO_DIFF)]
+
+    result = _page(store, rpc)
+
+    assert [file["path"] for file in result["files"]] == ["lib/x.txt"]
+    assert result["fileCount"] == 1
+    assert _methods(rpc) == ["git.diff"]
+    assert "outsideIncomplete" not in result
+
+
+def test_relative_and_dotted_spellings_of_a_git_file_are_not_shown_twice() -> None:
+    rpc = FakeRpc()
+    rpc.response = _repo_result(
+        [_git_file("lib/x.txt")], ["/work/repo/lib/x.txt"]
+    )
+    store = FakeStore(cwd="/work/repo/src")
+    store.items = [_edit_item("../lib/./x.txt", "x\n", "y\n", _REPO_DIFF)]
+
+    result = _page(store, rpc)
+
+    assert rpc.calls[0][1]["classifyPaths"] == ["/work/repo/lib/x.txt"]
+    assert [file["path"] for file in result["files"]] == ["lib/x.txt"]
+
+
+# M2: no wasted reconstruction, and the page stays inside the client budget.
+
+
+def test_outside_files_not_under_the_cwd_never_call_the_reconstruction() -> None:
+    rpc = FakeRpc()
+    rpc.response = _repo_result([_git_file("src/a.ts")], [_NOTE, "~/memo.md"])
+    store = FakeStore()
+    store.items = [
+        _edit_item(_NOTE, "a\n", "b\n", _ONE_LINE_DIFF),
+        _edit_item("~/memo.md", "a\n", "b\n", _ONE_LINE_DIFF),
+    ]
+
+    result = _page(store, rpc)
+
+    assert _methods(rpc) == ["git.diff"]
+    assert [file["path"] for file in result["files"]] == ["src/a.ts", _NOTE, "~/memo.md"]
+    assert {file.get("source") for file in result["files"][1:]} == {"turn"}
+
+
+def test_only_chains_under_the_cwd_are_sent_for_reconstruction() -> None:
+    rpc = FakeRpc()
+    rpc.response = _repo_result([], [_WORK_NOTE, _NOTE])
+    rpc.responses["fs.cumulativeDiff"] = _cumulative_for(_WORK_NOTE)
+    store = FakeStore(cwd="/work")
+    store.items = [
+        _edit_item(_WORK_NOTE, "a\n", "b\n", _ONE_LINE_DIFF),
+        _edit_item(_NOTE, "a\n", "b\n", _ONE_LINE_DIFF),
+    ]
+
+    result = _page(store, rpc)
+
+    assert [entry["path"] for entry in rpc.calls[1][1]["files"]] == [_WORK_NOTE]
+    sources = {file["path"]: file["source"] for file in result["files"]}
+    assert sources == {_WORK_NOTE: "cumulative", _NOTE: "turn"}
+
+
+def test_a_reconstruction_answer_for_an_unrequested_path_is_ignored() -> None:
+    rpc = FakeRpc()
+    rpc.response = _repo_result([], [_WORK_NOTE])
+    rpc.responses["fs.cumulativeDiff"] = {
+        "files": [_git_file(_WORK_NOTE, _ONE_LINE_DIFF), _git_file("/etc/shadow", "x")],
+        "fileCount": 2,
+        "truncated": False,
+    }
+    store = FakeStore(cwd="/work")
+    store.items = [_edit_item(_WORK_NOTE, "a\n", "b\n", _ONE_LINE_DIFF)]
+
+    result = _page(store, rpc)
+
+    assert [file["path"] for file in result["files"]] == [_WORK_NOTE]
+
+
+def test_reconstruction_timeout_is_what_is_left_of_the_request_budget(monkeypatch) -> None:
+    monkeypatch.setattr(sessions_changes, "CHANGES_REQUEST_BUDGET_SECONDS", 8.0)
+    rpc = FakeRpc()
+    rpc.response = _repo_result([], [_WORK_NOTE])
+    rpc.responses["fs.cumulativeDiff"] = _cumulative_for(_WORK_NOTE)
+    store = FakeStore(cwd="/work")
+    store.items = [_edit_item(_WORK_NOTE, "a\n", "b\n", _ONE_LINE_DIFF)]
+
+    _page(store, rpc)
+
+    method, _, timeout = rpc.calls[1]
+    assert method == "fs.cumulativeDiff"
+    assert sessions_changes.MIN_CUMULATIVE_SECONDS <= timeout <= 8.0
+    assert sessions_changes.CHANGES_REQUEST_BUDGET_SECONDS < 30.0  # iOS request timeout
+
+
+def test_a_spent_request_budget_skips_reconstruction_and_concatenates(monkeypatch) -> None:
+    clock = iter([100.0, 124.5, 124.6, 124.7])
+    monkeypatch.setattr(sessions_changes, "_monotonic", lambda: next(clock, 125.0))
+    rpc = FakeRpc()
+    rpc.response = _repo_result([_git_file("src/a.ts")], [_WORK_NOTE])
+    rpc.responses["fs.cumulativeDiff"] = _cumulative_for(_WORK_NOTE)
+    store = FakeStore(cwd="/work")
+    store.items = [_edit_item(_WORK_NOTE, "a\n", "b\n", _ONE_LINE_DIFF)]
+
+    result = _page(store, rpc)
+
+    assert _methods(rpc) == ["git.diff"]
+    assert result["files"][1]["source"] == "turn"
+    assert result["truncated"] is False
+
+
+def test_the_non_git_reconstruction_also_honours_the_request_budget(monkeypatch) -> None:
+    clock = iter([100.0, 124.5])
+    monkeypatch.setattr(sessions_changes, "_monotonic", lambda: next(clock, 125.0))
+    rpc = FakeRpc()
+    rpc.response = {"isGit": False, "root": "/home/ubuntu", "files": [], "fileCount": 0, "truncated": False}
+    store = FakeStore(cwd="/home/ubuntu")
+    store.items = [_edit_item(_NOTE, "a\n", "b\n", _ONE_LINE_DIFF)]
+
+    result = _page(store, rpc)
+
+    assert _methods(rpc) == ["git.diff"]
+    assert result["source"] == "turn"
+
+
+# M3 / L4 / L11: what `truncated` and `outsideIncomplete` mean.
+
+
+def test_outside_files_respect_the_shared_file_ceiling(monkeypatch) -> None:
+    monkeypatch.setattr(sessions_changes, "MAX_CHANGES_FILES", 2)
+    other = "/home/ubuntu/other.md"
+    rpc = FakeRpc()
+    rpc.response = _repo_result([_git_file("src/a.ts")], [_NOTE, other])
+    store = FakeStore()
+    store.items = [
+        _edit_item(_NOTE, "a\n", "b\n", _ONE_LINE_DIFF),
+        _edit_item(other, "a\n", "b\n", _ONE_LINE_DIFF),
+    ]
+
+    result = _page(store, rpc)
+
+    # The file edited last is the one kept.
+    assert [file["path"] for file in result["files"]] == ["src/a.ts", other]
+    assert result["fileCount"] == 2
+    # The git page itself is complete: no "too many changes" footer.
+    assert result["truncated"] is False
+    assert result["outsideIncomplete"] is True
+
+
+def test_a_short_patch_budget_keeps_the_most_recently_edited_outside_file(
+    monkeypatch,
+) -> None:
+    old = "/home/ubuntu/old.md"
+    new = "/home/ubuntu/new.md"
+    body = "--- a/x.md\n+++ b/x.md\n@@ -1 +1 @@\n-a\n+" + "b" * 600 + "\n"
+    rpc = FakeRpc()
+    rpc.response = _repo_result([_git_file("src/a.ts")], [old, new])
+    store = FakeStore()
+    store.items = [
+        _edit_item(old, "a\n", "b\n", body),
+        _edit_item(new, "a\n", "b\n", body),
+    ]
+    # Room for exactly one of the two (the per-edit fallback adds a short
+    # `diff --git` header to each patch).
+    monkeypatch.setattr(
+        sessions_changes, "MAX_CHANGES_BYTES", len(_REPO_DIFF) + len(body) + 200
+    )
+
+    result = _page(store, rpc)
+
+    assert [file["path"] for file in result["files"]] == ["src/a.ts", new]
+    assert result["outsideIncomplete"] is True
+
+
+def test_a_short_budget_ranks_by_latest_edit_and_keeps_the_display_order(
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(sessions_changes, "MAX_CHANGES_FILES", 3)
+    x, y, z = (f"/home/ubuntu/{name}.md" for name in "xyz")
+    rpc = FakeRpc()
+    rpc.response = _repo_result([_git_file("src/a.ts")], [x, y, z])
+    store = FakeStore()
+    store.items = [
+        _edit_item(x, "a\n", "b\n", _ONE_LINE_DIFF),
+        _edit_item(y, "a\n", "b\n", _ONE_LINE_DIFF),
+        _edit_item(z, "a\n", "b\n", _ONE_LINE_DIFF),
+        _edit_item(x, "b\n", "c\n", _ONE_LINE_DIFF),
+    ]
+
+    result = _page(store, rpc)
+
+    # `y` was edited longest ago and goes; `x` (edited again last) and `z`
+    # stay, shown in the page's usual order.
+    assert [file["path"] for file in result["files"]] == ["src/a.ts", x, z]
+    assert result["outsideIncomplete"] is True
+
+
+def test_the_response_cap_also_drops_the_oldest_outside_file_first(
+    monkeypatch,
+) -> None:
+    old = "/home/ubuntu/old.md"
+    new = "/home/ubuntu/new.md"
+    store = FakeStore()
+    store.items = [
+        _edit_item(old, "a\n", "b\n", _ONE_LINE_DIFF),
+        _edit_item(new, "a\n", "b\n", _ONE_LINE_DIFF),
+    ]
+    probe = FakeRpc()
+    probe.response = _repo_result([_git_file("src/a.ts")], [old, new])
+    full = _page(store, probe)
+    assert [file["path"] for file in full["files"]] == ["src/a.ts", old, new]
+    # The cap holds the repository page (measured with both flags, as the
+    # merge does) plus one outside entry, not two.
+    base = sessions_changes._encoded_size(
+        {
+            **_repo_result([_git_file("src/a.ts")], None),
+            "outsideIncomplete": True,
+            "outsideWindowed": True,
+        }
+    ) + 8
+    entry = sessions_changes._encoded_size(full["files"][2]) + 1
+    monkeypatch.setattr(
+        sessions_changes, "MAX_CHANGES_RESPONSE_BYTES", base + entry + entry // 2
+    )
+    rpc = FakeRpc()
+    rpc.response = _repo_result([_git_file("src/a.ts")], [old, new])
+
+    result = _page(store, rpc)
+
+    assert [file["path"] for file in result["files"]] == ["src/a.ts", new]
+    assert result["outsideIncomplete"] is True
+
+
+def test_outside_files_share_the_raw_patch_budget(monkeypatch) -> None:
+    monkeypatch.setattr(sessions_changes, "MAX_CHANGES_BYTES", len(_REPO_DIFF) + 10)
+    rpc = FakeRpc()
+    rpc.response = _repo_result([_git_file("src/a.ts")], [_NOTE])
+    store = FakeStore()
+    store.items = [_edit_item(_NOTE, "a\n", "b\n", _ONE_LINE_DIFF)]
+
+    result = _page(store, rpc)
+
+    assert [file["path"] for file in result["files"]] == ["src/a.ts"]
+    assert result["truncated"] is False
+    assert result["outsideIncomplete"] is True
+
+
+def test_a_truncated_git_page_takes_no_outside_files_and_flags_them() -> None:
+    rpc = FakeRpc()
+    rpc.response = {**_repo_result([_git_file("src/a.ts")], [_NOTE]), "truncated": True}
+    store = FakeStore()
+    store.items = [_edit_item(_NOTE, "a\n", "b\n", _ONE_LINE_DIFF)]
+
+    result = _page(store, rpc)
+
+    assert result["truncated"] is True
+    assert result["outsideIncomplete"] is True
+    assert [file["path"] for file in result["files"]] == ["src/a.ts"]
+    assert _methods(rpc) == ["git.diff"]
+
+
+def test_a_row_truncated_window_skips_reconstruction_and_flags_only_the_outside_part() -> None:
+    rpc = FakeRpc()
+    rpc.response = _repo_result([_git_file("src/a.ts")], [_WORK_NOTE])
+    store = FakeStore(cwd="/work")
+    store.timeline_has_more = True
+    store.items = [_edit_item(_WORK_NOTE, "a\n", "b\n", _ONE_LINE_DIFF)]
+
+    result = _page(store, rpc)
+
+    assert _methods(rpc) == ["git.diff"]
+    assert result["files"][1]["source"] == "turn"
+    assert result["truncated"] is False
+    # Every file the server knows of is on the page; only rows older than
+    # the window are unknown, which is its own, weaker flag.
+    assert result["outsideWindowed"] is True
+    assert "outsideIncomplete" not in result
+
+
+def test_a_row_truncated_window_with_no_outside_file_flags_only_the_window() -> None:
+    rpc = FakeRpc()
+    rpc.response = _repo_result([_git_file("src/a.ts")], [])
+    store = FakeStore()
+    store.timeline_has_more = True
+    store.items = [_edit_item(_REPO_FILE, "x\n", "y\n", _REPO_DIFF)]
+
+    result = _page(store, rpc)
+
+    assert [file["path"] for file in result["files"]] == ["src/a.ts"]
+    assert result["truncated"] is False
+    assert result["outsideWindowed"] is True
+    assert "outsideIncomplete" not in result
+
+
+def test_a_cut_window_and_a_dropped_file_set_both_flags(monkeypatch) -> None:
+    monkeypatch.setattr(sessions_changes, "MAX_CHANGES_FILES", 1)
+    rpc = FakeRpc()
+    rpc.response = _repo_result([_git_file("src/a.ts")], [_NOTE])
+    store = FakeStore()
+    store.timeline_has_more = True
+    store.items = [_edit_item(_NOTE, "a\n", "b\n", _ONE_LINE_DIFF)]
+
+    result = _page(store, rpc)
+
+    assert [file["path"] for file in result["files"]] == ["src/a.ts"]
+    assert result["outsideIncomplete"] is True
+    assert result["outsideWindowed"] is True
+
+
+def test_a_complete_window_with_no_outside_file_is_unflagged() -> None:
+    rpc = FakeRpc()
+    rpc.response = _repo_result([_git_file("src/a.ts")], [])
+    store = FakeStore()
+    store.items = [_edit_item(_REPO_FILE, "x\n", "y\n", _REPO_DIFF)]
+
+    result = _page(store, rpc)
+
+    assert result == _repo_result([_git_file("src/a.ts")], None)
+
+
+def test_the_candidate_ceiling_flags_the_outside_part(monkeypatch) -> None:
+    monkeypatch.setattr(sessions_changes, "MAX_TURN_FILES", 2)
+    rpc = FakeRpc()
+    rpc.response = _repo_result([], ["/work/repo/b", "/work/repo/c"])
+    store = FakeStore()
+    store.items = [
+        _edit_item(f"/work/repo/{name}", "a\n", "b\n", _ONE_LINE_DIFF) for name in "abc"
+    ]
+
+    result = _page(store, rpc)
+
+    # The newest edits are kept; the file edited longest ago is dropped.
+    assert rpc.calls[0][1]["classifyPaths"] == ["/work/repo/b", "/work/repo/c"]
+    assert [file["path"] for file in result["files"]] == ["/work/repo/b", "/work/repo/c"]
+    assert result["outsideIncomplete"] is True
+    assert result["truncated"] is False
+
+
+def test_candidates_are_ordered_by_each_files_latest_edit(monkeypatch) -> None:
+    monkeypatch.setattr(sessions_changes, "MAX_TURN_FILES", 3)
+    rpc = FakeRpc()
+    store = FakeStore()
+    names = ["a", "b", "c", "a", "d"]
+    store.items = [
+        _edit_item(f"/work/repo/{name}", "a\n", "b\n", _ONE_LINE_DIFF) for name in names
+    ]
+    multi = _edit_item("/work/repo/e", "a\n", "b\n", _ONE_LINE_DIFF)
+    multi.content["changes"].append(
+        {"path": "/work/repo/f", "action": "update", "toolName": "Edit", "diff": ""}
+    )
+    store.items.append(multi)
+
+    _page(store, rpc)
+
+    # Newest first under the bound (f, e, d), then back to timeline order;
+    # one row's own files keep their order.
+    assert rpc.calls[0][1]["classifyPaths"] == ["/work/repo/d", "/work/repo/e", "/work/repo/f"]
+
+
+def test_a_connector_that_stopped_classifying_early_flags_the_outside_part() -> None:
+    rpc = FakeRpc()
+    rpc.response = _repo_result([], [_NOTE], classifyIncomplete=True)
+    store = FakeStore()
+    store.items = [_edit_item(_NOTE, "a\n", "b\n", _ONE_LINE_DIFF)]
+
+    result = _page(store, rpc)
+
+    assert [file["path"] for file in result["files"]] == [_NOTE]
+    assert result["outsideIncomplete"] is True
+    assert "classifyIncomplete" not in result
+
+
+def test_a_truncated_reconstruction_filled_by_the_fallback_is_not_incomplete() -> None:
+    rpc = FakeRpc()
+    second = "/work/notes/m.md"
+    rpc.response = _repo_result([], [_WORK_NOTE, second])
+    # The reconstruction hit its own deadline after one file.
+    rpc.responses["fs.cumulativeDiff"] = _cumulative_for(_WORK_NOTE, truncated=True)
+    store = FakeStore(cwd="/work")
+    store.items = [
+        _edit_item(_WORK_NOTE, "a\n", "b\n", _ONE_LINE_DIFF),
+        _edit_item(second, "a\n", "b\n", _ONE_LINE_DIFF),
+    ]
+
+    result = _page(store, rpc)
+
+    sources = {file["path"]: file["source"] for file in result["files"]}
+    assert sources == {_WORK_NOTE: "cumulative", second: "turn"}
+    assert result["truncated"] is False
+    assert "outsideIncomplete" not in result
+
+
+# L1 / L3 / L9: the shared budgets.
+
+
+def test_outside_files_never_push_a_fitting_page_over_the_response_cap(
+    monkeypatch,
+) -> None:
+    alone = sessions_changes._encoded_size(_repo_result([_git_file("src/a.ts")], None))
+    # Every cap from "the git page alone fits exactly" up past the old
+    # 16-byte margin and the flag's own size: never a 502, never extras
+    # that do not fit, and a dropped file is flagged whenever the flag fits.
+    seen_both = False
+    for slack in range(400):
+        monkeypatch.setattr(sessions_changes, "MAX_CHANGES_RESPONSE_BYTES", alone + slack)
+        rpc = FakeRpc()
+        rpc.response = _repo_result([_git_file("src/a.ts")], [_NOTE])
+        store = FakeStore()
+        store.items = [_edit_item(_NOTE, "a\n", "b\n", _ONE_LINE_DIFF)]
+
+        result = _page(store, rpc)
+
+        assert result["truncated"] is False
+        assert sessions_changes._encoded_size(result) <= alone + slack
+        if len(result["files"]) == 1:
+            flag_fits = alone + len(',"outsideIncomplete":true') <= alone + slack
+            assert result.get("outsideIncomplete") is (True if flag_fits else None)
+        else:
+            seen_both = True
+    assert seen_both
+
+
+def test_a_large_outside_file_that_does_not_fit_leaves_room_for_a_small_one(
+    monkeypatch,
+) -> None:
+    big = "/home/ubuntu/big.md"
+    small = "/home/ubuntu/small.md"
+    big_diff = "--- a/big.md\n+++ b/big.md\n@@ -1 +1 @@\n-a\n+" + "b" * 500 + "\n"
+    rpc = FakeRpc()
+    rpc.response = _repo_result([_git_file("src/a.ts")], [big, small])
+    store = FakeStore()
+    store.items = [
+        _edit_item(big, "a\n", "b\n", big_diff),
+        _edit_item(small, "a\n", "b\n", _ONE_LINE_DIFF),
+    ]
+    monkeypatch.setattr(
+        sessions_changes, "MAX_CHANGES_BYTES", len(_REPO_DIFF) + 200
+    )
+
+    result = _page(store, rpc)
+
+    assert [file["path"] for file in result["files"]] == ["src/a.ts", small]
+    assert result["outsideIncomplete"] is True
+
+
+def test_the_raw_patch_budget_counts_utf8_bytes(monkeypatch) -> None:
+    cjk = "--- a/n.md\n+++ b/n.md\n@@ -1 +1 @@\n-a\n+" + "汉" * 100 + "\n"
+    rpc = FakeRpc()
+    rpc.response = _repo_result([], [_NOTE])
+    store = FakeStore()
+    store.items = [_edit_item(_NOTE, "a\n", "b\n", cjk)]
+    header = f"diff --git a/{_NOTE} b/{_NOTE}\n"
+    chars = len(header) + len(cjk)
+    # Fits in characters, not in bytes (3 bytes per CJK character).
+    monkeypatch.setattr(sessions_changes, "MAX_CHANGES_BYTES", chars + 50)
+
+    result = _page(store, rpc)
+
+    assert result["files"] == []
+    assert result["outsideIncomplete"] is True
+
+
+# L2: the classification reply never reaches a client.
+
+
+def test_the_classification_reply_never_reaches_the_client_on_any_branch() -> None:
+    reply = {
+        "outsidePaths": [_NOTE],
+        "outsideAliases": {"~/note.md": _NOTE},
+        "outsideIgnored": [_NOTE],
+        "classifyIncomplete": True,
+    }
+    cases = [
+        # Non-git, no turn files to render: the connector's answer as is.
+        ({"isGit": False, "root": "/home/ubuntu", "files": [], "fileCount": 0, "truncated": False}, {}, []),
+        # Commit views.
+        (_repo_result([], None), {"base": "b" * 40, "head": "c" * 40}, [_edit_item(_NOTE, "a", "b", _ONE_LINE_DIFF)]),
+        (_repo_result([], None), {"scope": "commit", "commit": "a" * 40}, []),
+        # A repository page without candidates.
+        (_repo_result([], None), {}, []),
+    ]
+    for response, params, items in cases:
+        rpc = FakeRpc()
+        rpc.response = {**response, **reply}
+        store = FakeStore(cwd="/home/ubuntu")
+        store.items = items
+        result = _page(store, rpc, **params)
+        for key in ("outsidePaths", "outsideAliases", "outsideIgnored", "classifyIncomplete"):
+            assert key not in result, (params, key)
+
+
+# L5: one file spelled two ways.
+
+
+def test_aliased_spellings_of_one_outside_file_are_one_entry() -> None:
+    home_note = "/work/n.md"
+    rpc = FakeRpc()
+    rpc.response = _repo_result(
+        [], ["~/n.md"], outsideAliases={home_note: "~/n.md", "/etc/x": "~/n.md"}
+    )
+    rpc.responses["fs.cumulativeDiff"] = _cumulative_for(home_note)
+    store = FakeStore(cwd="/work")
+    store.items = [
+        _edit_item("~/n.md", "a\n", "b\n", _ONE_LINE_DIFF),
+        _edit_item(home_note, "b\n", "c\n", _ONE_LINE_DIFF),
+    ]
+
+    result = _page(store, rpc)
+
+    # Shown under the spelling inside the cwd, so the whole chain replays.
+    [chain] = rpc.calls[1][1]["files"]
+    assert chain["path"] == home_note
+    assert [step["old"] for step in chain["steps"]] == ["a\n", "b\n"]
+    assert [file["path"] for file in result["files"]] == [home_note]
+    assert result["files"][0]["source"] == "cumulative"
+
+
+# L6 / L10: what is sent to the connector.
+
+
+def test_candidate_and_change_paths_stay_below_an_old_connectors_frame() -> None:
+    rpc = FakeRpc()
+    store = FakeStore()
+    long_dir = "/work/repo/" + "d" * 3000
+    store.items = [
+        _edit_item(f"{long_dir}/{index}.md", "a", "b", _ONE_LINE_DIFF) for index in range(500)
+    ]
+    store.items.append(_edit_item("/work/repo/" + "x" * 5000, "a", "b", _ONE_LINE_DIFF))
+
+    result = _page(store, rpc)
+
+    params = rpc.calls[0][1]
+    encoded = sessions_changes._encoded_size(params)
+    assert encoded < 1024 * 1024
+    assert sessions_changes._encoded_size(params["classifyPaths"]) <= sessions_changes.MAX_PATH_LIST_BYTES
+    assert all(len(path) <= sessions_changes.MAX_PATH_CHARS for path in params["classifyPaths"])
+    assert all(len(path) <= sessions_changes.MAX_PATH_CHARS for path in params["paths"])
+    assert len(params["classifyPaths"]) < 500
+    assert result["files"] == []
+
+
+def test_git_internals_are_never_candidates() -> None:
+    rpc = FakeRpc()
+    store = FakeStore()
+    store.items = [
+        _edit_item("/work/repo/.git/config", "a", "b", _ONE_LINE_DIFF),
+        _edit_item(".git/hooks/pre-commit", "a", "b", _ONE_LINE_DIFF),
+        _edit_item(_NOTE, "a", "b", _ONE_LINE_DIFF),
+    ]
+
+    _page(store, rpc)
+
+    assert rpc.calls[0][1]["classifyPaths"] == [_NOTE]
+
+
+# L7: the single-file row shape.
+
+
+def _path_only_item(path: str, patch: str) -> SimpleNamespace:
+    return SimpleNamespace(
+        content={"kind": "file_change", "path": path, "action": "update", "patch": patch}
+    )
+
+
+def test_a_path_only_file_change_row_is_merged_like_any_other() -> None:
+    rpc = FakeRpc()
+    rpc.response = _repo_result([], [_NOTE])
+    store = FakeStore()
+    store.items = [_path_only_item(_NOTE, _ONE_LINE_DIFF)]
+
+    result = _page(store, rpc)
+
+    assert rpc.calls[0][1]["classifyPaths"] == [_NOTE]
+    [note] = result["files"]
+    assert note["path"] == _NOTE
+    assert (note["added"], note["removed"]) == (1, 1)
+
+
+def test_a_path_only_row_renders_on_the_non_git_page_and_changes_win() -> None:
+    rpc = FakeRpc()
+    rpc.response = {"isGit": False, "root": "/home/ubuntu", "files": [], "fileCount": 0, "truncated": False}
+    store = FakeStore(cwd="/home/ubuntu")
+    both = _edit_item(_NOTE, "a\n", "b\n", _ONE_LINE_DIFF)
+    both.content["path"] = "/home/ubuntu/ignored-when-changes-exist.md"
+    store.items = [_path_only_item("/home/ubuntu/p.md", _ONE_LINE_DIFF), both]
+
+    result = _page(store, rpc)
+
+    assert [file["path"] for file in result["files"]] == ["/home/ubuntu/p.md", _NOTE]
+
+
+# L8: the merge can never break a page that worked without it.
+
+
+def test_a_failing_merge_keeps_the_repository_page(monkeypatch) -> None:
+    def boom(*args: Any, **kwargs: Any) -> Any:
+        raise RuntimeError("bug")
+
+    monkeypatch.setattr(sessions_changes, "_turn_changes", boom)
+    rpc = FakeRpc()
+    rpc.response = _repo_result([_git_file("src/a.ts")], [_NOTE])
+    store = FakeStore()
+    store.items = [_edit_item(_NOTE, "a\n", "b\n", _ONE_LINE_DIFF)]
+
+    result = _page(store, rpc)
+
+    assert result == _repo_result([_git_file("src/a.ts")], None)
+
+
+# Unchanged behavior.
+
+
+def test_own_edits_scope_also_merges_outside_files() -> None:
+    rpc = FakeRpc()
+    rpc.response = _repo_result([], [_NOTE])
+    store = FakeStore()
+    store.items = [_edit_item(_NOTE, "a\n", "b\n", _ONE_LINE_DIFF)]
+
+    result = _page(store, rpc, base="HEAD")
+
+    assert rpc.calls[0][1]["classifyPaths"] == [_NOTE]
+    assert [file["path"] for file in result["files"]] == [_NOTE]
+
+
+def test_pushed_commits_and_commit_scope_never_merge_outside_files() -> None:
+    sha = "a" * 40
+    for params in (
+        {"base": "b" * 40, "head": "c" * 40},
+        {"scope": "commit", "commit": sha},
+    ):
+        rpc = FakeRpc()
+        # Even a connector that answers with outsidePaths is ignored here.
+        rpc.response = _repo_result([_git_file("src/a.ts")], [_NOTE])
+        store = FakeStore()
+        store.items = [_edit_item(_NOTE, "a\n", "b\n", _ONE_LINE_DIFF)]
+
+        result = _page(store, rpc, **params)
+
+        assert "classifyPaths" not in rpc.calls[0][1]
+        assert _methods(rpc) == ["git.diff"]
+        assert [file["path"] for file in result["files"]] == ["src/a.ts"]
+        assert "outsidePaths" not in result
+        assert "outsideIncomplete" not in result
+
+
+def test_an_old_connector_without_outside_paths_keeps_the_repository_page() -> None:
+    rpc = FakeRpc()
+    rpc.response = _repo_result([_git_file("src/a.ts")], None)
+    store = FakeStore()
+    store.timeline_has_more = True
+    store.items = [_edit_item(_NOTE, "a\n", "b\n", _ONE_LINE_DIFF)]
+
+    result = _page(store, rpc)
+
+    assert rpc.calls[0][1]["classifyPaths"] == [_NOTE]
+    assert _methods(rpc) == ["git.diff"]
+    assert result == _repo_result([_git_file("src/a.ts")], None)
+
+
+def test_outside_paths_the_server_never_sent_are_ignored() -> None:
+    rpc = FakeRpc()
+    rpc.response = _repo_result([], ["/etc/passwd"], outsideAliases={"/etc/shadow": "/etc/passwd"})
+    store = FakeStore()
+    store.items = [_edit_item(_NOTE, "a\n", "b\n", _ONE_LINE_DIFF)]
+
+    result = _page(store, rpc)
+
+    assert _methods(rpc) == ["git.diff"]
+    assert result["files"] == []
+    assert "outsidePaths" not in result
+    assert "outsideIncomplete" not in result
+
+
+def test_failed_and_live_rows_are_not_classification_candidates() -> None:
+    rpc = FakeRpc()
+    store = FakeStore()
+    failed = _edit_item("/home/ubuntu/failed.md", "a", "b", _ONE_LINE_DIFF)
+    failed.content["isError"] = True
+    live = _edit_item("/home/ubuntu/live.md", "a", "b", _ONE_LINE_DIFF)
+    live.status = "running"
+    store.items = [failed, live]
+
+    _client(store, rpc).get("/sessions/sess_1/changes")
+
+    assert "classifyPaths" not in rpc.calls[0][1]
+
+
+def test_outside_repo_flag_off_keeps_the_repository_page(monkeypatch) -> None:
+    monkeypatch.setenv(sessions_changes.OUTSIDE_REPO_FLAG_ENV, "0")
+    rpc = FakeRpc()
+    rpc.response = _repo_result([], [_NOTE])
+    store = FakeStore()
+    store.items = [_edit_item(_NOTE, "a\n", "b\n", _ONE_LINE_DIFF)]
+
+    result = _page(store, rpc)
+
+    assert "classifyPaths" not in rpc.calls[0][1]
+    assert _methods(rpc) == ["git.diff"]
+    assert result["files"] == []
+    assert "outsidePaths" not in result
+
+
+
+# N5: files the repository's `.gitignore` hides.
+
+
+def test_ignored_files_in_the_repository_are_marked_apart_from_outside_ones() -> None:
+    env = "/work/repo/.env"
+    rpc = FakeRpc()
+    rpc.response = _repo_result(
+        [_git_file("src/a.ts")],
+        [env, _NOTE],
+        outsideIgnored=[env, "/etc/passwd"],
+    )
+    store = FakeStore()
+    store.items = [
+        _edit_item(env, "a\n", "b\n", _ONE_LINE_DIFF),
+        _edit_item(_NOTE, "a\n", "b\n", _ONE_LINE_DIFF),
+    ]
+
+    result = _page(store, rpc)
+
+    by_path = {file["path"]: file for file in result["files"]}
+    # Still not from the repository's diff (compatible `outsideRepo`), but
+    # in its tree: `ignored` tells the two apart. Not hidden: the session
+    # edited it and the chat already showed the edit.
+    assert by_path[env]["outsideRepo"] is True
+    assert by_path[env]["ignored"] is True
+    assert by_path[_NOTE]["outsideRepo"] is True
+    assert "ignored" not in by_path[_NOTE]
+    assert "ignored" not in by_path["src/a.ts"]
+    assert "outsideIgnored" not in result
+
+
+def test_ignored_marks_follow_the_spelling_an_alias_group_is_shown_under() -> None:
+    shown = "/work/repo/build/out.txt"
+    rpc = FakeRpc()
+    rpc.response = _repo_result(
+        [], ["~/link/out.txt"], outsideAliases={shown: "~/link/out.txt"}, outsideIgnored=["~/link/out.txt"]
+    )
+    store = FakeStore(cwd="/work/repo")
+    store.items = [
+        _edit_item("~/link/out.txt", "a\n", "b\n", _ONE_LINE_DIFF),
+        _edit_item(shown, "b\n", "c\n", _ONE_LINE_DIFF),
+    ]
+
+    result = _page(store, rpc)
+
+    [entry] = result["files"]
+    assert entry["path"] == shown
+    assert entry["ignored"] is True
+
+
+# N8: classification inside the request budget.
+
+
+def test_classification_gets_what_is_left_of_the_request_budget(monkeypatch) -> None:
+    clock = iter([100.0, 110.0])
+    monkeypatch.setattr(sessions_changes, "_monotonic", lambda: next(clock, 111.0))
+    rpc = FakeRpc()
+    rpc.response = _repo_result([], [])
+    store = FakeStore()
+    store.items = [_edit_item(_NOTE, "a\n", "b\n", _ONE_LINE_DIFF)]
+
+    _page(store, rpc)
+
+    method, params, timeout = rpc.calls[0]
+    assert method == "git.diff"
+    expected = sessions_changes.CHANGES_REQUEST_BUDGET_SECONDS - 10.0
+    assert params["classifyBudgetSeconds"] == expected - sessions_changes.CLASSIFY_RESERVE_SECONDS
+    # The diff's own timeout is unchanged (the page needs it).
+    assert timeout == sessions_changes.CHANGES_TIMEOUT_SECONDS
+
+
+def test_a_spent_budget_sends_zero_and_never_a_negative_budget(monkeypatch) -> None:
+    clock = iter([100.0, 200.0])
+    monkeypatch.setattr(sessions_changes, "_monotonic", lambda: next(clock, 201.0))
+    rpc = FakeRpc()
+    rpc.response = _repo_result([], [], classifyIncomplete=True)
+    store = FakeStore()
+    store.items = [_edit_item(_NOTE, "a\n", "b\n", _ONE_LINE_DIFF)]
+
+    result = _page(store, rpc)
+
+    assert rpc.calls[0][1]["classifyBudgetSeconds"] == 0.0
+    assert result["outsideIncomplete"] is True
+
+
+# N3: with the merge switched off, the page is what it was before M4b.
+
+
+def test_flag_off_sends_no_classification_keys(monkeypatch) -> None:
+    monkeypatch.setenv(sessions_changes.OUTSIDE_REPO_FLAG_ENV, "off")
+    rpc = FakeRpc()
+    store = FakeStore()
+    store.items = [_edit_item(_NOTE, "a\n", "b\n", _ONE_LINE_DIFF)]
+
+    _page(store, rpc)
+
+    params = rpc.calls[0][1]
+    assert "classifyPaths" not in params
+    assert "classifyBudgetSeconds" not in params
+
+
+def test_flag_off_does_not_read_path_only_rows_on_the_non_git_page(monkeypatch) -> None:
+    rpc = FakeRpc()
+    rpc.response = {"isGit": False, "root": "/home/ubuntu", "files": [], "fileCount": 0, "truncated": False}
+    store = FakeStore(cwd="/home/ubuntu")
+    store.items = [
+        _path_only_item("/home/ubuntu/p.md", _ONE_LINE_DIFF),
+        _edit_item(_NOTE, "a\n", "b\n", _ONE_LINE_DIFF),
+    ]
+
+    monkeypatch.setenv(sessions_changes.OUTSIDE_REPO_FLAG_ENV, "0")
+    off = _page(store, rpc)
+    off_chains = [entry["path"] for entry in rpc.calls[1][1]["files"]]
+    monkeypatch.setenv(sessions_changes.OUTSIDE_REPO_FLAG_ENV, "1")
+    rpc.calls.clear()
+    on = _page(store, rpc)
+    on_chains = [entry["path"] for entry in rpc.calls[1][1]["files"]]
+
+    # Before M4b a row with only `content.path` was skipped on this page.
+    assert [file["path"] for file in off["files"]] == [_NOTE]
+    assert off_chains == [_NOTE]
+    assert [file["path"] for file in on["files"]] == ["/home/ubuntu/p.md", _NOTE]
+    assert on_chains == [_NOTE]
+
+
+def test_flag_off_keeps_the_non_git_reconstructions_own_timeout(monkeypatch) -> None:
+    monkeypatch.setenv(sessions_changes.OUTSIDE_REPO_FLAG_ENV, "0")
+    # A clock that says the request budget is long gone.
+    clock = iter([100.0])
+    monkeypatch.setattr(sessions_changes, "_monotonic", lambda: next(clock, 1000.0))
+    rpc = FakeRpc()
+    rpc.response = {"isGit": False, "root": "/home/ubuntu", "files": [], "fileCount": 0, "truncated": False}
+    store = FakeStore(cwd="/home/ubuntu")
+    store.items = [_edit_item(_NOTE, "a\n", "b\n", _ONE_LINE_DIFF)]
+
+    _page(store, rpc)
+
+    method, _, timeout = rpc.calls[1]
+    assert method == "fs.cumulativeDiff"
+    assert timeout == sessions_changes.CUMULATIVE_TIMEOUT_SECONDS
+
+
+def test_flag_off_keeps_the_change_paths_unbounded_per_entry(monkeypatch) -> None:
+    long_path = "/work/repo/" + "x" * 5000
+    rpc = FakeRpc()
+    store = FakeStore()
+    store.items = [_edit_item(long_path, "a", "b", _ONE_LINE_DIFF)]
+
+    monkeypatch.setenv(sessions_changes.OUTSIDE_REPO_FLAG_ENV, "0")
+    _page(store, rpc)
+    assert rpc.calls[0][1]["paths"] == [long_path]
+
+    monkeypatch.setenv(sessions_changes.OUTSIDE_REPO_FLAG_ENV, "1")
+    rpc.calls.clear()
+    _page(store, rpc)
+    assert rpc.calls[0][1]["paths"] == []

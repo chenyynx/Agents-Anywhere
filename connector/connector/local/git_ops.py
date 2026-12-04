@@ -15,8 +15,10 @@ import os
 import re
 import stat
 import subprocess
+import sys
 import threading
 import time
+import unicodedata
 from pathlib import Path
 from typing import Any
 
@@ -37,6 +39,26 @@ MAX_LS_FILES_BYTES = 1_000_000
 #: cwd is not itself a repository (a worktree opened from a parent directory)
 #: can still resolve the repository that holds those files.
 MAX_FALLBACK_PATHS = 64
+#: `classifyPaths`: the session's edited files the server wants sorted into
+#: "this repository" and "elsewhere". Only stats run, no reads; the server's
+#: own file ceiling bounds the list.
+MAX_CLASSIFY_PATHS = 500
+#: PATH_MAX on Linux; a longer string cannot name a file.
+MAX_CLASSIFY_PATH_CHARS = 4096
+#: Total characters classified per call (the server sends at most 256 KiB).
+MAX_CLASSIFY_TOTAL_CHARS = 256 * 1024
+#: Total characters of `outsideAliases` values per answer. Each alias repeats
+#: its primary's spelling, so without a ceiling one long path written many
+#: ways would multiply into the connector→server frame; past it the extra
+#: spellings are dropped and the answer says it is incomplete.
+MAX_CLASSIFY_ALIAS_CHARS = 256 * 1024
+#: Wall-clock budget for the stat walk plus git's own listing. The
+#: classification is an extra on the diff page: past the budget the rest stay
+#: in the repository's bucket (the page as it was) and the answer says so.
+CLASSIFY_BUDGET_SECONDS = 5.0
+#: Pathspecs per `git ls-files` call, bounded by characters so argv stays far
+#: below ARG_MAX.
+MAX_PATHSPEC_CHARS_PER_CALL = 64 * 1024
 #: The scope menu lists at most this many refs and commits; a long-lived
 #: branch beyond it is marked truncated rather than paged.
 MAX_SCOPE_REFS = 50
@@ -469,6 +491,408 @@ def _resolve_top(root: Path, raw_paths: Any) -> str | None:
     return top or None
 
 
+_CASE_INSENSITIVE_NAMES = sys.platform in ("win32", "darwin")
+
+
+def _is_git_marker_name(name: str) -> bool:
+    # NTFS and default APFS volumes are case-insensitive: `.GIT` is `.git`.
+    return (name.casefold() if _CASE_INSENSITIVE_NAMES else name) == ".git"
+
+
+def _name_key(name: str) -> str:
+    """How the host's default volumes compare names.
+
+    APFS and NTFS are case-insensitive by default, and APFS also treats NFC
+    and NFD spellings of one name as the same file; git on macOS stores names
+    precomposed (`core.precomposeunicode`). Elsewhere names compare exactly.
+    """
+
+    if not _CASE_INSENSITIVE_NAMES:
+        return name
+    return unicodedata.normalize("NFC", name).casefold()
+
+
+def _on_disk_relative(
+    repo: Path, relative: str, listings: dict[Path, list[str] | None]
+) -> str | None:
+    """``relative`` respelled with the names actually stored on disk.
+
+    Only meaningful on a case/normalization-insensitive volume, where
+    ``README.md`` opens ``Readme.md`` but git, asked about the literal
+    spelling, may not list it. ``None`` when some component cannot be found
+    (it then stays as spelled). ``listings`` caches one ``listdir`` per
+    directory across candidates.
+    """
+
+    current = repo
+    parts: list[str] = []
+    for part in relative.split("/"):
+        if part in ("", "."):
+            continue
+        if current not in listings:
+            try:
+                listings[current] = os.listdir(current)
+            except OSError:
+                listings[current] = None
+        names = listings[current]
+        if names is None:
+            return None
+        if part in names:
+            match = part
+        else:
+            wanted = _name_key(part)
+            match = next((name for name in names if _name_key(name) == wanted), None)
+            if match is None:
+                return None
+        parts.append(match)
+        current = current / match
+    return "/".join(parts) if parts else None
+
+
+def _is_shown_kind(path: Path) -> bool:
+    """Whether ``path`` could be a file on a diff page.
+
+    A regular file (after symlinks), or nothing yet (a deleted or not yet
+    created file keeps its edits). A directory, FIFO, socket, or device is
+    never a page entry: it is neither asked about nor merged.
+    """
+
+    try:
+        info = os.stat(path)
+    except OSError:
+        return True
+    return stat.S_ISREG(info.st_mode)
+
+
+def _valid_git_marker(directory: Path) -> bool:
+    """Whether ``directory/.git`` can make git treat ``directory`` as a repository.
+
+    Git ignores an empty ``.git/`` directory, and a ``.git`` file whose
+    ``gitdir:`` points nowhere: files under such a directory still belong to
+    the enclosing repository and show in its diff. This is a necessary
+    condition only (git also wants ``objects/`` and ``refs/``); git's own
+    listing settles the remaining cases in `_outside_repo_paths`.
+    """
+
+    marker = directory / ".git"
+    try:
+        info = os.lstat(marker)
+    except OSError:
+        return False
+    if stat.S_ISLNK(info.st_mode):
+        try:
+            info = os.stat(marker)
+        except OSError:
+            return False
+    if stat.S_ISDIR(info.st_mode):
+        return os.path.isfile(marker / "HEAD")
+    if not stat.S_ISREG(info.st_mode):
+        return False
+    try:
+        with open(marker, "rb") as handle:
+            head = handle.read(4096 + 16)
+    except OSError:
+        return False
+    text = head.decode("utf-8", errors="replace").strip()
+    if not text.startswith("gitdir:"):
+        return False
+    target = Path(text[len("gitdir:") :].strip())
+    if not target.is_absolute():
+        target = directory / target
+    return target.is_dir()
+
+
+def _owned_by_repo(path: Path, repo_key: tuple[int, int]) -> str:
+    """Where ``path`` sits relative to the repository identified by ``repo_key``.
+
+    ``"inside"``: the walk reached the repository with no other checkout in
+    between. ``"nested"``: a valid ``.git`` (another repository, a
+    submodule, a worktree checked out inside this one) was met first; git's
+    own listing may still claim the file (a tracked directory that later got
+    a ``git init``). ``"internal"``: inside a ``.git`` directory, git's own
+    data, never shown and never merged. ``"outside"``: the walk never reached
+    the repository.
+
+    Identity is by ``(st_dev, st_ino)``, not by string prefix: a symlinked
+    parent, a bind mount, or a case-insensitive volume (macOS) spells the same
+    directory differently.
+    """
+
+    current = path.parent
+    nested = False
+    while True:
+        try:
+            info = os.stat(current)
+        except OSError:
+            info = None
+        if info is not None and (info.st_dev, info.st_ino) == repo_key:
+            return "nested" if nested else "inside"
+        if _is_git_marker_name(current.name):
+            return "internal"
+        if info is not None and not nested and _valid_git_marker(current):
+            nested = True
+        if current.parent == current:
+            return "outside"
+        current = current.parent
+
+
+def _git_listed(repo: Path, relative: list[str], deadline: float) -> set[str] | None:
+    """The given repository-relative paths that git itself lists.
+
+    ``ls-files --cached --others --exclude-standard`` is exactly what the
+    page can show: tracked files (their diff) and untracked, non-ignored ones
+    (the synthetic added patch). Literal pathspecs, so a name with ``*`` or
+    ``:`` is never a pattern. ``None`` when git could not answer in time.
+    """
+
+    listed: set[str] = set()
+    batch: list[str] = []
+    size = 0
+
+    def flush() -> bool:
+        nonlocal size
+        if not batch:
+            return True
+        remaining = deadline - time.monotonic()
+        if remaining <= 0.2:
+            return False
+        try:
+            output, capped = _read_capped(
+                repo,
+                [
+                    "--literal-pathspecs",
+                    "ls-files",
+                    "-z",
+                    "--cached",
+                    "--others",
+                    "--exclude-standard",
+                    "--",
+                    *batch,
+                ],
+                MAX_LS_FILES_BYTES,
+                timeout=remaining,
+            )
+        except GitDiffError:
+            return False
+        if capped:
+            # A cut listing cannot say a later path is absent: treat it as no
+            # answer, never as "git does not list it" (which would read as
+            # ignored and move a tracked file out of the repository).
+            return False
+        entries = output.split(b"\x00")
+        listed.update(
+            entry.decode("utf-8", errors="replace") for entry in entries if entry
+        )
+        batch.clear()
+        size = 0
+        return True
+
+    for path in relative:
+        if size + len(path) > MAX_PATHSPEC_CHARS_PER_CALL and not flush():
+            return None
+        batch.append(path)
+        size += len(path) + 1
+    if not flush():
+        return None
+    return listed
+
+
+def _identity(path: Path) -> tuple[Any, ...]:
+    try:
+        info = os.stat(path)
+    except OSError:
+        return ("path", str(path))
+    return ("inode", info.st_dev, info.st_ino)
+
+
+def _outside_repo_paths(
+    root: Path, repo: Path, raw_paths: Any, budget_seconds: float | None = None
+) -> tuple[list[str], dict[str, str], list[str], bool] | None:
+    """The given paths that this repository's diff can never show.
+
+    Returns ``(outside, aliases, ignored, incomplete)``. Paths are the
+    server's canonical spellings of the session's edited files (model output,
+    not trusted): only ``stat``/``lstat``, ``listdir`` (case-insensitive
+    hosts), reading a ``.git`` file's ``gitdir:`` line, and read-only
+    ``git ls-files`` runs on them; no file is read. Each path is echoed back
+    verbatim so the server can match it to its own rows. ``aliases`` maps
+    another spelling of an outside file (``~/n.md`` beside ``/home/u/n.md``,
+    a symlinked parent, a case variant) to the one in ``outside``. ``ignored``
+    is the subset of ``outside`` that sits inside this repository's tree but
+    is ignored by ``.gitignore`` (in the repository, never in its diff).
+    ``incomplete`` says a bound or the time budget stopped classification
+    early (the rest stay in the repository's bucket).
+
+    A path git lists (tracked, or untracked and not ignored) is the
+    repository's, whatever ``.git`` markers sit above it. A path the walk
+    places in the repository that git does not list and that exists is
+    ignored by ``.gitignore``: git can never show it, so it is merged too. A
+    path that cannot be resolved (symlink loop) stays in the repository's
+    bucket: the server then shows exactly what it showed before. Paths in a
+    ``.git`` directory are neither, and neither are directories or other
+    non-regular files. ``None`` means the repository itself could not be
+    identified.
+
+    ``budget_seconds`` is what the caller can still wait (the server's
+    remaining request budget); the walk takes at most
+    `CLASSIFY_BUDGET_SECONDS` of it.
+    """
+
+    if not isinstance(raw_paths, list):
+        return None
+    try:
+        info = os.stat(repo)
+        repo_resolved = repo.resolve(strict=False)
+    except (OSError, RuntimeError):
+        return None
+    budget = CLASSIFY_BUDGET_SECONDS
+    if budget_seconds is not None:
+        budget = min(budget, budget_seconds)
+    deadline = time.monotonic() + budget
+    repo_key = (info.st_dev, info.st_ino)
+    incomplete = len(raw_paths) > MAX_CLASSIFY_PATHS
+    total = 0
+    # (raw, resolved, verdict, repository-relative path or None)
+    rows: list[tuple[str, Path, str, str | None]] = []
+    seen: set[str] = set()
+    for raw in raw_paths[:MAX_CLASSIFY_PATHS]:
+        if not isinstance(raw, str) or not raw.strip() or raw in seen:
+            continue
+        if len(raw) > MAX_CLASSIFY_PATH_CHARS or "\x00" in raw:
+            # Cannot name a file; dropped, but the answer no longer covers
+            # every candidate it was given.
+            incomplete = True
+            continue
+        if total + len(raw) > MAX_CLASSIFY_TOTAL_CHARS or time.monotonic() > deadline:
+            incomplete = True
+            break
+        total += len(raw)
+        seen.add(raw)
+        try:
+            candidate = Path(raw).expanduser()
+            if not candidate.is_absolute():
+                candidate = root / candidate
+            candidate = candidate.resolve(strict=False)
+        except (OSError, RuntimeError, ValueError):
+            continue
+        if not _is_shown_kind(candidate):
+            continue
+        verdict = _owned_by_repo(candidate, repo_key)
+        if verdict == "internal":
+            continue
+        try:
+            relative: str | None = candidate.relative_to(repo_resolved).as_posix()
+        except ValueError:
+            relative = None
+        if relative == ".":
+            relative = None
+        rows.append((raw, candidate, verdict, relative))
+
+    # A missing "inside" path stays in the repository's bucket whatever git
+    # says (only an existing path can read as ignored), so git is not asked:
+    # a deleted directory still in the index would list every entry under it
+    # and cut the listing for the whole batch. A "nested" path needs git's
+    # answer either way.
+    to_ask = [
+        relative
+        for _, candidate, verdict, relative in rows
+        if relative is not None
+        and (verdict == "nested" or (verdict == "inside" and os.path.lexists(candidate)))
+    ]
+    listed = _git_listed(repo, to_ask, deadline) if to_ask else set()
+    if listed is None:
+        incomplete = True
+    keys = {_name_key(path) for path in listed} if listed is not None else set()
+    respelled: dict[str, str] = {}
+    if listed is not None and _CASE_INSENSITIVE_NAMES:
+        # On a case/normalization-insensitive volume `README.md` may open the
+        # tracked `Readme.md` while git, asked about the literal spelling,
+        # lists nothing: it would then read as ignored and show twice. Ask
+        # again with the spelling stored on disk.
+        listings: dict[Path, list[str] | None] = {}
+        for _, candidate, verdict, relative in rows:
+            if (
+                relative is None
+                or verdict not in ("inside", "nested")
+                or _name_key(relative) in keys
+                or not os.path.lexists(candidate)
+            ):
+                continue
+            if time.monotonic() > deadline:
+                incomplete = True
+                break
+            stored = _on_disk_relative(repo_resolved, relative, listings)
+            if stored is not None and stored != relative:
+                respelled[relative] = stored
+        if respelled:
+            again = _git_listed(repo, list(dict.fromkeys(respelled.values())), deadline)
+            if again is None:
+                listed = None
+                incomplete = True
+            else:
+                keys.update(_name_key(path) for path in again)
+
+    def git_lists(relative: str | None) -> bool:
+        if relative is None:
+            return False
+        if _name_key(relative) in keys:
+            return True
+        stored = respelled.get(relative)
+        return stored is not None and _name_key(stored) in keys
+
+    outside: list[str] = []
+    aliases: dict[str, str] = {}
+    ignored: list[str] = []
+    by_identity: dict[tuple[Any, ...], str] = {}
+    alias_chars = 0
+    for raw, candidate, verdict, relative in rows:
+        is_ignored = False
+        if verdict == "nested":
+            # Git's listing wins; without it the nested checkout owns the file.
+            is_outside = listed is None or not git_lists(relative)
+        elif verdict == "inside":
+            is_outside = is_ignored = (
+                listed is not None
+                and relative is not None
+                and not git_lists(relative)
+                and os.path.lexists(candidate)
+            )
+        else:
+            is_outside = True
+        if not is_outside:
+            continue
+        key = _identity(candidate)
+        primary = by_identity.get(key)
+        if primary is None:
+            by_identity[key] = raw
+            outside.append(raw)
+            if is_ignored:
+                ignored.append(raw)
+        elif alias_chars + len(primary) > MAX_CLASSIFY_ALIAS_CHARS:
+            # This spelling stays in the repository's bucket (no entry of
+            # its own); the answer says so.
+            incomplete = True
+        else:
+            alias_chars += len(primary)
+            aliases[raw] = primary
+    return outside, aliases, ignored, incomplete
+
+
+def _classify_budget(raw: Any, started: float) -> float | None:
+    """What is left of the server's ``classifyBudgetSeconds`` right now.
+
+    The server sends its remaining request budget with `git.diff`; the diff
+    itself has spent part of it by the time classification starts. ``None``
+    (an older server, or garbage) keeps the connector's own budget.
+    """
+
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        return None
+    if raw != raw or raw in (float("inf"), float("-inf")):
+        return None
+    return float(raw) - (time.monotonic() - started)
+
+
 #: Total wall-clock budget for one `git.scopes` call, below the server's
 #: 20 s RPC timeout so the connector answers (with fewer entries) first.
 SCOPES_BUDGET_SECONDS = 12.0
@@ -725,6 +1149,7 @@ class GitBackend:
         }
 
     def _diff_sync(self, params: dict[str, Any]) -> dict[str, Any]:
+        started = time.monotonic()
         root = workspace_root(params)
         base = _validate_revision(params.get("base"), name="base")
         head = _validate_revision(params.get("head"), name="head")
@@ -788,7 +1213,7 @@ class GitBackend:
             elif _untracked_files(repo, limit=1):
                 truncated = True
 
-        return {
+        result: dict[str, Any] = {
             "isGit": True,
             "root": str(repo),
             "base": base,
@@ -797,3 +1222,27 @@ class GitBackend:
             "fileCount": len(files),
             "truncated": truncated,
         }
+        if "classifyPaths" in params:
+            # The server merges the session's files outside this repository
+            # into the page; it only does so when this key is present, so an
+            # older connector (no key) keeps the repository-only view.
+            remaining = _classify_budget(params.get("classifyBudgetSeconds"), started)
+            if remaining is not None and remaining <= 0.2:
+                # The server's request budget went to the diff itself: the
+                # page goes out repository-only and says so.
+                result["outsidePaths"] = []
+                result["classifyIncomplete"] = True
+                return result
+            classified = _outside_repo_paths(
+                root, repo, params.get("classifyPaths"), remaining
+            )
+            if classified is not None:
+                outside, aliases, ignored, incomplete = classified
+                result["outsidePaths"] = outside
+                if aliases:
+                    result["outsideAliases"] = aliases
+                if ignored:
+                    result["outsideIgnored"] = ignored
+                if incomplete:
+                    result["classifyIncomplete"] = True
+        return result

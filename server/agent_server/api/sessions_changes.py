@@ -4,6 +4,8 @@ import json
 import logging
 import os
 import re
+import sys
+import time
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -73,8 +75,42 @@ CUMULATIVE_TIMEOUT_SECONDS = 20.0
 #: Kill switch for the non-git cumulative reconstruction. Set to 0/off to
 #: return the per-edit concatenation without touching the connector.
 CUMULATIVE_FLAG_ENV = "AGENT_SERVER_CHANGES_CUMULATIVE"
+#: Kill switch for merging the session's files outside the repository into a
+#: repository page (M4b). Set to 0/off for the repository-only page.
+OUTSIDE_REPO_FLAG_ENV = "AGENT_SERVER_CHANGES_OUTSIDE_REPO"
+#: The iOS client's `URLSessionConfiguration.timeoutIntervalForRequest` is
+#: 30 s (`APIClient.swift`), and this endpoint sends no byte before the page
+#: is complete. Optional work after `git.diff` (the cumulative
+#: reconstruction) only runs inside this budget, measured from the start of
+#: the request; past it the page falls back to the per-edit patches instead
+#: of risking a client-side timeout.
+CHANGES_REQUEST_BUDGET_SECONDS = 25.0
+#: Below this much remaining budget a cumulative round trip is not worth
+#: starting; the per-edit patches are already in hand.
+MIN_CUMULATIVE_SECONDS = 1.0
+#: Every path sent to the connector is a real file name: PATH_MAX is 4096 on
+#: Linux. Longer strings are model output that cannot name a file.
+MAX_PATH_CHARS = 4096
+#: An older connector reads at most a 1 MiB inbound frame. `paths` and
+#: `classifyPaths` each stay below this many encoded bytes, so one
+#: `git.diff` request never approaches that frame whatever the timeline says.
+MAX_PATH_LIST_BYTES = 256 * 1024
+#: Of the request budget, what the connector's classification must leave for
+#: the merge after it (the cumulative round trip needs at least
+#: `MIN_CUMULATIVE_SECONDS`). The connector takes at most its own 5 s of the
+#: rest, measured from when it receives `git.diff`.
+CLASSIFY_RESERVE_SECONDS = 1.0
+#: Keys the connector adds to a `git.diff` answer for the server only.
+_OUTSIDE_REPLY_KEYS = (
+    "outsidePaths",
+    "outsideAliases",
+    "outsideIgnored",
+    "classifyIncomplete",
+)
 
 logger = logging.getLogger(__name__)
+#: The request-budget clock (a seam for tests; never the event loop's).
+_monotonic = time.monotonic
 
 
 def _change_paths(items: list[Any]) -> list[str]:
@@ -83,10 +119,17 @@ def _change_paths(items: list[Any]) -> list[str]:
     `content.path` is the single-file shape; multi-file calls carry
     `content.changes[].path`. Only a bounded, order-preserving sample is
     sent to the connector; it uses them solely to locate a repository.
+
+    With the outside-repository merge on, each path is also bounded (at most
+    `MAX_PATH_CHARS`, `MAX_PATH_LIST_BYTES` in total) so `paths` plus
+    `classifyPaths` stay far below an older connector's 1 MiB frame; with it
+    off the list is exactly what it was before M4b.
     """
 
     paths: list[str] = []
     seen: set[str] = set()
+    total = 0
+    bounded = _outside_repo_enabled()
     for item in items:
         content = getattr(item, "content", None)
         if not isinstance(content, dict) or content.get("kind") != "file_change":
@@ -103,11 +146,54 @@ def _change_paths(items: list[Any]) -> list[str]:
             path = raw.strip()
             if not path or path in seen:
                 continue
+            if bounded:
+                if len(path) > MAX_PATH_CHARS:
+                    continue
+                size = _encoded_size(path) + 1
+                if total + size > MAX_PATH_LIST_BYTES:
+                    return paths
+                total += size
             seen.add(path)
             paths.append(path)
             if len(paths) >= MAX_CHANGE_PATHS:
                 return paths
     return paths
+
+
+def _row_changes(content: dict[str, Any]) -> list[Any] | None:
+    """A file-change row's per-file changes, in either producer shape.
+
+    Multi-file calls carry `changes[]`. Codex's native `fileChange` item can
+    arrive with only `content.path` (+ `patch`/`diff`, `action`) and no
+    `changes`; the turn pill's `collectFiles` counts that file, so the page
+    reads it too, as a one-entry list. A non-empty `changes[]` always wins, so
+    one edit is never read twice (the pill takes the union of `content.path`
+    and `changes[].path`; a row whose two disagree is counted once more there,
+    see the API doc).
+
+    The path-only reading ships with the outside-repository merge and is off
+    with it (`AGENT_SERVER_CHANGES_OUTSIDE_REPO=0`): the non-Git page is then
+    exactly what it was before M4b.
+    """
+
+    changes = content.get("changes")
+    if isinstance(changes, list) and changes:
+        return changes
+    if not _outside_repo_enabled():
+        return changes if isinstance(changes, list) else None
+    path = content.get("path")
+    if isinstance(path, str) and path.strip():
+        patch = content.get("patch")
+        if not isinstance(patch, str):
+            patch = content.get("diff")
+        return [
+            {
+                "path": path,
+                "diff": patch if isinstance(patch, str) else "",
+                "action": content.get("action"),
+            }
+        ]
+    return changes if isinstance(changes, list) else None
 
 
 def _write_kind(content: dict[str, Any]) -> str:
@@ -229,7 +315,13 @@ def _new_turn_entry(path: str) -> dict[str, Any]:
 
 
 def _turn_changes(
-    items: list[Any], root: str, *, truncated_rows: bool = False
+    items: list[Any],
+    root: str,
+    *,
+    truncated_rows: bool = False,
+    only: frozenset[str] | None = None,
+    alias: dict[str, str] | None = None,
+    max_chars: int | None = None,
 ) -> dict[str, Any] | None:
     """The turn's own file-change entries as a Changes payload.
 
@@ -263,8 +355,8 @@ def _turn_changes(
             # A live call's lineStat is provisional (a Write may not have
             # settled); only terminal rows are evidence.
             continue
-        changes = content.get("changes")
-        if not isinstance(changes, list):
+        changes = _row_changes(content)
+        if changes is None:
             continue
         for change in changes:
             if not isinstance(change, dict):
@@ -273,6 +365,10 @@ def _turn_changes(
             if not isinstance(path, str) or not path.strip():
                 continue
             path = _canonical_path(root, path)
+            if alias:
+                path = alias.get(path, path)
+            if only is not None and path not in only:
+                continue
             patch = change.get("diff")
             if not isinstance(patch, str):
                 patch = ""
@@ -321,6 +417,7 @@ def _turn_changes(
     files: list[dict[str, Any]] = []
     truncated = truncated_rows
     total_chars = 0
+    budget = MAX_CHANGES_BYTES if max_chars is None else max_chars
     for entry in entries.values():
         patch = "".join(
             part if part.endswith("\n") else part + "\n"
@@ -329,7 +426,7 @@ def _turn_changes(
         if len(patch) > MAX_TURN_PATCH_CHARS:
             patch = patch[:MAX_TURN_PATCH_CHARS]
             entry["truncated"] = True
-        if total_chars + len(patch) > MAX_CHANGES_BYTES:
+        if total_chars + len(patch) > budget:
             truncated = True
             break
         total_chars += len(patch)
@@ -388,7 +485,13 @@ def _tool_key(value: Any) -> str:
     return value.casefold() if isinstance(value, str) else ""
 
 
-def _edit_chains(items: list[Any], root: str) -> list[dict[str, Any]]:
+def _edit_chains(
+    items: list[Any],
+    root: str,
+    *,
+    only: frozenset[str] | None = None,
+    alias: dict[str, str] | None = None,
+) -> list[dict[str, Any]]:
     """The per-file edit chains the connector can undo in reverse.
 
     Only Edit's literal old/new snippets (and a first Write/create) are
@@ -413,8 +516,8 @@ def _edit_chains(items: list[Any], root: str) -> list[dict[str, Any]]:
             "unknown",
         ):
             continue
-        changes = content.get("changes")
-        if not isinstance(changes, list):
+        changes = _row_changes(content)
+        if changes is None:
             continue
         source = content.get("input")
         source = source if isinstance(source, dict) else {}
@@ -426,6 +529,10 @@ def _edit_chains(items: list[Any], root: str) -> list[dict[str, Any]]:
             if not isinstance(path, str) or not path.strip():
                 continue
             path = _canonical_path(root, path)
+            if alias:
+                path = alias.get(path, path)
+            if only is not None and path not in only:
+                continue
             steps = chains.setdefault(path, [])
             if len(steps) >= MAX_EDIT_STEPS:
                 # Do not silently reconstruct from a prefix: a partial chain
@@ -529,9 +636,25 @@ async def _cumulative_changes(
     manager: ConnectorRpcManager,
     session: Any,
     chains: list[dict[str, Any]],
+    *,
+    deadline: float | None = None,
 ) -> dict[str, Any] | None:
+    """The connector's cumulative reconstruction, or None to concatenate.
+
+    ``deadline`` is a `time.monotonic()` instant: the round trip gets what is
+    left of the request budget (at most `CUMULATIVE_TIMEOUT_SECONDS`) and is
+    skipped when too little is left, so the page stays inside the client's
+    request timeout.
+    """
+
     if not chains or not _cumulative_enabled():
         return None
+    timeout = CUMULATIVE_TIMEOUT_SECONDS
+    if deadline is not None:
+        timeout = min(timeout, deadline - _monotonic())
+        if timeout < MIN_CUMULATIVE_SECONDS:
+            logger.info("cumulative diff skipped: request budget spent")
+            return None
     try:
         result = await request_connector(
             manager,
@@ -543,7 +666,7 @@ async def _cumulative_changes(
                 "maxBytes": MAX_CHANGES_BYTES,
                 "maxFiles": MAX_TURN_FILES,
             },
-            timeout=CUMULATIVE_TIMEOUT_SECONDS,
+            timeout=timeout,
         )
     except Exception:
         logger.warning(
@@ -609,6 +732,340 @@ def _merge_changes(
         "truncated": truncated,
         "source": "cumulative",
     }
+
+
+def _outside_repo_enabled() -> bool:
+    return os.environ.get(OUTSIDE_REPO_FLAG_ENV, "1").strip().lower() not in {
+        "0",
+        "false",
+        "no",
+        "off",
+    }
+
+
+def _edited_paths(items: list[Any], root: str) -> tuple[list[str], bool]:
+    """Every file the session's settled file-change rows name, canonical.
+
+    The same row filter as `_turn_changes`: a failed, synthetic, or live row
+    is not evidence that a file changed. Deduped, bounded by the page's file
+    ceiling and by `MAX_PATH_LIST_BYTES` (an older connector's 1 MiB inbound
+    frame). A path longer than `MAX_PATH_CHARS` cannot name a file and is
+    skipped; so is anything inside a `.git` directory (git's own internals
+    are never merged into a page). These are the candidates the connector
+    sorts into "this repository" and "elsewhere". The flag says a bound cut
+    candidates off, so the page's outside-repository part may be incomplete.
+
+    The rows are walked newest first, so a bound drops the files edited
+    longest ago rather than the ones the user just saw change; the kept
+    paths are returned oldest first (ordered by each file's latest edit).
+    """
+
+    blocks: list[list[str]] = []
+    seen: set[str] = set()
+    count = 0
+    total = 0
+    cut = False
+    for item in reversed(items):
+        content = getattr(item, "content", None)
+        if not isinstance(content, dict) or content.get("kind") != "file_change":
+            continue
+        if content.get("isError") is True:
+            continue
+        if content.get("synthetic") is True or content.get("missingResult") is True:
+            continue
+        if getattr(item, "status", None) in (
+            "running",
+            "pending",
+            "waiting_approval",
+            "unknown",
+        ):
+            continue
+        changes = _row_changes(content)
+        if changes is None:
+            continue
+        block: list[str] = []
+        for change in changes:
+            if not isinstance(change, dict):
+                continue
+            raw = change.get("path")
+            if not isinstance(raw, str) or not raw.strip():
+                continue
+            if len(raw) > MAX_PATH_CHARS:
+                continue
+            path = _canonical_path(root, raw)
+            if path in seen:
+                continue
+            if ".git" in re.split(r"[\\/]", path):
+                continue
+            size = _encoded_size(path) + 1
+            if count >= MAX_TURN_FILES or total + size > MAX_PATH_LIST_BYTES:
+                cut = True
+                break
+            count += 1
+            total += size
+            seen.add(path)
+            block.append(path)
+        blocks.append(block)
+        if cut:
+            break
+    paths = [path for block in reversed(blocks) for path in block]
+    return paths, cut
+
+
+def _encoded_size(value: Any) -> int:
+    return len(json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+
+
+def _literally_under(root: str | None, path: str) -> bool:
+    """Whether ``path`` is spelled inside ``root`` (no filesystem access).
+
+    `fs.cumulativeDiff` reads only files inside the session cwd; a chain for
+    anything else (`~/...`, another tree) can only come back empty, so it is
+    not sent. A symlinked spelling misjudged here only falls back to the
+    per-edit patches, never to a wrong patch.
+    """
+
+    if not root or not path.startswith("/") or not root.startswith("/"):
+        return False
+    base = os.path.normpath(root)
+    try:
+        return os.path.commonpath([base, path]) == base
+    except ValueError:
+        return False
+
+
+def _with_outside_flag(
+    result: dict[str, Any], incomplete: bool, windowed: bool = False
+) -> dict[str, Any]:
+    """``result`` with the outside part's flags that apply and fit.
+
+    `outsideIncomplete: true`: the outside part may be incomplete (a file
+    did not fit, the candidates were capped, or classification stopped
+    early). `outsideWindowed: true`: the session has more file-change
+    rows than the window read, so files edited only before it are unknown.
+    The flags are extras too: a page that fits only without them is returned
+    without them rather than refused with a 502 (`outsideIncomplete` first).
+    """
+
+    flagged = result
+    for key, on in (("outsideIncomplete", incomplete), ("outsideWindowed", windowed)):
+        if not on:
+            continue
+        candidate = {**flagged, key: True}
+        if _encoded_size(candidate) <= MAX_CHANGES_RESPONSE_BYTES:
+            flagged = candidate
+    return flagged
+
+
+async def _with_outside_repo_files(
+    manager: ConnectorRpcManager,
+    session: Any,
+    result: dict[str, Any],
+    reply: dict[str, Any],
+    *,
+    candidates: list[str],
+    candidates_incomplete: bool,
+    items: list[Any],
+    rows_truncated: bool,
+    deadline: float | None,
+) -> dict[str, Any]:
+    """Merge the session's edits outside the repository into its page.
+
+    The turn pill sums every `file_change` row; a repository page showed only
+    the repository, so edits to memory notes or scratch files elsewhere made
+    the pill and the page disagree. The connector names which of the
+    session's files the repository's diff cannot show (`outsidePaths`, by
+    filesystem identity and git's own listing, so symlinks, worktrees, and
+    nested repositories are sorted on its side). Those files go through the
+    non-git path (cumulative reconstruction, per-edit fallback) and are
+    appended after the git files, each marked `outsideRepo: true` with its
+    own `source`.
+
+    The repository part is never touched, and neither is `truncated`: it
+    stays the git page's own verdict ("too many changes"). When the outside
+    part may be incomplete it sets the separate `outsideIncomplete: true`
+    instead: a file the server knows of did not fit (the shared budget, a
+    page that is itself truncated), or not every candidate could be sorted
+    (the candidate bound, the connector's bounds or time budget), so a file
+    may or may not be missing. When the budget is short the most recently
+    edited files are kept. A row
+    window that is itself cut (older rows unread) sets `outsideWindowed: true`.
+    Files inside the repository's tree that `.gitignore` hides
+    (`outsideIgnored`) are marked `ignored: true` as well. A connector
+    without `outsidePaths` (older build) leaves the page exactly as before.
+    """
+
+    outside = reply.get("outsidePaths")
+    if not isinstance(outside, list):
+        return result
+    git_files = result.get("files")
+    if not isinstance(git_files, list):
+        return result
+    incomplete = candidates_incomplete or reply.get("classifyIncomplete") is True
+    windowed = rows_truncated
+    cwd = session.cwd
+    # Only paths the server itself sent are trusted back.
+    allowed = set(candidates)
+    primaries = [
+        path for path in dict.fromkeys(outside) if isinstance(path, str) and path in allowed
+    ]
+    # One file spelled two ways (`~/n.md` and `/home/u/n.md`) is one entry.
+    # The connector names the extra spellings; each group is shown under a
+    # spelling inside the cwd when it has one, so its chain can be replayed.
+    groups: dict[str, list[str]] = {path: [path] for path in primaries}
+    raw_aliases = reply.get("outsideAliases")
+    if isinstance(raw_aliases, dict):
+        for spelling, primary in raw_aliases.items():
+            if (
+                isinstance(spelling, str)
+                and isinstance(primary, str)
+                and spelling in allowed
+                and primary in groups
+                and spelling not in groups
+            ):
+                groups[primary].append(spelling)
+    # Git already lists a file it owns; an outside entry for the same
+    # absolute file (`root` + relative path) would show it twice.
+    repo_root = result.get("root")
+    taken: set[str] = set()
+    for file in git_files:
+        if not isinstance(file, dict):
+            continue
+        for key in ("path", "oldPath"):
+            value = file.get(key)
+            if not isinstance(value, str) or not value:
+                continue
+            taken.add(value)
+            if isinstance(repo_root, str) and repo_root.startswith("/"):
+                taken.add(os.path.normpath(os.path.join(repo_root, value)))
+    raw_ignored = reply.get("outsideIgnored")
+    ignored_primaries = (
+        {path for path in raw_ignored if isinstance(path, str) and path in groups}
+        if isinstance(raw_ignored, list)
+        else set()
+    )
+    alias: dict[str, str] = {}
+    ignored: set[str] = set()
+    for primary, members in groups.items():
+        if any(member in taken for member in members):
+            continue
+        shown = next((m for m in members if _literally_under(cwd, m)), members[0])
+        for member in members:
+            alias[member] = shown
+        if primary in ignored_primaries:
+            ignored.add(shown)
+    only = frozenset(alias.values())
+    if not only:
+        return _with_outside_flag(result, incomplete, windowed)
+    if result.get("truncated"):
+        # The git page is already cut at its ceiling; files appended after it
+        # would sit under its "only the first files" footer. They are left
+        # out and flagged instead.
+        return _with_outside_flag(result, True, windowed)
+
+    chain_only = frozenset(path for path in only if _literally_under(cwd, path))
+    chains = (
+        []
+        if rows_truncated or not chain_only
+        else _edit_chains(items, cwd, only=chain_only, alias=alias)
+    )
+    cumulative = await _cumulative_changes(manager, session, chains, deadline=deadline)
+    # Unbounded here: the shared page budget below is the only cut, so a
+    # file is never lost to a second, private budget.
+    fallback = _turn_changes(
+        items,
+        cwd,
+        truncated_rows=rows_truncated,
+        only=only,
+        alias=alias,
+        max_chars=sys.maxsize,
+    )
+    ordered: dict[str, tuple[dict[str, Any], str]] = {}
+    for file in (fallback or {}).get("files", []):
+        if isinstance(file, dict) and isinstance(file.get("path"), str):
+            ordered[file["path"]] = (file, "turn")
+    cumulative_files = cumulative.get("files") if isinstance(cumulative, dict) else None
+    for file in cumulative_files if isinstance(cumulative_files, list) else []:
+        # A cumulative result for a path the server did not ask about (or a
+        # truncated reconstruction that skipped one) never hides a file: the
+        # per-edit entry stays. `truncated` on the reconstruction itself does
+        # not matter once every file has an entry.
+        if (
+            isinstance(file, dict)
+            and isinstance(file.get("path"), str)
+            and file["path"] in chain_only
+        ):
+            ordered[file["path"]] = (file, "cumulative")
+    if not ordered:
+        return _with_outside_flag(result, incomplete, windowed)
+
+    remaining_files = MAX_CHANGES_FILES - len(git_files)
+    # Raw patch budget in UTF-8 bytes, the unit the connector's `maxBytes`
+    # (and so the git page) uses.
+    remaining_bytes = MAX_CHANGES_BYTES - sum(
+        len(file["patch"].encode("utf-8"))
+        for file in git_files
+        if isinstance(file, dict) and isinstance(file.get("patch"), str)
+    )
+    # The budget is spent on the most recently edited files first, so a page
+    # that cannot hold them all drops the files edited longest ago, never the
+    # ones the user just saw change. `candidates` is ordered by each file's
+    # latest edit (oldest first); a group ranks by its newest spelling. The
+    # kept files go back to the display order afterwards.
+    recency: dict[str, int] = {}
+    for index, path in enumerate(candidates):
+        shown = alias.get(path)
+        if shown is not None:
+            recency[shown] = max(recency.get(shown, -1), index)
+    display = {path: index for index, path in enumerate(ordered)}
+    newest_first = sorted(
+        ordered.items(), key=lambda pair: recency.get(pair[0], -1), reverse=True
+    )
+    added: list[dict[str, Any]] = []
+    for path, (file, source) in newest_first:
+        if path in taken:
+            continue
+        patch = file.get("patch") if isinstance(file.get("patch"), str) else ""
+        size = len(patch.encode("utf-8"))
+        if remaining_files <= 0 or size > remaining_bytes:
+            # A smaller file later in the list may still fit.
+            incomplete = True
+            continue
+        remaining_files -= 1
+        remaining_bytes -= size
+        taken.add(path)
+        entry = {**file, "source": source, "outsideRepo": True}
+        if path in ignored:
+            entry["ignored"] = True
+        added.append(entry)
+    # JSON escaping can grow a patch several-fold; the extras must never be
+    # the reason a page that fit on its own is refused with a 502. The base
+    # is measured with the flag set and a margin for `fileCount`'s digits;
+    # each file adds its own encoding plus a separator comma. A base that
+    # does not fit takes no extras at all.
+    base_size = (
+        _encoded_size({**result, "outsideIncomplete": True, "outsideWindowed": True}) + 8
+    )
+    if base_size > MAX_CHANGES_RESPONSE_BYTES:
+        if added:
+            incomplete = True
+        added = []
+    else:
+        sizes = [_encoded_size(file) + 1 for file in added]
+        total = base_size + sum(sizes)
+        while added and total > MAX_CHANGES_RESPONSE_BYTES:
+            added.pop()
+            total -= sizes.pop()
+            incomplete = True
+    if not added:
+        return _with_outside_flag(result, incomplete, windowed)
+    added.sort(key=lambda file: display[file["path"]])
+    merged = {
+        **result,
+        "files": [*git_files, *added],
+        "fileCount": len(git_files) + len(added),
+    }
+    return _with_outside_flag(merged, incomplete, windowed)
 
 
 def _checked_revision(value: str | None, name: str) -> str | None:
@@ -737,25 +1194,45 @@ async def get_session_changes(
         base, head = f"{commit}^", commit
     elif commit:
         raise HTTPException(status_code=422, detail="commit is only valid with scope=commit")
+    deadline = _monotonic() + CHANGES_REQUEST_BUDGET_SECONDS
     session = await _changes_session(session_id, user_id, store, manager)
     change_items, change_rows_truncated, change_paths = await _session_change_rows(
         store, session_id
     )
 
+    # A worktree comparison (All / Own edits: no `head`) also shows the
+    # session's edits outside the repository. A commit view (`scope=commit`,
+    # Pushed commits: `head` set) is a statement about commits and never
+    # carries them.
+    candidates, candidates_incomplete = (
+        _edited_paths(change_items, session.cwd)
+        if scope == "branch" and head is None and _outside_repo_enabled()
+        else ([], False)
+    )
+    diff_params: dict[str, Any] = {
+        "sessionId": session_id,
+        "root": session.cwd,
+        "base": base,
+        "head": head,
+        "maxBytes": MAX_CHANGES_BYTES,
+        "maxFiles": MAX_CHANGES_FILES,
+        "paths": change_paths,
+    }
+    if candidates:
+        diff_params["classifyPaths"] = candidates
+        # Classification runs inside the connector's `git.diff`, after the
+        # diff itself: it gets what is left of this request's budget (the
+        # connector takes at most 5 s of it). An older connector ignores the
+        # key and keeps its own 5 s.
+        diff_params["classifyBudgetSeconds"] = round(
+            max(0.0, deadline - _monotonic() - CLASSIFY_RESERVE_SECONDS), 3
+        )
     try:
         result: Any = await request_connector(
             manager,
             session.connectorId,
             "git.diff",
-            {
-                "sessionId": session_id,
-                "root": session.cwd,
-                "base": base,
-                "head": head,
-                "maxBytes": MAX_CHANGES_BYTES,
-                "maxFiles": MAX_CHANGES_FILES,
-                "paths": change_paths,
-            },
+            diff_params,
             timeout=CHANGES_TIMEOUT_SECONDS,
         )
     except ConnectorServiceError as exc:
@@ -764,6 +1241,12 @@ async def get_session_changes(
 
     if not isinstance(result, dict):
         raise HTTPException(status_code=502, detail="invalid git diff response")
+    # The classification reply is for the server alone: it leaves the payload
+    # here, before any branch, so no path (non-git, commit view, old client)
+    # ever forwards it.
+    outside_reply = {
+        key: result.pop(key) for key in _OUTSIDE_REPLY_KEYS if key in result
+    }
     # A file outside every repository (a memory note, a scratch file) has no
     # branch diff. Its own turn row still carries the patch, so show that
     # instead of the "not a git repository" empty state. A commit scope has
@@ -777,7 +1260,14 @@ async def get_session_changes(
             if change_rows_truncated
             else _edit_chains(change_items, session.cwd)
         )
-        cumulative = await _cumulative_changes(manager, session, chains)
+        # The request budget ships with the outside-repository merge; with it
+        # off the non-Git reconstruction keeps its own 20 s as before M4b.
+        cumulative = await _cumulative_changes(
+            manager,
+            session,
+            chains,
+            deadline=deadline if _outside_repo_enabled() else None,
+        )
         fallback = _turn_changes(
             change_items, session.cwd, truncated_rows=change_rows_truncated
         )
@@ -789,6 +1279,26 @@ async def get_session_changes(
         )
         if merged is not None:
             result = merged
+    elif result.get("isGit") and candidates:
+        try:
+            result = await _with_outside_repo_files(
+                manager,
+                session,
+                result,
+                outside_reply,
+                candidates=candidates,
+                candidates_incomplete=candidates_incomplete,
+                items=change_items,
+                rows_truncated=change_rows_truncated,
+                deadline=deadline,
+            )
+        except Exception:
+            # The merge is an extra on a page that worked without it: any
+            # failure keeps the repository-only page.
+            logger.warning(
+                "merging files outside the repository failed; repository only",
+                exc_info=True,
+            )
     files = result.get("files")
     if isinstance(files, list) and len(files) > MAX_CHANGES_FILES:
         raise HTTPException(status_code=502, detail="git diff response exceeds the file limit")

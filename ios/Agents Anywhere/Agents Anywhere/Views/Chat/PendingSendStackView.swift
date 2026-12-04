@@ -128,7 +128,8 @@ struct PendingSendBubble: View {
         HStack(alignment: .bottom, spacing: 0) {
             Spacer(minLength: CodePageTheme.userBubbleLeadingGutter)
             VStack(alignment: .trailing, spacing: 8) {
-                if !attachments.isEmpty {
+                if item.content.isEmpty, !attachments.isEmpty {
+                    // An attachment-only card is the bubble itself.
                     CodeAttachmentRow(files: attachments,
                                       state: { _ in .complete },
                                       onAttachment: openAttachment,
@@ -148,6 +149,12 @@ struct PendingSendBubble: View {
                             RoundedRectangle(cornerRadius: CodePageTheme.userBubbleCornerRadius,
                                              style: .continuous)
                                 .fill(CodePageTheme.userBubbleFill.resolved(for: colorScheme))
+                        }
+                        // Official queue card: the attachment sits behind the
+                        // text bubble and only a sliver peeks above it
+                        // (pp 2026-12-05) — not a full card stacked on top.
+                        .background(alignment: .top) {
+                            attachmentPeek(attachments)
                         }
                 }
             }
@@ -234,6 +241,47 @@ struct PendingSendBubble: View {
         }
     }
 
+    /// A 9 pt sliver of the queued image, drawn above the text bubble and
+    /// behind its rounded card. The rest of the image stays hidden, matching
+    /// the official queue card (pp 2026-12-05).
+    @ViewBuilder
+    private func attachmentPeek(_ attachments: [ChatMessageAttachment]) -> some View {
+        if !attachments.isEmpty {
+            Group {
+                if let image = peekImage(attachments) {
+                    Image(uiImage: image)
+                        .resizable()
+                        .scaledToFill()
+                } else {
+                    RoundedRectangle(cornerRadius: CodePageTheme.userBubbleCornerRadius,
+                                     style: .continuous)
+                        .fill(CodePageTheme.userBubbleFill.resolved(for: colorScheme))
+                }
+            }
+            .frame(height: 9)
+            .frame(maxWidth: .infinity)
+            .clipped()
+            .clipShape(UnevenRoundedRectangle(
+                topLeadingRadius: CodePageTheme.userBubbleCornerRadius,
+                bottomLeadingRadius: 0,
+                bottomTrailingRadius: 0,
+                topTrailingRadius: CodePageTheme.userBubbleCornerRadius,
+                style: .continuous))
+            .offset(y: -9)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
+    }
+
+    private func peekImage(_ attachments: [ChatMessageAttachment]) -> UIImage? {
+        for attachment in attachments where attachment.content.isImage {
+            if let data = attachment.previewData, let image = UIImage(data: data) {
+                return image
+            }
+        }
+        return nil
+    }
+
     private var accessibilityLabel: String {
         var parts = [String(localized: "等待发送的消息")]
         if !item.content.isEmpty { parts.append(item.content) }
@@ -277,6 +325,8 @@ struct PendingSendStatusCapsule: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             .buttonStyle(.plain)
+            // Fill the capsule so the line spans the column.
+            .frame(maxWidth: .infinity, alignment: .leading)
             // One message has nothing more to show: the capsule is a label.
             .allowsHitTesting(capsule.opensSheet)
             .accessibilityHint(capsule.opensSheet

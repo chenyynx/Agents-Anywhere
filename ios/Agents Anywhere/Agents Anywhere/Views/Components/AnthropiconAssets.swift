@@ -45,11 +45,6 @@ nonisolated enum AnthropiconAssets {
         "anthropicon.caretDown": [size(13, 8), size(15, 8), size(18, 10)],
         "anthropicon.caretRight": [size(8, 13), size(8, 15), size(10, 18)],
         "anthropicon.arrowDown": [size(11, 12), size(12, 13), size(14, 15)],
-        // Official `arrowsOut` (the queued-message menu's 「显示完整消息」):
-        // a horizontal double arrow, 13.88 x 5.77 viewBox at the large preset.
-        "anthropicon.arrowsOut": [size(15, 6), size(17, 7), size(20, 8)],
-        // Official clipboard (the queued copy toast's 「已复制」).
-        "anthropicon.clipboard": [size(11, 16), size(13, 18), size(15, 21)],
         "anthropicon.extendedThinking": [size(14, 14), size(16, 16), size(19, 19)],
         "anthropicon.copy": [size(14, 14), size(16, 16), size(19, 19)],
         "anthropicon.expand": [size(13, 13), size(15, 15), size(18, 18)],

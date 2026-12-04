@@ -42,10 +42,6 @@ nonisolated struct PendingSendCapsule: Equatable {
 
     let count: Int
     let tone: Tone
-    /// The session's agent (Claude / Codex / DSH…), named in the waiting
-    /// status like the composer placeholder. AA is multi-agent; the official
-    /// app's fixed 「Claude」 copy must not be hardcoded here.
-    let agentName: String
 
     /// Several waiting messages open the sheet; one is already fully visible.
     var opensSheet: Bool { count > 1 }
@@ -56,12 +52,8 @@ nonisolated struct PendingSendCapsule: Equatable {
         let reason: String
         switch tone {
         case .offline: reason = String(localized: "您已离线。重新连接后将发送您的消息。")
-        // Official Chat page status label (`queued_message_not_sent`).
-        case .failure: reason = String(localized: "未送达")
-        // Official Chat page status label (`queued_message_status_waiting`),
-        // with AA's chosen agent swapped in for the official fixed 「Claude」.
-        // The sheet's 「%@ 会尽快读取这些消息」 is a separate note.
-        case .waiting: reason = String(localized: "正在等待 \(agentName)")
+        case .failure: reason = String(localized: "消息发送失败")
+        case .waiting: reason = String(localized: "Claude 会尽快读取这些消息")
         }
         guard count > 1 else { return reason }
         return String(localized: "\(count) 条等待中") + " · " + reason
@@ -71,8 +63,7 @@ nonisolated struct PendingSendCapsule: Equatable {
     ///   - count: waiting messages the stack draws.
     ///   - pause: the queue's display pause (`V2SessionModel.queuePauseForDisplay`).
     ///   - isOffline: the send path is down (`V2SessionModel.isSendPathOffline`).
-    static func resolve(count: Int, pause: V2SendQueuePause?, isOffline: Bool,
-                        agentName: String) -> PendingSendCapsule? {
+    static func resolve(count: Int, pause: V2SendQueuePause?, isOffline: Bool) -> PendingSendCapsule? {
         guard count > 0 else { return nil }
         let tone: Tone
         switch pause {
@@ -86,10 +77,7 @@ nonisolated struct PendingSendCapsule: Equatable {
         case .offline?: tone = isOffline ? .offline : .failure
         case nil: tone = isOffline ? .offline : .waiting
         }
-        // One waiting message still gets the official status line: the
-        // official Chat stack always draws `QueuedMessagesLine` above the
-        // composer (pp 2026-12-05: a single queued message showed no line and
-        // looked already sent).
-        return PendingSendCapsule(count: count, tone: tone, agentName: agentName)
+        if tone == .waiting && count == 1 { return nil }
+        return PendingSendCapsule(count: count, tone: tone)
     }
 }

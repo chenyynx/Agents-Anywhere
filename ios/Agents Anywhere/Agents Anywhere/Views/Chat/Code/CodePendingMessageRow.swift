@@ -102,7 +102,7 @@ struct PendingMessageRow: View {
     private var steerStatusText: String? {
         switch steerStatus {
         case .sending: return String(localized: "发送中")
-        case .waiting: return String(localized: "正在等待 \(chat.agentName)")
+        case .waiting: return String(localized: "正在等待 Claude")
         case .heldForNextTurn: return String(localized: "已提交，下一轮送达")
         case nil: return nil
         }

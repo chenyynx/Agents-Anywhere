@@ -43,13 +43,11 @@ struct PendingSendStackView: View {
         let capsule = PendingSendCapsule.resolve(
             count: items.count,
             pause: model.session.queuePauseForDisplay,
-            isOffline: model.session.isSendPathOffline,
-            agentName: model.agentName)
+            isOffline: model.session.isSendPathOffline)
         VStack(alignment: .trailing, spacing: 8) {
             if let newest = items.last {
                 PendingSendBubble(item: newest, model: model,
-                                  onAttachment: onAttachment,
-                                  deckEdges: min(items.count - 1, 2))
+                                  onAttachment: onAttachment)
                     .id(newest.id)
                     .transition(.opacity)
             }
@@ -108,10 +106,6 @@ struct PendingSendBubble: View {
     /// Called after a successful recall (the waiting sheet closes on it so the
     /// restored draft is in view).
     var onRecalled: () -> Void = {}
-    /// How many older waiting cards peek above this one (the official
-    /// `CardDeck`): each is inset 10 pt per side and offset 4 pt up. The
-    /// sheet's list rows pass 0.
-    var deckEdges: Int = 0
 
     @Environment(\.colorScheme) private var colorScheme
     @State private var showsFullMessage = false
@@ -128,8 +122,7 @@ struct PendingSendBubble: View {
         HStack(alignment: .bottom, spacing: 0) {
             Spacer(minLength: CodePageTheme.userBubbleLeadingGutter)
             VStack(alignment: .trailing, spacing: 8) {
-                if item.content.isEmpty, !attachments.isEmpty {
-                    // An attachment-only card is the bubble itself.
+                if !attachments.isEmpty {
                     CodeAttachmentRow(files: attachments,
                                       state: { _ in .complete },
                                       onAttachment: openAttachment,
@@ -150,30 +143,6 @@ struct PendingSendBubble: View {
                                              style: .continuous)
                                 .fill(CodePageTheme.userBubbleFill.resolved(for: colorScheme))
                         }
-                        // Official queue card: the attachment sits behind the
-                        // text bubble and only a sliver peeks above it
-                        // (pp 2026-12-05) — not a full card stacked on top.
-                        .background(alignment: .top) {
-                            attachmentPeek(attachments)
-                        }
-                }
-            }
-            .background(alignment: .top) {
-                // Official `CardDeck`: the older waiting cards sit behind the
-                // newest one, inset 10 pt per side and 4 pt up, so only their
-                // top edge shows (measured on the 2-message capture).
-                if deckEdges > 0 {
-                    ZStack(alignment: .top) {
-                        ForEach(1...deckEdges, id: \.self) { depth in
-                            RoundedRectangle(cornerRadius: CodePageTheme.userBubbleCornerRadius,
-                                             style: .continuous)
-                                .fill(CodePageTheme.userBubbleFill.resolved(for: colorScheme))
-                                .padding(.horizontal, CGFloat(depth) * 10)
-                                .offset(y: -CGFloat(depth) * 4)
-                        }
-                    }
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
                 }
             }
             .contentShape(.contextMenuPreview,
@@ -205,28 +174,22 @@ struct PendingSendBubble: View {
             Button {
                 showsFullMessage = true
             } label: {
-                Label { Text(String(localized: "显示完整消息")) } icon: {
-                    PendingMenuIcon(name: "anthropicon.arrowsOut")
-                }
+                Label(String(localized: "显示完整消息"), menuSymbol: "anthropicon.expand")
             }
         }
         Button {
             recall()
         } label: {
-            Label { Text(String(localized: "撤回发送")) } icon: {
-                PendingMenuIcon(name: "anthropicon.x")
-            }
+            Label(String(localized: "撤回发送"), menuSymbol: "anthropicon.edit")
         }
         if !item.content.isEmpty {
             Button {
                 UIPasteboard.general.string = item.content
-                if !BottomToastCenter.shared.post(.copied, host: toastHost) {
+                if !BottomToastCenter.shared.post(.messageCopied, host: toastHost) {
                     copyTick += 1
                 }
             } label: {
-                Label { Text(String(localized: "复制")) } icon: {
-                    PendingMenuIcon(name: "anthropicon.copy")
-                }
+                Label(String(localized: "复制"), menuSymbol: "anthropicon.copy")
             }
         }
     }
@@ -247,47 +210,6 @@ struct PendingSendBubble: View {
         }
     }
 
-    /// A 9 pt sliver of the queued image, drawn above the text bubble and
-    /// behind its rounded card. The rest of the image stays hidden, matching
-    /// the official queue card (pp 2026-12-05).
-    @ViewBuilder
-    private func attachmentPeek(_ attachments: [ChatMessageAttachment]) -> some View {
-        if !attachments.isEmpty {
-            Group {
-                if let image = peekImage(attachments) {
-                    Image(uiImage: image)
-                        .resizable()
-                        .scaledToFill()
-                } else {
-                    RoundedRectangle(cornerRadius: CodePageTheme.userBubbleCornerRadius,
-                                     style: .continuous)
-                        .fill(CodePageTheme.userBubbleFill.resolved(for: colorScheme))
-                }
-            }
-            .frame(height: 9)
-            .frame(maxWidth: .infinity)
-            .clipped()
-            .clipShape(UnevenRoundedRectangle(
-                topLeadingRadius: CodePageTheme.userBubbleCornerRadius,
-                bottomLeadingRadius: 0,
-                bottomTrailingRadius: 0,
-                topTrailingRadius: CodePageTheme.userBubbleCornerRadius,
-                style: .continuous))
-            .offset(y: -9)
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
-        }
-    }
-
-    private func peekImage(_ attachments: [ChatMessageAttachment]) -> UIImage? {
-        for attachment in attachments where attachment.content.isImage {
-            if let data = attachment.previewData, let image = UIImage(data: data) {
-                return image
-            }
-        }
-        return nil
-    }
-
     private var accessibilityLabel: String {
         var parts = [String(localized: "等待发送的消息")]
         if !item.content.isEmpty { parts.append(item.content) }
@@ -298,18 +220,17 @@ struct PendingSendBubble: View {
     }
 }
 
-/// The official Chat line (`QueuedMessagesLine`): a full-width, flat
-/// `userBubbleFill` capsule with centred 13 pt text, not the small floating
-/// `PillChrome` the Code page uses (pp 2026-12-05). The retry keeps a 44 pt
-/// hit area that reaches outside the capsule, so offering it never grows the
-/// capsule.
+/// The status line under the pending bubble, in the shared official
+/// `PillChrome` (fill + 1 px hairline + soft shadow) at its 33 pt visual
+/// height inside a 44 pt row. The retry keeps a 44 pt hit area that reaches
+/// outside the capsule, so offering it never grows the capsule.
 struct PendingSendStatusCapsule: View {
     let capsule: PendingSendCapsule
     let onOpen: () -> Void
     let onRetry: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
-    @ScaledMetric(relativeTo: .body) private var retrySize: CGFloat = 13
+    @ScaledMetric(relativeTo: .body) private var retrySize: CGFloat = 15
 
     /// How far the retry's hit area reaches above and below its ~21 pt line
     /// so it is ~44 pt tall (past the 33 pt capsule, inside the 44 pt row).
@@ -319,20 +240,13 @@ struct PendingSendStatusCapsule: View {
         HStack(spacing: 8) {
             Button(action: onOpen) {
                 Text(verbatim: capsule.text)
-                    // Official Chat page line: 13 pt inside the compact
-                    // 24 pt capsule, not the 15/33 Code-page pill.
-                    .font(.custom(CodePageTheme.sansFontName, size: 13, relativeTo: .footnote))
+                    .font(.custom(CodePageTheme.sansFontName, size: 15, relativeTo: .body))
                     .fontWeight(CodePageTheme.toolRowFontWeight)
                     .foregroundStyle(AppTheme.composerControlGlyph(colorScheme))
                     .lineLimit(1)
                     .truncationMode(.tail)
-                    // The official line is full-width with the text starting
-                    // at its leading padding, not centred and not trailing.
-                    .frame(maxWidth: .infinity, alignment: .leading)
             }
             .buttonStyle(.plain)
-            // Fill the capsule so the line spans the column.
-            .frame(maxWidth: .infinity, alignment: .leading)
             // One message has nothing more to show: the capsule is a label.
             .allowsHitTesting(capsule.opensSheet)
             .accessibilityHint(capsule.opensSheet
@@ -355,9 +269,9 @@ struct PendingSendStatusCapsule: View {
                 .accessibilityIdentifier("chat.pending.retry")
             }
         }
-        // The official Chat line is a 24 pt capsule in a 44 pt row; the fill
-        // is the waiting bubble's own token.
-        .pillChrome(minHeight: 24, fill: CodePageTheme.userBubbleFill.resolved(for: colorScheme))
+        // The design's token table paints the waiting capsule with the same
+        // fill as the bubble above it.
+        .pillChrome(fill: CodePageTheme.userBubbleFill.resolved(for: colorScheme))
         .frame(minHeight: 44)
     }
 }
@@ -383,19 +297,10 @@ struct PendingSendWaitingSheet: View {
             ScrollView {
                 VStack(alignment: .trailing, spacing: 8) {
                     ForEach(items) { item in
-                        // The official sheet puts `QueuedMessageStatusLabel`
-                        // under every bubble, not once at the top.
-                        VStack(spacing: 8) {
-                            PendingSendBubble(item: item, model: model,
-                                              toastHost: Self.toastHost,
-                                              onAttachment: onAttachment,
-                                              onRecalled: { dismiss() })
-                                .frame(maxWidth: .infinity, alignment: .trailing)
-                            if let status = rowStatusText {
-                                PendingSendRowStatus(text: status)
-                            }
-                        }
-                        .frame(maxWidth: .infinity)
+                        PendingSendBubble(item: item, model: model,
+                                          toastHost: Self.toastHost,
+                                          onAttachment: onAttachment,
+                                          onRecalled: { dismiss() })
                     }
                 }
                 .padding(.horizontal, CodePageTheme.userBubbleHorizontalPadding)
@@ -415,7 +320,7 @@ struct PendingSendWaitingSheet: View {
                             .font(Font(MarkdownFontFactory.font(name: CodePageTheme.sansFontName, size: titleSize,
                                                                 weight: CodePageTheme.markdownHeadingWeight)))
                             .foregroundStyle(AppTheme.composerControlGlyph(colorScheme))
-                        Text(String(localized: "\(model.agentName) 会尽快读取这些消息"))
+                        Text(String(localized: "Claude 会尽快读取这些消息"))
                             .font(.custom(CodePageTheme.sansFontName, size: 13, relativeTo: .footnote))
                             .foregroundStyle(CodePageTheme.text400Color.resolved(for: colorScheme))
                     }
@@ -425,56 +330,9 @@ struct PendingSendWaitingSheet: View {
         }
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
-        // The official sheet is the same warm page surface as the chat, not
-        // the system glass the old AA sheets use (pp 2026-12-05).
-        .presentationBackground(Color(uiColor: CodePageTheme.pageBackgroundUIColor))
-        .toolbarBackground(Color(uiColor: CodePageTheme.pageBackgroundUIColor), for: .navigationBar)
-        .toolbarBackground(.visible, for: .navigationBar)
         .onChange(of: items.isEmpty) { _, empty in
             if empty { dismiss() }
         }
-    }
-
-    /// The official row label (`QueuedMessageStatusLabel`): one status under
-    /// every waiting bubble. `resolve(count: 1)` gives the bare reason.
-    private var rowStatusText: String? {
-        PendingSendCapsule.resolve(
-            count: 1,
-            pause: model.session.queuePauseForDisplay,
-            isOffline: model.session.isSendPathOffline,
-            agentName: model.agentName
-        )?.text
-    }
-}
-
-/// One menu glyph in the same 19 pt slot as the copy button's artwork.
-/// `MenuArtwork` uses each asset's intrinsic extent, so the 13 pt X and the
-/// 20x8 double arrow read smaller than the 19 pt copy icon (pp 2026-12-05).
-private struct PendingMenuIcon: View {
-    let name: String
-    var side: CGFloat = 19
-
-    var body: some View {
-        Image(name)
-            .renderingMode(.template)
-            .resizable()
-            .scaledToFit()
-            .frame(width: side, height: side)
-    }
-}
-
-/// One centred status line under a waiting bubble in the sheet.
-private struct PendingSendRowStatus: View {
-    let text: String
-    @Environment(\.colorScheme) private var colorScheme
-
-    var body: some View {
-        Text(verbatim: text)
-            .font(.custom(CodePageTheme.sansFontName, size: 13, relativeTo: .footnote))
-            .fontWeight(CodePageTheme.toolRowFontWeight)
-            .foregroundStyle(CodePageTheme.text400Color.resolved(for: colorScheme))
-            .multilineTextAlignment(.center)
-            .frame(maxWidth: .infinity)
     }
 }
 
@@ -502,8 +360,5 @@ struct PendingSendFullMessageSheet: View {
         }
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
-        .presentationBackground(Color(uiColor: CodePageTheme.pageBackgroundUIColor))
-        .toolbarBackground(Color(uiColor: CodePageTheme.pageBackgroundUIColor), for: .navigationBar)
-        .toolbarBackground(.visible, for: .navigationBar)
     }
 }

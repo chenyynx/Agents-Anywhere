@@ -10,9 +10,6 @@ import Foundation
 nonisolated enum BottomToastKind: Equatable, Sendable {
     /// A message's copy action (turn action bar / TextKit actions row).
     case messageCopied
-    /// A queued message's copy action. The official Chat page shows the short
-    /// 「已复制」 here, not 「已复制消息」 (pp 2026-12-05).
-    case copied
     /// The session menu's "复制会话 ID".
     case sessionIDCopied
     /// A command or a model switch succeeded (the former top
@@ -25,7 +22,7 @@ nonisolated enum BottomToastKind: Equatable, Sendable {
     /// Whether the toast carries producer copy rather than a fixed phrase.
     var carriesText: Bool {
         switch self {
-        case .messageCopied, .copied, .sessionIDCopied: false
+        case .messageCopied, .sessionIDCopied: false
         case .commandSucceeded, .notice: true
         }
     }

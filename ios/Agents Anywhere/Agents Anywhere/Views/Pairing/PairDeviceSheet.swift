@@ -35,7 +35,17 @@ struct PairDeviceSheet: View {
         .frame(maxWidth: .infinity)
         .navigationTitle(title(for: step))
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar { SheetCloseToolbar(disabled: isWorking) { dismiss() } }
+        // The system back glyph is ~19 pt tall; the official sheet back is the
+        // 14 pt chevron (7.3 x 12.7 pt ink), so pushed pages draw their own.
+        .navigationBarBackButtonHidden(!path.isEmpty)
+        .toolbar {
+            if !path.isEmpty {
+                ToolbarItem(placement: .topBarLeading) {
+                    SheetBackButton { path.removeLast() }
+                }
+            }
+            SheetCloseToolbar(disabled: isWorking) { dismiss() }
+        }
         .onAppear {
             if step == .token, let credential {
                 appState.nativeChatServices?.agentSetup.watch(credential.connector)

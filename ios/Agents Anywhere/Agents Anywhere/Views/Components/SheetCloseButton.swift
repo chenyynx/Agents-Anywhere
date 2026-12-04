@@ -1,17 +1,38 @@
 import SwiftUI
 
 struct SheetCloseButton: View {
+    @Environment(\.colorScheme) private var colorScheme
     let action: () -> Void
 
     var body: some View {
         Button(role: .close, action: action) {
-            // The sheet X is Anthropicon artwork now, like the notice
-            // redesign's other icons (it used to resolve to the Lucide aa-X
-            // through `AppSymbolAssets`).
-            AnthropiconView(name: "anthropicon.x", size: .large)
+            // The official toolbar X measures 14x14 pt and uses text300
+            // (#383835), the same ink as the drawer's hamburger — not the
+            // 13 pt `anthropicon.x` preset in primary black (pp 2026-12-05).
+            Image("anthropicon.x")
+                .resizable()
+                .scaledToFit()
+                .frame(width: 14, height: 14)
+                .foregroundStyle(AppTheme.text300(colorScheme))
         }
         .accessibilityLabel(Text(String(localized: "Close")))
         .keyboardShortcut(.cancelAction)
+    }
+}
+
+/// The official sheet back chevron measures 7.3 x 12.7 pt — a 14 pt
+/// `chevron.left`, not the system back item's larger glyph. Pages that hide
+/// the system back (to match it) use this button instead.
+struct SheetBackButton: View {
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "chevron.left")
+                .font(.system(size: 14, weight: .regular))
+                .foregroundStyle(.primary)
+        }
+        .accessibilityLabel(Text(String(localized: "Back")))
     }
 }
 

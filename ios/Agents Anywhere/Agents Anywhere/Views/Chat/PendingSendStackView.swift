@@ -205,13 +205,17 @@ struct PendingSendBubble: View {
             Button {
                 showsFullMessage = true
             } label: {
-                Label(String(localized: "显示完整消息"), menuSymbol: "anthropicon.arrowsOut")
+                Label { Text(String(localized: "显示完整消息")) } icon: {
+                    PendingMenuIcon(name: "anthropicon.arrowsOut")
+                }
             }
         }
         Button {
             recall()
         } label: {
-            Label(String(localized: "撤回发送"), menuSymbol: "anthropicon.x")
+            Label { Text(String(localized: "撤回发送")) } icon: {
+                PendingMenuIcon(name: "anthropicon.x")
+            }
         }
         if !item.content.isEmpty {
             Button {
@@ -220,7 +224,9 @@ struct PendingSendBubble: View {
                     copyTick += 1
                 }
             } label: {
-                Label(String(localized: "复制"), menuSymbol: "anthropicon.copy")
+                Label { Text(String(localized: "复制")) } icon: {
+                    PendingMenuIcon(name: "anthropicon.copy")
+                }
             }
         }
     }
@@ -438,6 +444,22 @@ struct PendingSendWaitingSheet: View {
             isOffline: model.session.isSendPathOffline,
             agentName: model.agentName
         )?.text
+    }
+}
+
+/// One menu glyph in the same 19 pt slot as the copy button's artwork.
+/// `MenuArtwork` uses each asset's intrinsic extent, so the 13 pt X and the
+/// 20x8 double arrow read smaller than the 19 pt copy icon (pp 2026-12-05).
+private struct PendingMenuIcon: View {
+    let name: String
+    var side: CGFloat = 19
+
+    var body: some View {
+        Image(name)
+            .renderingMode(.template)
+            .resizable()
+            .scaledToFit()
+            .frame(width: side, height: side)
     }
 }
 

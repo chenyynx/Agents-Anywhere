@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import ClientCore
 
@@ -17,5 +18,15 @@ import Testing
         #expect(ComposerReplacementKind.controlledElsewhere.offersTakeover)
         #expect(!ComposerReplacementKind.archived.offersTakeover)
         #expect(!ComposerReplacementKind.readOnly.offersTakeover)
+    }
+
+    @Test func theReadOnlyBarSwitchDefaultsOnAndCanBeTurnedOff() {
+        // A developer machine may carry the key; the default is what is under
+        // test here.
+        UserDefaults.standard.removeObject(forKey: ReadOnlyReplacementBarSettings.defaultsKey)
+        #expect(ReadOnlyReplacementBarSettings.isEnabled)
+        ReadOnlyReplacementBarSettings.override = false
+        defer { ReadOnlyReplacementBarSettings.override = nil }
+        #expect(!ReadOnlyReplacementBarSettings.isEnabled)
     }
 }

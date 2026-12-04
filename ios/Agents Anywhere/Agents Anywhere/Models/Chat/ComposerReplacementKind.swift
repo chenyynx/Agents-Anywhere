@@ -1,5 +1,23 @@
 import Foundation
 
+/// Kill switch for the read-only composer replacement bar (notice redesign
+/// v1 §⑤). OFF restores the pre-redesign composer in every case, including the
+/// archived stand-in and a session driven elsewhere; the takeover request then
+/// has no bar to start from, exactly as the switch promises a full rollback.
+/// `defaults write <bundle> ReadOnlyReplacementBar.enabled -bool NO` turns it
+/// off; the takeover switch in AddToChatSheet stays reachable either way.
+nonisolated enum ReadOnlyReplacementBarSettings {
+    static let defaultsKey = "ReadOnlyReplacementBar.enabled"
+
+    /// Test override; nil means "read the defaults key".
+    nonisolated(unsafe) static var override: Bool?
+
+    static var isEnabled: Bool {
+        if let override { return override }
+        return UserDefaults.standard.object(forKey: defaultsKey) as? Bool ?? true
+    }
+}
+
 /// Why the composer is replaced by a read-only bar (notice redesign v1 §⑤).
 /// Pure so the order is testable: archived beats "controlled elsewhere",
 /// which beats a plain read-only session.

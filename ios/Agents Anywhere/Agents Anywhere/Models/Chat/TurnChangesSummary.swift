@@ -16,6 +16,11 @@ nonisolated struct TurnDiffStat: Equatable, Sendable {
     let removed: Int
     let fileCount: Int
     let uncountedFiles: Int
+    /// The turn these numbers summarize. The Changes sheet opened from the
+    /// band reads "本轮编辑" for exactly this turn, so the page never shows
+    /// a different turn than the band did (a background agent's late child
+    /// rows can make an older turn the server's newest).
+    var turnId: V2TurnID? = nil
 
     var hasCounts: Bool { added > 0 || removed > 0 }
     /// False when at least one file-changing call could not be counted; the
@@ -179,7 +184,8 @@ nonisolated enum TurnChangesSummary {
             guard !files.isEmpty else { return nil }
             let result = TurnDiffStat(added: added, removed: removed,
                                       fileCount: files.count,
-                                      uncountedFiles: uncounted)
+                                      uncountedFiles: uncounted,
+                                      turnId: target)
             if result.isComplete && !result.hasCounts { return nil }
             return result
         }

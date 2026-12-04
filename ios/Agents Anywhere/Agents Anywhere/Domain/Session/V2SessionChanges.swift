@@ -16,9 +16,18 @@ nonisolated struct V2SessionChanges: Decodable, Hashable {
     /// `cumulative` / `turn` when the server rebuilt a non-git session's diff
     /// from its file-change rows (PR #50); nil for a git diff.
     var source: String?
-    /// `commit` for a single-commit diff (`scope=commit`), otherwise nil.
+    /// `commit` for a single-commit diff (`scope=commit`), `turn` for one
+    /// turn's own edits (`scope=turn`), otherwise nil.
     var scope: String?
     var commit: String?
+    /// The turn a `scope=turn` page shows (`source.turnId`); nil when the
+    /// session has no turn with file changes.
+    var turn: String?
+    /// M4b part 1: the files merged from outside the repository may be
+    /// incomplete (`outsideIncomplete`), or the session has more file-change
+    /// rows than the server reads (`outsideWindowed`). Absent means false.
+    var outsideIncomplete: Bool?
+    var outsideWindowed: Bool?
 
     var added: Int { files.reduce(0) { $0 + $1.added } }
     var removed: Int { files.reduce(0) { $0 + $1.removed } }
@@ -34,6 +43,15 @@ nonisolated struct V2FileDiff: Decodable, Hashable, Identifiable {
     let binary: Bool
     let patch: String
     let truncated: Bool
+    /// `cumulative` / `turn` for an entry rebuilt from the session's own
+    /// edits instead of read from git (M4b); nil for a git file.
+    var source: String?
+    /// The entry does not come from the repository's `git diff`.
+    var outsideRepo: Bool?
+    /// Inside the repository's tree but hidden by `.gitignore`; such an
+    /// entry also carries `outsideRepo`, and must not be labelled as
+    /// outside the repository.
+    var ignored: Bool?
 
     var id: String { path }
     var isRenamed: Bool { status == "renamed" }
@@ -49,6 +67,7 @@ nonisolated struct V2SessionChangesQuery: Hashable {
     var base: String?
     var head: String?
     var commit: String?
+    var turn: String?
 
     static let branchDefault = V2SessionChangesQuery()
 
@@ -60,11 +79,17 @@ nonisolated struct V2SessionChangesQuery: Hashable {
         V2SessionChangesQuery(scope: "commit", commit: sha)
     }
 
+    /// One turn's own edits; nil asks the server for the newest turn.
+    static func turn(_ id: String?) -> Self {
+        V2SessionChangesQuery(scope: "turn", turn: id)
+    }
+
     var queryItems: [URLQueryItem] {
         var items = [URLQueryItem(name: "scope", value: scope)]
         if let base, !base.isEmpty { items.append(URLQueryItem(name: "base", value: base)) }
         if let head, !head.isEmpty { items.append(URLQueryItem(name: "head", value: head)) }
         if let commit, !commit.isEmpty { items.append(URLQueryItem(name: "commit", value: commit)) }
+        if let turn, !turn.isEmpty { items.append(URLQueryItem(name: "turn", value: turn)) }
         return items
     }
 }
@@ -96,6 +121,20 @@ nonisolated struct V2SessionChangeScopes: Decodable, Hashable {
         var id: String { sha }
     }
 
+    /// A turn with file changes, for the "本轮编辑" scope (M4b part 2). The
+    /// server reads it from its own timeline, so it is there even when the
+    /// connector predates `git.scopes`.
+    nonisolated struct Turn: Decodable, Hashable, Identifiable {
+        /// The Runtime turn id (`source.turnId`), sent back verbatim.
+        let id: String
+        let fileCount: Int
+        let startedAt: String?
+        let endedAt: String?
+        /// Some of this turn's older rows may lie beyond the server's row
+        /// window (the server sets it whenever it cannot prove otherwise).
+        let partial: Bool?
+    }
+
     let supported: Bool
     var isGit: Bool = false
     var branch: String?
@@ -104,6 +143,10 @@ nonisolated struct V2SessionChangeScopes: Decodable, Hashable {
     var options: [Option] = []
     var commits: [Commit] = []
     var commitsTruncated: Bool = false
+    /// The server understands `scope=turn`; `turns` is newest first.
+    var turnScope: Bool = false
+    var turns: [Turn] = []
+    var turnsTruncated: Bool = false
 
     static let unsupported = V2SessionChangeScopes(supported: false)
 
@@ -111,6 +154,7 @@ nonisolated struct V2SessionChangeScopes: Decodable, Hashable {
 
     private enum CodingKeys: String, CodingKey {
         case supported, isGit, branch, upstream, baseRef, options, commits, commitsTruncated
+        case turnScope, turns, turnsTruncated
     }
 
     init(from decoder: Decoder) throws {
@@ -127,11 +171,19 @@ nonisolated struct V2SessionChangeScopes: Decodable, Hashable {
         commits = (try? c.decodeIfPresent([Lossy<Commit>].self, forKey: .commits))?
             .compactMap(\.value) ?? []
         commitsTruncated = try c.decodeIfPresent(Bool.self, forKey: .commitsTruncated) ?? false
+        turnScope = (try? c.decodeIfPresent(Bool.self, forKey: .turnScope)) ?? false
+        turns = (try? c.decodeIfPresent([Lossy<Turn>].self, forKey: .turns))?
+            .compactMap(\.value) ?? []
+        turnsTruncated = (try? c.decodeIfPresent(Bool.self, forKey: .turnsTruncated)) ?? false
     }
+
+    /// Whether the "本轮编辑" item can be offered: a server without
+    /// `scope=turn` sends neither key.
+    var offersTurns: Bool { turnScope && !turns.isEmpty }
 
     /// The menu is worth drawing only when it offers a real choice.
     var offersChoice: Bool {
-        supported && isGit && (options.count > 1 || !commits.isEmpty)
+        (supported && isGit && (options.count > 1 || !commits.isEmpty)) || offersTurns
     }
 
     func option(_ id: String) -> Option? { options.first { $0.id == id } }
@@ -152,6 +204,13 @@ nonisolated struct V2SessionChangesResponse: Decodable, Hashable {
     let ok: Bool
     let result: V2SessionChanges?
     let error: V2RuntimeError?
+}
+
+/// A `scope=turn` read for a turn the server no longer holds in its window.
+nonisolated struct SessionTurnChangesGone: LocalizedError {
+    var errorDescription: String? {
+        String(localized: "这一轮的编辑已不在最近的记录里。")
+    }
 }
 
 nonisolated struct SessionChangesUnavailable: LocalizedError {

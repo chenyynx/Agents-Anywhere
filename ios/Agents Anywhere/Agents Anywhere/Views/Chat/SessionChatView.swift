@@ -93,7 +93,10 @@ struct SessionChatView: View, Equatable {
     private let fileService: V2WorkspaceFilesService
     private let detailService: V2SessionDetailService
     private enum SessionSheet: Identifiable {
-        case notices, details, files, contextUsage, outline, changes
+        case notices, details, files, contextUsage, outline
+        /// The Changes sheet; `turnId` is the turn the end-of-turn band
+        /// summarized, which its "本轮编辑" item then reads.
+        case changes(turnId: V2TurnID?)
         /// The hidden animation lab, opened by the composer's `/1013`.
         case animationLab
         /// The SubAgent panel: the anchor card id plus its entry point. The
@@ -582,7 +585,7 @@ struct SessionChatView: View, Equatable {
     @ViewBuilder private func turnSummaryBand(_ stat: TurnDiffStat?) -> some View {
         if !showsQuestionCard, let stat {
             Button {
-                sheet = .changes
+                sheet = .changes(turnId: stat.turnId)
             } label: {
                 TurnSummaryBand(stat: stat)
             }
@@ -676,7 +679,7 @@ struct SessionChatView: View, Equatable {
         case .details: SessionDetailsSheet(chat: model, service: detailService)
         case .contextUsage: ContextUsageSheet(chat: model, sessionID: session.id)
         case .outline: ConversationOutlineSheet(chat: model, jump: outlineJump)
-        case .changes: SessionChangesSheet(chat: model)
+        case .changes(let turnId): SessionChangesSheet(chat: model, turnId: turnId)
         case .animationLab: AnimationLabView()
         case .subagents(let cardID, let fromCapsule):
             SubAgentPanelSheet(chat: model, deviceName: deviceName, fallbackRuntimeName: fallbackRuntimeName,

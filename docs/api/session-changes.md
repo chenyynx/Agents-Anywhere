@@ -33,7 +33,10 @@ Claude 历史回放从 transcript 的 `toolUseResult.structuredPatch` / `type`
 
 查询参数：
 
-- `scope=branch`（默认）或 `scope=commit`（M4a，见下节）
+- `scope=branch`（默认）、`scope=commit`（M4a，见下节）或 `scope=turn`
+  （M4b 第二部分，见「本轮编辑」）
+- `turn`（可选，仅 `scope=turn`；回合 id，即 timeline 行的 `source.turnId`，
+  最长 256 字符；缺省时取最近一个有文件改动的回合）
 - `base`（可选，revision；缺省时 connector 优先取集成分支 `origin/core`，
   其次 `origin/main`/`origin/master` 的 merge-base；这些分支都不存在时回退
   到上游分支，最后取 `HEAD`。只要存在上述集成分支，分支已 push、upstream
@@ -194,15 +197,17 @@ Claude 历史回放从 transcript 的 `toolUseResult.structuredPatch` / `type`
    - `outsideRepo: true` 的含义是「这一项不来自仓库的 `git diff`」，并入项都带
      （保持与第一部分既定契约兼容）。真正在仓库外的文件只带它；在仓库目录里、
      被 `.gitignore` 忽略的文件（`.env`、被忽略的 `dist/`）**另带**
-     `ignored: true`。iOS 第二部分做标识时：有 `ignored` 显示「被忽略的文件」
-     之类，没有才显示「仓库外」，不要只看 `outsideRepo` 就写「仓库外」。
+     `ignored: true`。iOS（第二部分起）在文件名下用次要文字标识：有 `ignored`
+     显示「被 .gitignore 忽略的文件」，没有才显示「仓库外」，不只看
+     `outsideRepo` 就写「仓库外」。
      嵌套仓库（子模块、仓库里的另一个签出）里的文件不带 `ignored`，它们确实属于
      另一个仓库。
    - 被忽略的文件默认**不隐藏**，包括 `.env*`、`*.pem`、`*.key` 这类可能含
      密钥的文件：它们是本会话自己编辑的，编辑内容（Edit 的 old/new、Write 的
      正文）已经在聊天 timeline 里显示过，页面新增的主要是累计重建读出的 3 行
-     上下文。是否默认隐藏或折叠这类文件是**待定的产品决定**，留给 iOS 第二部分
-     （有 `ignored` 字段即可在客户端决定，server 不必改）。
+     上下文。是否默认隐藏或折叠这类文件仍是**待定的产品决定**；iOS 第二部分
+     只加了上面的标识，照常展开（有 `ignored` 字段即可在客户端决定，server
+     不必改）。
    - git 文件不带这些字段；payload 级字段不变（`isGit: true`、`root`/`base`
      是仓库的，**没有** payload 级 `source`，因此 scope 菜单照常显示）。去重按
      绝对路径：git 文件的 `root` + 相对路径（以及 `oldPath`）先占位，同一文件
@@ -238,10 +243,12 @@ Claude 历史回放从 transcript 的 `toolUseResult.structuredPatch` / `type`
      两个都带。
    累计重建自己的 `truncated`（10 秒期限或字节上限）不再传染：没重建的文件
    已由拼接补齐，只有最终确实没放进页面的文件才算不完整。
-   iOS 第二部分文案建议：`outsideIncomplete` →「部分仓库外的改动可能未列出」
-   （用「可能」：它不保证确有文件缺失，不要写成「有文件未列出」）；
-   `outsideWindowed`（且没有 `outsideIncomplete`）→ 不打扰，或在列表末尾用
-   次要文字「更早的仓库外改动可能未列出」；不要让长会话常驻一条警告。
+   iOS 第二部分已按此展示：`outsideIncomplete` → 列表末尾 footnote「部分仓库外
+   的改动可能未列出。」（git 无差异、列表为空时，同一句显示在空页文案下方：
+   仓库外部分一个都没并入时恰恰最需要提示；`outsideWindowed` 同理）（用「可能」：它不保证确有文件缺失，不写成「有文件未
+   列出」）；`outsideWindowed`（且没有 `outsideIncomplete`）→ 列表末尾更淡的
+   caption「更早的仓库外改动可能未列出。」，不弹提示、不放顶部，长会话不会常驻
+   一条警告。
 6. 时间预算。iOS `APIClient` 的 `timeoutIntervalForRequest` 是 30 秒，而这个
    接口在页面算完之前不发任何字节。server 从收到请求开始计 25 秒预算：
    - connector 的分类在 `git.diff` 内、diff 算完之后进行，只用
@@ -265,10 +272,10 @@ Claude 历史回放从 transcript 的 `toolUseResult.structuredPatch` / `type`
 把它们取走。旧 iOS 客户端的 `V2FileDiff`/`V2SessionChanges` 是合成的
 `Decodable`，未知字段（`source`、`outsideRepo`、`ignored`、`outsideIncomplete`、
 `outsideWindowed`）被忽略，`files` 结构不变，按路径作 id；它会把这些文件当普通
-文件显示（绝对路径），也看不到两个标志。区分「仓库外」「被忽略」标识和「可能
-不完整」的文案需要 iOS 改动（放在第二部分或后续 UI 改动里）；`sourceNote`
-「显示本分支的提交和尚未提交的编辑」对并入部分也不准确（并入部分的基准是整个
-会话，或 501 行窗口），同样留给 iOS。
+文件显示（绝对路径），也看不到两个标志。新 iOS（第二部分）解码这些字段，显示
+「仓库外」/「被 .gitignore 忽略的文件」标识和上面两条「可能未列出」文字；
+`sourceNote`「显示本分支的提交和尚未提交的编辑」对并入部分仍不准确（并入部分
+的基准是整个会话，或 501 行窗口），未改，留给后续 UI 改动。
 
 开关：`AGENT_SERVER_CHANGES_OUTSIDE_REPO=0`（或 `false`/`no`/`off`）关闭整个
 M4b 第一部分，此时 Git 页和非 Git 页都与改前一致：不发 `classifyPaths` /
@@ -282,7 +289,7 @@ M4b 第一部分，此时 Git 页和非 Git 页都与改前一致：不发 `clas
 
 仍会出现「胶囊有数、页面没有/不一致」的情况（已知、不在本部分修）：仓库内
 改了又改回去的文件（净变化为零，git 无差异，显示它反而错）；集成分支上已
-提交的编辑（`base=HEAD` 是该视图的定义，第二部分的「本轮回合」scope 解决）；
+提交的编辑（`base=HEAD` 是该视图的定义；第二部分的「本轮编辑」scope 可以看到）；
 只做过 Write 覆盖的仓库外文件（没有改前内容，无法给出 diff）；符号链接环等
 无法解析的路径；`content.path` 与 `changes[]` 指向不同文件的行（第 1 条）；
 旧 connector 或开关关闭；页面已满或窗口截断时（现在有 `outsideIncomplete` /
@@ -356,11 +363,132 @@ sha 回传，`upstream` 名字只用于显示（分支名可含 `+`、`#`、中�
 connector 再校验一次。
 
 降级：旧 connector 报 `unsupported connector method` 时 scopes 返回
-`{supported:false}`；旧 server 对 scopes 回 404，iOS 同样当作不支持；两种
-情况下 iOS 隐藏菜单，保留原来的 branch 视图。非 Git 会话（`source`
-为 cumulative/turn）不显示菜单。M4b 第一部分（仓库外文件并入）已完成，见
-「仓库外的文件」；第二部分（菜单里的「本轮回合」scope）尚未做。iOS 在某个
-scope 读取失败时仍保留标题菜单，失败页另有“回到全部变更”；scopes 首次读取失败时，失败页的重试会重新拉菜单。
+`{supported:false}`（新 server 另带下节的回合字段）；旧 server 对 scopes 回
+404，iOS 同样当作不支持；两种情况下若没有可用回合，iOS 隐藏菜单，保留原来的
+branch 视图。非 Git 会话（`source` 为 cumulative/turn）没有 git 选项；有可用
+回合时菜单只列「全部变更」和回合（见下节），否则不显示菜单。M4b 第一部分
+（仓库外文件并入）见「仓库外的文件」，第二部分（「本轮编辑」）见下节。iOS 在
+某个 scope 读取失败时仍保留标题菜单，失败页另有“回到全部变更”；scopes 首次
+读取失败时，失败页的重试会重新拉菜单。
+
+### 本轮编辑（`scope=turn`，M4b 第二部分）
+
+菜单项「本轮编辑」（文案 2026-12-04 定）：某一回合里会话自己编辑过的文件，
+仓库内外都算；diff 是该回合 `file_change` 行的拼接（与非 Git 页的逐次编辑
+回退同一套 `_turn_changes`），所以只显示这一轮的改动，不受之后的回合或用户
+手改影响（与 `ownEdits`/`all` 读工作区现状正相反）。
+
+**回合的界定**：timeline 行的 `source.turnId`（connector 在每一行上声明的
+Runtime 回合 id）。这正是回合胶囊（iOS `TurnChangesSummary`）分组
+`file_change` 行用的字段。打开这页的胶囊会把它概括的回合 id 带进页面，
+「本轮编辑」请求的就是这个回合（见下文 iOS 交互），所以两者是同一个回合。没有
+用「用户消息为边界」（`pageBy=turn` 的做法）：定时回合没有用户消息行，会被并进
+上一轮，和胶囊对不上。代价：旧 connector 写的、没有 `turnId` 的行不属于任何
+回合，不会出现在这个 scope 里（这样的会话 `turns` 为空，iOS 不显示该项）。
+子代理（Agent 卡片下的子行）里同一 `turnId` 的编辑也算在这一轮（胶囊首屏和翻页只扫主
+timeline 行，实时推送的子行才会进它的窗口，所以两者的文件数在这种情况下可能不一致）。注意后台子代理的子行
+记在**派发它的回合**上，可能在之后的回合跑完后才落下；它们不参与回合排序（见
+下文 `turns`）。
+
+`GET /sessions/{id}/changes?scope=turn[&turn=<turnId>]`：
+
+- 完全由 server 的 timeline 得出：**不调用 connector**（不跑 git、不做累计
+  重建），所以与 connector 版本无关。会话归属、connector 在线、`cwd` 的检查与
+  其他 scope 相同（connector 离线仍回 409，不新增失败点也不放宽）。
+- 读的是与其他页面同一个 `file_change` 窗口（最新 501 行，
+  `list_timeline_file_changes`）；行过滤同 `_turn_changes`：失败、synthetic、
+  运行中的行不算。单文件形状（只有 `content.path`）的行**总是**读：
+  `AGENT_SERVER_CHANGES_OUTSIDE_REPO` 不影响这个 scope（它是新 scope，没有
+  「改前」行为需要保持）；`AGENT_SERVER_CHANGES_CUMULATIVE` 也不影响（本来就
+  不重建）。
+- 响应（不带 payload 级 `source`，菜单因此照常显示；文件级带 `source: "turn"`）：
+
+```jsonc
+{ "ok": true, "result": {
+  "isGit": true, "root": "<session cwd>", "base": "turn", "head": null,
+  "files": [{ "path": "repo/src/a.ts", /* 其余同 git 页 */ "source": "turn" }],
+  "fileCount": 1, "truncated": false,
+  "scope": "turn", "turn": "<turnId>"      // 没有任何回合时为 null、files 为空
+}}
+```
+
+  - `path`：字面上位于会话 cwd 下的文件显示为**相对会话 cwd** 的路径，其余
+    （`~/…`、cwd 外的绝对路径）原样。这与 git 页的**仓库相对**路径不一定相同：
+    这个 scope 不问 git，不知道仓库根，cwd 在仓库上级时（如 cwd=`/home/u`、
+    仓库在 `/home/u/repo`），同一文件 git 页显示 `src/a.ts`，这里显示
+    `repo/src/a.ts`；cwd 就是仓库根时两者相同。不带
+    `outsideRepo`/`ignored`：这个 scope 不问 git，不区分仓库内外。
+  - `isGit: true` 只是为了让客户端渲染文件列表（与非 Git 合成页同理）。
+- 错误：`turn` 不在窗口里（太旧，或根本不存在）→ 404 `turn not found`（iOS
+  只对 detail 为 `turn not found` 的 404 显示「这一轮的编辑已不在最近的记录
+  里。」；其它 404，如会话已被删除的 `session not found`，按原有逻辑显示
+  「当前环境不支持查看会话变更。」）；`scope=turn` 带 `base`/`head`/`commit`、
+  或其他 scope 带 `turn` → 422；`turn` 超过 256 字符 → 422；省略 `turn` 且没有任何回合 →
+  200 空页（`turn: null`）。timeline 读取失败 → 503（不同于 git 页：那里
+  timeline 只用来找仓库，失败可以退化；这里 timeline 就是页面，不能把失败
+  显示成「这一轮没有改动」）。
+- 截断，语义与第一部分一致（`truncated` = 页面本身没装下全部）：
+  - 原始 patch 共 2 MiB（按字符，同非 Git 页）、最多 500 个文件、单文件
+    256 KB，超出置 `truncated: true`；
+  - 序列化后超过 14 MiB 时不回 502，而是从最后的文件起丢弃并置 `truncated`；
+  - 窗口被截断（会话 `file_change` 行多于 501）时，除非能证明这个回合的行
+    全在窗口里，否则置 `truncated: true`（scopes 里该回合 `partial: true`）。
+    证明方式：行按创建顺序排列，会话一次只跑一个主回合，主行（无
+    `content.parentItemId`）不会跨回合交错；所以窗口里该回合第一条主行之前若有
+    **另一个回合的主行**，该回合开始于窗口之内。子行（后台子代理可能晚于之后的
+    回合才写入派发回合）不能作证；窗口里只有子行的回合、以及窗口最早的主回合，
+    一律按可能不完整处理（保守：宁可多提示）。这个 scope 不做累计重建，所以
+    不需要另一个 `outsideWindowed` 式的标志。
+- 时间预算：同一个 25 秒请求预算。没有 RPC，唯一的耗时是一次有界的数据库
+  读取，它用 `asyncio.wait_for` 限在剩余预算内，超时回 504（iOS 30 秒超时
+  之前）。
+
+`GET /sessions/{id}/changes/scopes` 在**每个**成功响应里多带三个键（包括旧
+connector 的 `{supported:false}` 和非 Git 会话），数据来自 server 已经为找仓库
+而读的同一个 501 行窗口，不多一次查询：
+
+```jsonc
+"turnScope": true,          // 能力位：server 支持 scope=turn（旧 server 没有这个键）
+"turns": [                  // 最新在前（见下），最多 20 个；只列有已落定文件改动的回合
+  { "id": "<turnId>", "fileCount": 2,        // 已落定行涉及的不同文件数（页面可能更少，如 Write 覆盖）
+    "startedAt": "<ISO8601>", "endedAt": "<ISO8601>",  // 该回合首/末个 file_change 行的时间
+    "partial": false }                      // 窗口被截断且不能证明该回合的行全在窗口内
+],
+"turnsTruncated": false     // 超过 20 个，或窗口被截断（可能还有更早的回合）
+```
+
+「最新」按每个回合**最后一条已落定的主行**（无 `content.parentItemId`）在窗口
+里的位置排序，对齐胶囊首屏窗口的口径（iOS 首屏和翻页不含子行；实时推送的子行会进 iOS
+窗口，胶囊这时可能取到子行的回合）。server 只读 `file_change` 行，所以这只是对齐、不是保证；从胶囊打开时
+iOS 以胶囊传入的回合 id 为准（见下）。子行不参与排序：后台子代理在旧回合 A 上
+晚写的子行（落定的或仍在运行的）不会把 A 排到之后的回合 B 前面。窗口里没有已落定
+主行的回合（只有子行）排在所有有主行的回合之后，彼此按最后一行排。省略 `turn` 的
+默认页取 `turns[0]`，同一口径。
+
+timeline 读取失败时 `turns` 为空（菜单项不出现），scopes 本身照常返回。
+
+iOS 交互：
+
+- 「本轮编辑」= 打开这页的胶囊所概括的回合：胶囊把它的回合 id 传进页面，
+  页面按这个 id 请求 `scope=turn&turn=<id>`，即使该 id 不在 `turns` 里（例如
+  scopes 读的窗口和胶囊的不同步）也照样请求，server 找不到时回 404，显示「这一轮
+  的编辑已不在最近的记录里。」，不会悄悄换成别的回合。从别处打开（没有胶囊回合
+  id）时才用 `turns[0]`（server 的同一排序，见上）。它在 git 选项下面单独一组；
+  `turns` 中其余回合（不论排在它前面还是后面）放在同组的子菜单「更早的回合」
+  里，每项显示「<相对时间> · N 个文件」，选中后标题第二行显示「回合 · <相对
+  时间> · N 个文件」。
+- 只有 scopes 响应带 `turnScope: true` 且 `turns` 非空时才显示（旧 server 没有
+  这个键，旧 iOS 不认识它，都不受影响）。没有 git 选项（旧 connector、非 Git
+  会话）时菜单补一个「全部变更」，即服务器默认页。
+- 选中时请求 `scope=turn&turn=<id>`；页面不带 payload 级 `source`，菜单保持；
+  说明行「仅显示这一轮里会话自己编辑的文件，按每次编辑拼接，不含之后的改动。」；
+  空页标题「这一轮没有可显示的改动」。读取失败与 M4a 一致：保留菜单，失败页有
+  「重试」和「回到全部变更」。
+- 页面不带 `ignored`/`outsideRepo`，所以不显示「仓库外」标识。
+
+未做 / 已知：回合菜单项不显示用户那一轮说了什么（需要再读用户消息行，留作
+后续）；子菜单里已选中的较早回合只在子菜单内打勾；回合累计重建（像非 Git 页
+那样给出该回合的净 diff）不做，按需求只拼接。
 
 ### 安全
 

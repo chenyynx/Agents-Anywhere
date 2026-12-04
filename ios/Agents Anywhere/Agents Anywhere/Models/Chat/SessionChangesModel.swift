@@ -7,6 +7,11 @@ import Observation
 /// Scope (M4a, official `DiffScopeStore`): the sheet opens on the server's
 /// default branch diff; the scope menu's data is read once per sheet
 /// lifetime, and picking an option or a commit re-reads only the diff.
+///
+/// Turn scope (M4b part 2): "本轮编辑" reads one turn's own edits
+/// (`scope=turn`). The server lists the turns itself, so the item can appear
+/// even when the connector has no git scopes (an older connector, a non-git
+/// session); the menu then offers "全部变更" plus the turns.
 @MainActor @Observable
 final class SessionChangesModel {
     enum Phase {
@@ -20,6 +25,7 @@ final class SessionChangesModel {
     enum Selection: Hashable {
         case option(V2SessionChangeScopes.Option)
         case commit(V2SessionChangeScopes.Commit)
+        case turn(V2SessionChangeScopes.Turn)
     }
 
     private(set) var phase: Phase = .loading
@@ -40,13 +46,18 @@ final class SessionChangesModel {
     @ObservationIgnored private var scopesLoaded = false
     @ObservationIgnored private let load: @MainActor (V2SessionChangesQuery) async throws -> V2SessionChanges
     @ObservationIgnored private let loadScopes: @MainActor () async -> V2SessionChangeScopes
+    /// The turn the end-of-turn band that opened this sheet summarized; nil
+    /// when the sheet was opened some other way.
+    let currentTurnId: V2TurnID?
 
     init(
         load: @escaping @MainActor (V2SessionChangesQuery) async throws -> V2SessionChanges,
-        loadScopes: @escaping @MainActor () async -> V2SessionChangeScopes
+        loadScopes: @escaping @MainActor () async -> V2SessionChangeScopes,
+        currentTurnId: V2TurnID? = nil
     ) {
         self.load = load
         self.loadScopes = loadScopes
+        self.currentTurnId = currentTurnId
     }
 
     /// A sheet without a scope menu (tests, older call sites).
@@ -59,17 +70,20 @@ final class SessionChangesModel {
         case nil: .branchDefault
         case let .option(option): .option(option)
         case let .commit(commit): .commit(commit.sha)
+        case let .turn(turn): .turn(turn.id)
         }
     }
 
     /// The official source annotation for what the page shows, or nil when
     /// the menu is not in play (older server, non-git session).
     var source: String? {
+        if case .turn? = selection { return "turn" }
         guard scopes.supported, scopes.isGit else { return nil }
         switch selection {
         case nil: return scopes.option("all")?.source
         case let .option(option): return option.source
         case .commit: return "commit"
+        case .turn: return "turn"
         }
     }
 
@@ -77,10 +91,55 @@ final class SessionChangesModel {
     /// scope loads or after it fails, so a scope that cannot be read never
     /// traps the reader in it. A non-git session's rebuilt diff (`source`
     /// cumulative/turn) has no git scopes to switch between.
+    ///
+    /// The turn items are the exception: they read the session's own edits,
+    /// not git, so they stay on offer over a rebuilt diff too. A turn page
+    /// itself carries no payload-level `source`.
     var showsMenu: Bool {
         guard scopes.offersChoice else { return false }
         guard let lastLoaded else { return true }
+        if scopes.offersTurns { return lastLoaded.isGit }
         return lastLoaded.isGit && lastLoaded.source == nil
+    }
+
+    /// The git options the menu lists. Without git scopes (older connector,
+    /// non-git session) only the default view is offered next to the turns.
+    var menuOptions: [V2SessionChangeScopes.Option] {
+        let git = scopes.supported && scopes.isGit ? scopes.options : []
+        if git.contains(where: { $0.id == "all" }) { return git }
+        let all = V2SessionChangeScopes.Option(
+            id: "all", source: "pushedCommitsAndOwnEdits", base: nil, head: nil
+        )
+        return [all] + git
+    }
+
+    /// "本轮编辑": the turn the band that opened this sheet summarized.
+    ///
+    /// The band's own id wins over the server's ordering: the two read
+    /// different windows (the band's has no sub-agent child rows), so the
+    /// server's newest turn can be another one. A band turn the server did
+    /// not list is still read by id (`scope=turn&turn=<id>`) rather than
+    /// swapped for `turns[0]`: the server answers 404 when it really is gone
+    /// and the page says so, instead of showing another turn under this
+    /// name. Without a band id the server's newest turn is used.
+    var latestTurn: V2SessionChangeScopes.Turn? {
+        guard scopes.offersTurns else { return nil }
+        guard let currentTurnId, !currentTurnId.isEmpty else { return scopes.turns.first }
+        return scopes.turns.first { $0.id == currentTurnId }
+            ?? V2SessionChangeScopes.Turn(
+                id: currentTurnId, fileCount: 0, startedAt: nil, endedAt: nil, partial: nil
+            )
+    }
+
+    /// The other turns, newest first, for the "更早的回合" submenu.
+    var olderTurns: [V2SessionChangeScopes.Turn] {
+        guard let latest = latestTurn else { return [] }
+        return scopes.turns.filter { $0.id != latest.id }
+    }
+
+    func isSelected(_ turn: V2SessionChangeScopes.Turn) -> Bool {
+        if case let .turn(current)? = selection { return current.id == turn.id }
+        return false
     }
 
     /// True when "all" is only the uncommitted worktree (on the integration
@@ -93,7 +152,7 @@ final class SessionChangesModel {
         switch selection {
         case nil: option.id == "all"
         case let .option(current): current.id == option.id
-        case .commit: false
+        case .commit, .turn: false
         }
     }
 

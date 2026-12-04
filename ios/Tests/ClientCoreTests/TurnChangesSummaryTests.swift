@@ -32,7 +32,8 @@ import Testing
                      content: ["kind": "turn_end"]),
         ]
         let stat = TurnChangesSummary.stat(in: items, latestTurnId: "t1", isSettled: true)
-        #expect(stat == TurnDiffStat(added: 3, removed: 1, fileCount: 2, uncountedFiles: 0))
+        #expect(stat == TurnDiffStat(added: 3, removed: 1, fileCount: 2, uncountedFiles: 0,
+                                    turnId: "t1"))
     }
 
     @Test func aRunningTurnPartiallyCountedIsNotShown() throws {
@@ -46,7 +47,8 @@ import Testing
         ]
         #expect(TurnChangesSummary.stat(in: items, latestTurnId: nil, isSettled: false) == nil)
         #expect(TurnChangesSummary.stat(in: items, latestTurnId: nil, isSettled: true)
-                == TurnDiffStat(added: 3, removed: 1, fileCount: 1, uncountedFiles: 0))
+                == TurnDiffStat(added: 3, removed: 1, fileCount: 1, uncountedFiles: 0,
+                               turnId: "t1"))
     }
 
     @Test func aDeclaredTurnEndNeedsNoRuntimeState() {
@@ -154,7 +156,11 @@ import Testing
                                "lineStat": ["addedLineCount": 2, "removedLineCount": 1]]),
         ]
         let stat = TurnChangesSummary.stat(in: items, latestTurnId: "t1", isSettled: true)
-        #expect(stat == TurnDiffStat(added: 2, removed: 1, fileCount: 1, uncountedFiles: 0))
+        #expect(stat == TurnDiffStat(added: 2, removed: 1, fileCount: 1, uncountedFiles: 0,
+                                    turnId: "t2"))
+        // The band carries its turn into the Changes sheet, which reads
+        // "本轮编辑" for exactly this id.
+        #expect(stat?.turnId == "t2")
     }
 }
 

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -38,7 +39,14 @@ MAX_CHANGES_FILES = 500
 MAX_CHANGES_RESPONSE_BYTES = 14 * 1024 * 1024
 CHANGES_TIMEOUT_SECONDS = 60.0
 
-SUPPORTED_SCOPES = frozenset({"branch", "commit"})
+SUPPORTED_SCOPES = frozenset({"branch", "commit", "turn"})
+#: `scope=turn` (M4b part 2): the turns the scope menu lists, newest first.
+#: Each entry is small (an id of at most `MAX_TURN_ID_CHARS` plus counts), so
+#: the list stays far below `MAX_SCOPES_RESPONSE_BYTES`.
+MAX_SCOPE_TURNS = 20
+#: The connector's own ceiling for a turn id (`MAX_TURN_ID_LENGTH` in
+#: `connector_notifications`); a longer `turn` cannot name a stored turn.
+MAX_TURN_ID_CHARS = 256
 #: The scope menu's data. Small (≤50 refs + ≤50 commits) and cheap to compute,
 #: but it runs several git commands, so it gets its own short budget.
 SCOPES_TIMEOUT_SECONDS = 20.0
@@ -160,7 +168,9 @@ def _change_paths(items: list[Any]) -> list[str]:
     return paths
 
 
-def _row_changes(content: dict[str, Any]) -> list[Any] | None:
+def _row_changes(
+    content: dict[str, Any], *, path_shape: bool | None = None
+) -> list[Any] | None:
     """A file-change row's per-file changes, in either producer shape.
 
     Multi-file calls carry `changes[]`. Codex's native `fileChange` item can
@@ -173,13 +183,14 @@ def _row_changes(content: dict[str, Any]) -> list[Any] | None:
 
     The path-only reading ships with the outside-repository merge and is off
     with it (`AGENT_SERVER_CHANGES_OUTSIDE_REPO=0`): the non-Git page is then
-    exactly what it was before M4b.
+    exactly what it was before M4b. ``path_shape`` overrides the flag: the
+    turn scope (M4b part 2) is new and always reads both shapes.
     """
 
     changes = content.get("changes")
     if isinstance(changes, list) and changes:
         return changes
-    if not _outside_repo_enabled():
+    if not (_outside_repo_enabled() if path_shape is None else path_shape):
         return changes if isinstance(changes, list) else None
     path = content.get("path")
     if isinstance(path, str) and path.strip():
@@ -322,6 +333,7 @@ def _turn_changes(
     only: frozenset[str] | None = None,
     alias: dict[str, str] | None = None,
     max_chars: int | None = None,
+    path_shape: bool | None = None,
 ) -> dict[str, Any] | None:
     """The turn's own file-change entries as a Changes payload.
 
@@ -355,7 +367,7 @@ def _turn_changes(
             # A live call's lineStat is provisional (a Write may not have
             # settled); only terminal rows are evidence.
             continue
-        changes = _row_changes(content)
+        changes = _row_changes(content, path_shape=path_shape)
         if changes is None:
             continue
         for change in changes:
@@ -1068,6 +1080,277 @@ async def _with_outside_repo_files(
     return _with_outside_flag(merged, incomplete, windowed)
 
 
+# --- M4b part 2: one turn's own edits (`scope=turn`) -----------------------
+
+
+def _row_turn_id(item: Any) -> str | None:
+    """The Runtime turn a timeline row belongs to (`source.turnId`).
+
+    The connector declares it on every row it writes, and the end-of-turn
+    pill groups `file_change` rows by exactly this id, so the turn scope
+    and the pill agree on what "this turn" is. Rows written by connectors
+    that predate the field have none and belong to no turn.
+    """
+
+    source = getattr(item, "source", None)
+    if isinstance(source, dict):
+        turn_id = source.get("turnId")
+    else:
+        turn_id = getattr(source, "turnId", None)
+    if not isinstance(turn_id, str) or not turn_id or len(turn_id) > MAX_TURN_ID_CHARS:
+        return None
+    return turn_id
+
+
+def _settled_change_content(item: Any) -> dict[str, Any] | None:
+    """A file-change row's content when it is evidence that a file changed.
+
+    The same filter as `_turn_changes`: failed, synthetic, and live rows are
+    not.
+    """
+
+    content = getattr(item, "content", None)
+    if not isinstance(content, dict) or content.get("kind") != "file_change":
+        return None
+    if content.get("isError") is True:
+        return None
+    if content.get("synthetic") is True or content.get("missingResult") is True:
+        return None
+    if getattr(item, "status", None) in (
+        "running",
+        "pending",
+        "waiting_approval",
+        "unknown",
+    ):
+        return None
+    return content
+
+
+def _is_child_row(item: Any) -> bool:
+    """A sub-agent child row (`content.parentItemId`), the same test the
+    timeline repository uses. The iOS first page and older pages exclude
+    these rows (live-pushed child rows do reach the iOS window), so they never
+    decide the server's turn order; the pill passes its own turn id."""
+
+    content = getattr(item, "content", None)
+    return isinstance(content, dict) and bool(content.get("parentItemId"))
+
+
+def _turns_whole_in_window(items: list[Any]) -> set[str]:
+    """The turns whose every row is provably inside the row window.
+
+    Rows are in creation order, and a session runs one main turn at a time,
+    so main (non-child) rows of different turns never interleave: a main row
+    of another turn before a turn's first main row means that turn started
+    after it, inside the window. Child rows of a background agent can land
+    on the turn that dispatched it long after later turns ran, so they prove
+    nothing, and a turn with only child rows in the window is never proven.
+    """
+
+    whole: set[str] = set()
+    seen_main: set[str] = set()
+    for item in items:
+        if _is_child_row(item):
+            continue
+        turn_id = _row_turn_id(item)
+        if turn_id is None or turn_id in seen_main:
+            continue
+        if seen_main:
+            whole.add(turn_id)
+        seen_main.add(turn_id)
+    return whole
+
+
+def _turn_summaries(
+    items: list[Any], root: str, *, rows_truncated: bool
+) -> tuple[list[dict[str, Any]], bool]:
+    """The turns the file-change window holds, newest first, and whether the
+    list may be missing turns.
+
+    A turn is listed when at least one of its settled rows names a file;
+    `fileCount` is how many distinct files those rows name (the page can show
+    fewer: a Write overwrite has no diff to show). Newest is by each turn's
+    latest settled main row, as the iOS first page holds them: a background
+    agent's child rows keep landing on the turn that dispatched it after
+    later turns ran, and must not lift that older turn above the one the pill
+    shows. A turn with no settled main row in the window sorts after every
+    turn that has one, by its latest row. `partial` marks a turn whose older
+    rows may lie beyond a cut window (see `_turns_whole_in_window`). The list
+    is cut at `MAX_SCOPE_TURNS`, and a cut window may hide older turns;
+    either sets the flag.
+    """
+
+    turns: dict[str, dict[str, Any]] = {}
+    for index, item in enumerate(items):
+        turn_id = _row_turn_id(item)
+        if turn_id is None:
+            continue
+        entry = turns.get(turn_id)
+        if entry is None:
+            entry = {
+                "paths": set(),
+                "last": index,
+                "lastMain": None,
+                "startedAt": getattr(item, "createdAt", None),
+                "endedAt": None,
+            }
+            turns[turn_id] = entry
+        entry["last"] = index
+        updated = getattr(item, "updatedAt", None) or getattr(item, "createdAt", None)
+        if isinstance(updated, str):
+            entry["endedAt"] = updated
+        content = _settled_change_content(item)
+        if content is None:
+            continue
+        if not _is_child_row(item):
+            entry["lastMain"] = index
+        for change in _row_changes(content, path_shape=True) or []:
+            if not isinstance(change, dict):
+                continue
+            path = change.get("path")
+            if isinstance(path, str) and path.strip() and len(path) <= MAX_PATH_CHARS:
+                entry["paths"].add(_canonical_path(root, path))
+    listed = sorted(
+        ((turn_id, entry) for turn_id, entry in turns.items() if entry["paths"]),
+        key=lambda pair: (
+            pair[1]["lastMain"] is not None,
+            pair[1]["lastMain"] if pair[1]["lastMain"] is not None else -1,
+            pair[1]["last"],
+        ),
+        reverse=True,
+    )
+    cut = len(listed) > MAX_SCOPE_TURNS or rows_truncated
+    whole = _turns_whole_in_window(items) if rows_truncated else set()
+    result = [
+        {
+            "id": turn_id,
+            "fileCount": len(entry["paths"]),
+            "startedAt": entry["startedAt"]
+            if isinstance(entry["startedAt"], str)
+            else None,
+            "endedAt": entry["endedAt"],
+            "partial": rows_truncated and turn_id not in whole,
+        }
+        for turn_id, entry in listed[:MAX_SCOPE_TURNS]
+    ]
+    return result, cut
+
+
+def _turn_scope_fields(
+    items: list[Any], root: str, *, rows_truncated: bool
+) -> dict[str, Any]:
+    """The scope menu's turn data: a capability flag plus the turns.
+
+    Computed from the server's own timeline, so it is there for every
+    connector version, including one without `git.scopes`.
+    """
+
+    turns, cut = _turn_summaries(items, root, rows_truncated=rows_truncated)
+    return {"turnScope": True, "turns": turns, "turnsTruncated": cut}
+
+
+def _display_path(root: str, path: str) -> str:
+    """A turn file's path relative to the session cwd when it is spelled
+    inside it, else as stored. Relative to the cwd, not to a repository: this
+    scope never asks git, so when the cwd is above the repository the same
+    file reads `repo/src/a.ts` here and `src/a.ts` on the git page."""
+
+    if path != root and _literally_under(root, path):
+        return os.path.relpath(path, os.path.normpath(root))
+    return path
+
+
+def _turn_scope_page(
+    items: list[Any],
+    root: str,
+    turn_id: str | None,
+    *,
+    rows_truncated: bool,
+) -> dict[str, Any]:
+    """One turn's own edits: the concatenation of its `file_change` patches.
+
+    Only the turn's rows count, so later turns and the user's own edits
+    never show through. The payload carries no payload-level `source` (the
+    sheet keeps its scope menu); each file carries `source: "turn"`.
+    `truncated` is the page's own "not everything is here": a cut patch
+    budget or file ceiling, or a turn whose older rows may lie beyond a cut
+    row window (`_turns_whole_in_window`).
+    """
+
+    selected = [item for item in items if _row_turn_id(item) == turn_id] if turn_id else []
+    partial = bool(
+        rows_truncated
+        and turn_id is not None
+        and turn_id not in _turns_whole_in_window(items)
+    )
+    page = (
+        _turn_changes(selected, root, truncated_rows=partial, path_shape=True)
+        if selected
+        else None
+    )
+    files: list[dict[str, Any]] = []
+    truncated = partial
+    if page is not None:
+        truncated = bool(page.get("truncated"))
+        for file in page.get("files", []):
+            files.append(
+                {**file, "path": _display_path(root, file["path"]), "source": "turn"}
+            )
+    result: dict[str, Any] = {
+        "isGit": True,
+        "root": root,
+        "base": "turn",
+        "head": None,
+        "files": files,
+        "fileCount": len(files),
+        "truncated": truncated,
+        "scope": "turn",
+        "turn": turn_id,
+    }
+    # JSON escaping can grow a patch several-fold. A turn page is never
+    # refused with a 502 for its size: the last files are dropped instead.
+    sizes = [_encoded_size(file) + 1 for file in files]
+    total = _encoded_size({**result, "files": [], "truncated": True}) + 8 + sum(sizes)
+    while files and total > MAX_CHANGES_RESPONSE_BYTES:
+        files.pop()
+        total -= sizes.pop()
+        truncated = True
+    if truncated != result["truncated"] or len(files) != result["fileCount"]:
+        result = {**result, "files": files, "fileCount": len(files), "truncated": truncated}
+    return result
+
+
+async def _turn_scope_rows(
+    store: Store, session_id: str, deadline: float
+) -> tuple[list[Any], bool]:
+    """The file-change window for `scope=turn`.
+
+    Unlike the git pages (where the timeline only helps locate the
+    repository), this read *is* the page: a failure is an error, never an
+    empty turn, and the read gets what is left of the request budget.
+    """
+
+    remaining = deadline - _monotonic()
+    if remaining <= 0:
+        raise HTTPException(status_code=504, detail="turn changes read timed out")
+    try:
+        return await asyncio.wait_for(
+            store.list_timeline_file_changes(
+                session_id=session_id, limit=MAX_FILE_CHANGE_ROWS
+            ),
+            timeout=remaining,
+        )
+    except TimeoutError:
+        raise HTTPException(
+            status_code=504, detail="turn changes read timed out"
+        ) from None
+    except Exception:
+        logger.warning("timeline file-change read failed for scope=turn", exc_info=True)
+        raise HTTPException(
+            status_code=503, detail="session timeline is unavailable"
+        ) from None
+
+
 def _checked_revision(value: str | None, name: str) -> str | None:
     if value is None or value == "":
         return None
@@ -1128,10 +1411,19 @@ async def get_session_change_scopes(
     pairs for All / Own edits / Pushed commits, plus the branch's commits
     for `scope=commit`. A connector that predates `git.scopes` answers
     `supported: false`; the client then keeps the fixed branch view.
+
+    Every answer also carries the turn scope's data (`turnScope`, `turns`,
+    `turnsTruncated`): it is the server's own timeline, so it is there
+    whatever the connector supports.
     """
 
     session = await _changes_session(session_id, user_id, store, manager)
-    _, _, change_paths = await _session_change_rows(store, session_id)
+    change_items, change_rows_truncated, change_paths = await _session_change_rows(
+        store, session_id
+    )
+    turn_fields = _turn_scope_fields(
+        change_items, session.cwd, rows_truncated=change_rows_truncated
+    )
     try:
         result: Any = await request_connector(
             manager,
@@ -1142,7 +1434,7 @@ async def get_session_change_scopes(
         )
     except ConnectorUpstreamError as exc:
         if _UNSUPPORTED_METHOD_MARKER in (exc.detail or ""):
-            return RpcResponsePayload(ok=True, result={"supported": False})
+            return RpcResponsePayload(ok=True, result={"supported": False, **turn_fields})
         raise_connector_service_error(exc)
         raise  # unreachable
     except ConnectorServiceError as exc:
@@ -1150,10 +1442,11 @@ async def get_session_change_scopes(
         raise  # unreachable
     if not isinstance(result, dict) or not isinstance(result.get("options", []), list):
         raise HTTPException(status_code=502, detail="invalid git scopes response")
+    result = {**result, "supported": True, **turn_fields}
     encoded = json.dumps(result, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     if len(encoded) > MAX_SCOPES_RESPONSE_BYTES:
         raise HTTPException(status_code=502, detail="git scopes response exceeds the size limit")
-    return RpcResponsePayload(ok=True, result={**result, "supported": True})
+    return RpcResponsePayload(ok=True, result=result)
 
 
 @router.get("/{session_id}/changes", response_model=RpcResponsePayload)
@@ -1163,6 +1456,7 @@ async def get_session_changes(
     base: str | None = Query(default=None, max_length=200),
     head: str | None = Query(default=None, max_length=200),
     commit: str | None = Query(default=None, max_length=64),
+    turn: str | None = Query(default=None, max_length=MAX_TURN_ID_CHARS),
     user_id: str = Depends(current_user_id),
     store: Store = Depends(get_store),
     manager: ConnectorRpcManager = Depends(get_rpc),
@@ -1178,6 +1472,12 @@ async def get_session_changes(
     parent). `commit` is a SHA from the scope menu; `base`/`head` must not be
     sent with it. A root commit has no parent and is never listed by the
     menu (its list is `<fork point>..HEAD`).
+
+    `scope=turn`: one turn's own edits, the concatenation of the
+    `file_change` rows whose `source.turnId` is `turn` (default: the newest
+    turn with file changes). Read from the server's timeline alone: no
+    connector call, no git, unaffected by later turns or the user's own
+    edits. `base`/`head`/`commit` must not be sent with it.
     """
 
     if scope not in SUPPORTED_SCOPES:
@@ -1194,8 +1494,27 @@ async def get_session_changes(
         base, head = f"{commit}^", commit
     elif commit:
         raise HTTPException(status_code=422, detail="commit is only valid with scope=commit")
+    if scope == "turn":
+        if base is not None or head is not None:
+            raise HTTPException(
+                status_code=422, detail="scope=turn does not take base or head"
+            )
+    elif turn:
+        raise HTTPException(status_code=422, detail="turn is only valid with scope=turn")
     deadline = _monotonic() + CHANGES_REQUEST_BUDGET_SECONDS
     session = await _changes_session(session_id, user_id, store, manager)
+    if scope == "turn":
+        items, rows_truncated = await _turn_scope_rows(store, session_id, deadline)
+        turn_id = turn or None
+        if turn_id is None:
+            turns, _ = _turn_summaries(items, session.cwd, rows_truncated=rows_truncated)
+            turn_id = turns[0]["id"] if turns else None
+        elif not any(_row_turn_id(item) == turn_id for item in items):
+            raise HTTPException(status_code=404, detail="turn not found")
+        page = _turn_scope_page(
+            items, session.cwd, turn_id, rows_truncated=rows_truncated
+        )
+        return RpcResponsePayload(ok=True, result=page)
     change_items, change_rows_truncated, change_paths = await _session_change_rows(
         store, session_id
     )

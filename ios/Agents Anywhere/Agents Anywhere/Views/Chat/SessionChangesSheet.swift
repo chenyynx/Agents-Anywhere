@@ -12,13 +12,16 @@ struct SessionChangesSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
 
-    init(chat: SessionChatModel) {
+    /// `turnId` is the turn the end-of-turn band summarized; "本轮编辑" reads
+    /// that turn. Nil (no band) falls back to the server's newest turn.
+    init(chat: SessionChatModel, turnId: V2TurnID? = nil) {
         self.chat = chat
         let repository = chat.repository
         let sessionID = chat.session.id
         _changes = State(initialValue: SessionChangesModel(
             load: { query in try await repository.changes(sessionId: sessionID, query: query) },
-            loadScopes: { await repository.changeScopes(sessionId: sessionID) }
+            loadScopes: { await repository.changeScopes(sessionId: sessionID) },
+            currentTurnId: turnId
         ))
     }
 
@@ -132,7 +135,7 @@ struct SessionChangesSheet: View {
     /// connector's ready-made options plus the commit row.
     @ViewBuilder private var scopeMenu: some View {
         Section {
-            ForEach(changes.scopes.options) { option in
+            ForEach(changes.menuOptions) { option in
                 Button {
                     Task { await changes.select(.option(option)) }
                 } label: {
@@ -140,6 +143,36 @@ struct SessionChangesSheet: View {
                         Label(Self.optionName(option.id), systemImage: "checkmark")
                     } else {
                         Text(Self.optionName(option.id))
+                    }
+                }
+            }
+        }
+        if let latest = changes.latestTurn {
+            // M4b part 2: one turn's own edits, read from the session's
+            // timeline rather than git (wording fixed 2026-12-04).
+            Section {
+                Button {
+                    Task { await changes.select(.turn(latest)) }
+                } label: {
+                    if changes.isSelected(latest) {
+                        Label(String(localized: "本轮编辑"), systemImage: "checkmark")
+                    } else {
+                        Text(String(localized: "本轮编辑"))
+                    }
+                }
+                if !changes.olderTurns.isEmpty {
+                    Menu(String(localized: "更早的回合")) {
+                        ForEach(changes.olderTurns) { turn in
+                            Button {
+                                Task { await changes.select(.turn(turn)) }
+                            } label: {
+                                if changes.isSelected(turn) {
+                                    Label(Self.turnName(turn), systemImage: "checkmark")
+                                } else {
+                                    Text(Self.turnName(turn))
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -173,7 +206,35 @@ struct SessionChangesSheet: View {
         case nil: optionName("all")
         case let .option(option): optionName(option.id)
         case let .commit(commit): String(localized: "提交 \(commit.shortSha)")
+        case let .turn(turn):
+            turn.id == model.latestTurn?.id
+                ? String(localized: "本轮编辑")
+                : String(localized: "回合 · \(turnName(turn))")
         }
+    }
+
+    /// An earlier turn's menu label: when it last edited, and how many files.
+    static func turnName(_ turn: V2SessionChangeScopes.Turn) -> String {
+        if let time = turnTime(turn.endedAt ?? turn.startedAt) {
+            return String(localized: "\(time) · \(turn.fileCount) 个文件")
+        }
+        return String(localized: "\(turn.fileCount) 个文件")
+    }
+
+    /// Server timestamps carry microseconds; the plain ISO parser rejects them.
+    private static let fractionalParser: ISO8601DateFormatter = {
+        let parser = ISO8601DateFormatter()
+        parser.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return parser
+    }()
+    private static let plainParser = ISO8601DateFormatter()
+
+    static func turnTime(_ iso: String?) -> String? {
+        guard let iso else { return nil }
+        guard let date = fractionalParser.date(from: iso) ?? plainParser.date(from: iso) else {
+            return nil
+        }
+        return date.formatted(.relative(presentation: .named))
     }
 
     /// The official source annotation (`ownEdits` / `pushedCommits` /
@@ -200,6 +261,8 @@ struct SessionChangesSheet: View {
             return String(localized: "仅显示已推送的提交。")
         case "commit":
             return String(localized: "仅显示这个提交相对其父提交的改动。")
+        case "turn":
+            return String(localized: "仅显示这一轮里会话自己编辑的文件，按每次编辑拼接，不含之后的改动。")
         default:
             return nil
         }
@@ -227,8 +290,11 @@ struct SessionChangesSheet: View {
         } else if payload.isEmpty {
             emptyState(
                 icon: "checkmark.circle",
-                title: String(localized: "工作区没有差异"),
-                message: sourceNote ?? String(localized: "当前工作区相对比较基线没有文件差异。")
+                title: changes.source == "turn"
+                    ? String(localized: "这一轮没有可显示的改动")
+                    : String(localized: "工作区没有差异"),
+                message: sourceNote ?? String(localized: "当前工作区相对比较基线没有文件差异。"),
+                footnote: { outsideNote(payload) }
             )
         } else {
             changeList(payload)
@@ -250,13 +316,44 @@ struct SessionChangesSheet: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(16)
                 }
+                if payload.outsideIncomplete == true || payload.outsideWindowed == true {
+                    outsideNote(payload)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(16)
+                }
             }
             .padding(.bottom, 24)
         }
     }
 
+    /// M4b part 1's flags: "may", never "are" — neither proves a file is
+    /// missing. The windowed one stays quiet (caption, tertiary) so a long
+    /// session does not carry a warning. Shown under the list and under the
+    /// empty page alike: an empty git diff whose outside-repo part could not
+    /// be read is exactly when the hint matters.
+    @ViewBuilder private func outsideNote(_ payload: V2SessionChanges) -> some View {
+        if payload.outsideIncomplete == true {
+            Text(String(localized: "部分仓库外的改动可能未列出。"))
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+        } else if payload.outsideWindowed == true {
+            Text(String(localized: "更早的仓库外改动可能未列出。"))
+                .font(.caption)
+                .foregroundStyle(.tertiary)
+        }
+    }
+
 
     private func emptyState(icon: String, title: String, message: String) -> some View {
+        emptyState(icon: icon, title: title, message: message) { EmptyView() }
+    }
+
+    private func emptyState<Footnote: View>(
+        icon: String,
+        title: String,
+        message: String,
+        @ViewBuilder footnote: () -> Footnote
+    ) -> some View {
         VStack(spacing: 10) {
             Image(systemName: icon)
                 .font(.system(size: 28, weight: .regular))
@@ -266,6 +363,8 @@ struct SessionChangesSheet: View {
             Text(message)
                 .font(.footnote)
                 .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+            footnote()
                 .multilineTextAlignment(.center)
         }
         .padding(32)
@@ -420,6 +519,12 @@ private struct ChangesFileHeader: View {
                         .lineLimit(1)
                         .truncationMode(.middle)
                 }
+                if let originNote {
+                    Text(originNote)
+                        .font(SettingsStyle.text(11))
+                        .foregroundStyle(SettingsStyle.secondary(colorScheme))
+                        .lineLimit(1)
+                }
             }
             Spacer(minLength: 8)
             statusBadge
@@ -455,6 +560,14 @@ private struct ChangesFileHeader: View {
         }
         if ["md", "mdx", "txt", "log", "pdf"].contains(ext) { return "aa-FileText" }
         return "aa-File"
+    }
+
+    /// Where a merged entry comes from (M4b part 1). An ignored file sits
+    /// inside the repository, so it is never called "outside the repository".
+    private var originNote: String? {
+        if file.ignored == true { return String(localized: "被 .gitignore 忽略的文件") }
+        if file.outsideRepo == true { return String(localized: "仓库外") }
+        return nil
     }
 
     private var statusBadge: some View {

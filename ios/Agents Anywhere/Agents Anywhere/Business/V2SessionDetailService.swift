@@ -36,15 +36,35 @@ struct V2SessionDetailService {
                 query: query
             )
         } catch let error as HTTPError where error.statusCode == 404 {
-            // A server that predates the endpoint answers 404; say so instead
-            // of surfacing a bare "Not Found".
-            throw SessionChangesUnavailable()
+            throw Self.changesNotFound(error, query: query)
         }
         if let error = response.error, !response.ok { throw error }
         guard response.ok, let result = response.result else {
             throw SessionChangesUnavailable()
         }
         return result
+    }
+
+    /// What a 404 from the changes endpoint means to the sheet.
+    ///
+    /// Only the server's `turn not found` on a `scope=turn` read is "that
+    /// turn is gone"; any other 404 (a deleted session's `session not
+    /// found`, a server that predates the endpoint) keeps the original
+    /// reading, so a missing session is never shown as an aged-out turn.
+    static func changesNotFound(_ error: HTTPError, query: V2SessionChangesQuery) -> any Error {
+        if query.scope == "turn", Self.serverDetail(error) == "turn not found" {
+            return SessionTurnChangesGone()
+        }
+        // A server that predates the endpoint answers 404; say so instead
+        // of surfacing a bare "Not Found".
+        return SessionChangesUnavailable()
+    }
+
+    /// FastAPI's `{"detail": "<text>"}`; the decoded message when the detail
+    /// is not a plain string.
+    private static func serverDetail(_ error: HTTPError) -> String? {
+        guard case let .server(_, message, detail) = error else { return nil }
+        return detail?.stringValue ?? message
     }
 
     /// The scope menu's data. Every way of not having it — a server or

@@ -274,4 +274,256 @@ import Testing
         #expect(model.defaultIsWorktreeOnly)
         #expect(!model.showsMenu)
     }
+
+    // MARK: - M4b part 2: the turn scope
+
+    private func turnScopes(supported: Bool = true, isGit: Bool = true) throws -> V2SessionChangeScopes {
+        let options: [[String: Any]] = supported
+            ? [["id": "all", "source": "pushedCommitsAndOwnEdits", "base": "f0rk", "head": NSNull()]]
+            : []
+        return try decode([
+            "supported": supported,
+            "isGit": isGit,
+            "options": options,
+            "commits": [],
+            "turnScope": true,
+            "turns": [
+                ["id": "t2", "fileCount": 2, "startedAt": "2026-12-04T02:00:00.123456Z",
+                 "endedAt": "2026-12-04T02:01:00.5Z", "partial": false],
+                ["id": "t1", "fileCount": 1, "startedAt": NSNull(), "endedAt": NSNull()],
+                ["fileCount": 3],
+            ],
+            "turnsTruncated": true,
+        ])
+    }
+
+    private func turnPayload() throws -> V2SessionChanges {
+        try decode([
+            "isGit": true, "root": "/work", "base": "turn",
+            "files": [[
+                "path": "repo/a.ts", "status": "modified", "added": 1, "removed": 1,
+                "binary": false, "patch": "@@ -1 +1 @@\n-a\n+b\n", "truncated": false,
+                "source": "turn",
+            ]],
+            "fileCount": 1, "truncated": false, "scope": "turn", "turn": "t2",
+        ])
+    }
+
+    @Test func turnsDecodeAndOfferTheMenuEvenWithoutGitScopes() throws {
+        let value = try turnScopes()
+        #expect(value.turns.map(\.id) == ["t2", "t1"])
+        #expect(value.turnsTruncated)
+        #expect(value.offersTurns)
+        #expect(value.offersChoice)
+        let old = try turnScopes(supported: false, isGit: false)
+        #expect(old.offersChoice)
+        let noTurns: V2SessionChangeScopes = try decode(["supported": false, "turnScope": true, "turns": []])
+        #expect(!noTurns.offersChoice)
+        let olderServer: V2SessionChangeScopes = try decode([
+            "supported": true, "isGit": true,
+            "options": [["id": "all", "source": "pushedCommitsAndOwnEdits", "base": "HEAD"]],
+            "turns": [["id": "t1", "fileCount": 1]],
+        ])
+        // No `turnScope` capability: the server cannot answer `scope=turn`.
+        #expect(!olderServer.offersTurns)
+        #expect(!olderServer.offersChoice)
+    }
+
+    @Test func turnQueryNamesTheTurn() {
+        let named = V2SessionChangesQuery.turn("t2").queryItems.map { "\($0.name)=\($0.value ?? "")" }
+        #expect(named == ["scope=turn", "turn=t2"])
+        let newest = V2SessionChangesQuery.turn(nil).queryItems.map { "\($0.name)=\($0.value ?? "")" }
+        #expect(newest == ["scope=turn"])
+    }
+
+    @Test @MainActor func selectingATurnKeepsTheMenuOverItsPage() async throws {
+        let value = try payload()
+        let turnPage = try turnPayload()
+        let menu = try turnScopes()
+        var queries: [V2SessionChangesQuery] = []
+        let model = SessionChangesModel(
+            load: { query in
+                queries.append(query)
+                return query.scope == "turn" ? turnPage : value
+            },
+            loadScopes: { menu }
+        )
+        await model.open()
+        let latest = try #require(model.latestTurn)
+        #expect(latest.id == "t2")
+        #expect(model.olderTurns.map(\.id) == ["t1"])
+
+        await model.select(.turn(latest))
+
+        #expect(model.isSelected(latest))
+        #expect(model.source == "turn")
+        #expect(model.showsMenu)
+        #expect(model.lastLoaded?.turn == "t2")
+        #expect(model.lastLoaded?.files.first?.source == "turn")
+        let older = try #require(model.olderTurns.first)
+        await model.select(.turn(older))
+        #expect(!model.isSelected(latest))
+        await model.select(nil)
+        #expect(queries == [.branchDefault, .turn("t2"), .turn("t1"), .branchDefault])
+    }
+
+    @Test @MainActor func withoutGitScopesTheMenuOffersAllAndTheTurns() async throws {
+        let rebuilt: V2SessionChanges = try decode([
+            "isGit": true, "root": "/home/ubuntu", "base": "turn",
+            "files": [], "fileCount": 0, "truncated": false, "source": "cumulative",
+        ])
+        let menu = try turnScopes(supported: false, isGit: false)
+        let model = SessionChangesModel(load: { _ in rebuilt }, loadScopes: { menu })
+        await model.open()
+        #expect(model.showsMenu)
+        #expect(model.menuOptions.map(\.id) == ["all"])
+        #expect(model.source == nil)
+        let all = try #require(model.menuOptions.first)
+        #expect(model.isSelected(all))
+    }
+
+    @Test @MainActor func aFailedTurnReadCanReturnToAll() async throws {
+        let value = try payload()
+        let menu = try turnScopes()
+        let model = SessionChangesModel(
+            load: { query in
+                if query.scope == "turn" { throw SessionTurnChangesGone() }
+                return value
+            },
+            loadScopes: { menu }
+        )
+        await model.open()
+        let latest = try #require(model.latestTurn)
+        await model.select(.turn(latest))
+        guard case let .failed(message) = model.phase else {
+            Issue.record("expected the turn read to fail")
+            return
+        }
+        #expect(message == SessionTurnChangesGone().errorDescription)
+        #expect(model.showsMenu)
+        await model.select(nil)
+        guard case .loaded = model.phase else {
+            Issue.record("returning to all must load")
+            return
+        }
+    }
+
+    @Test @MainActor func theBandTurnIsThisTurnEvenWhenTheServerListsAnotherFirst() async throws {
+        // A background agent's late child rows can make an older turn the
+        // server's newest; the band's own turn must still be "本轮编辑".
+        let value = try payload()
+        let menu = try turnScopes()
+        var queries: [V2SessionChangesQuery] = []
+        let model = SessionChangesModel(
+            load: { query in
+                queries.append(query)
+                return value
+            },
+            loadScopes: { menu },
+            currentTurnId: "t1"
+        )
+        await model.open()
+        let latest = try #require(model.latestTurn)
+        #expect(latest.id == "t1")
+        #expect(latest.fileCount == 1)
+        #expect(model.olderTurns.map(\.id) == ["t2"])
+        await model.select(.turn(latest))
+        #expect(model.isSelected(latest))
+        #expect(queries == [.branchDefault, .turn("t1")])
+    }
+
+    @Test @MainActor func aBandTurnTheServerDidNotListIsStillReadByItsID() async throws {
+        // Never swapped for the server's newest turn: the read names the
+        // band's turn, and a gone turn fails as such instead of showing
+        // another turn under "本轮编辑".
+        let value = try payload()
+        let menu = try turnScopes()
+        var queries: [V2SessionChangesQuery] = []
+        let model = SessionChangesModel(
+            load: { query in
+                queries.append(query)
+                if query.scope == "turn" { throw SessionTurnChangesGone() }
+                return value
+            },
+            loadScopes: { menu },
+            currentTurnId: "t9"
+        )
+        await model.open()
+        let latest = try #require(model.latestTurn)
+        #expect(latest.id == "t9")
+        #expect(model.olderTurns.map(\.id) == ["t2", "t1"])
+        await model.select(.turn(latest))
+        #expect(queries == [.branchDefault, .turn("t9")])
+        guard case let .failed(message) = model.phase else {
+            Issue.record("expected the gone turn to fail")
+            return
+        }
+        #expect(message == SessionTurnChangesGone().errorDescription)
+    }
+
+    @Test @MainActor func withoutABandTurnTheServersNewestIsThisTurn() async throws {
+        let value = try payload()
+        let menu = try turnScopes()
+        let model = SessionChangesModel(load: { _ in value }, loadScopes: { menu },
+                                        currentTurnId: nil)
+        await model.open()
+        #expect(model.latestTurn?.id == "t2")
+        #expect(model.olderTurns.map(\.id) == ["t1"])
+    }
+
+    @Test @MainActor func aBandTurnNeedsAServerThatReadsTurns() async throws {
+        let value = try payload()
+        let olderServer: V2SessionChangeScopes = try decode([
+            "supported": true, "isGit": true,
+            "options": [["id": "all", "source": "pushedCommitsAndOwnEdits", "base": "HEAD"]],
+            "turns": [["id": "t1", "fileCount": 1]],
+        ])
+        let model = SessionChangesModel(load: { _ in value }, loadScopes: { olderServer },
+                                        currentTurnId: "t1")
+        await model.open()
+        #expect(model.latestTurn == nil)
+        #expect(model.olderTurns.isEmpty)
+    }
+
+    @Test @MainActor func onlyTurnNotFoundReadsAsAGoneTurn() {
+        let gone = HTTPError.server(statusCode: 404, message: "turn not found",
+                                    detail: .string("turn not found"))
+        let noSession = HTTPError.server(statusCode: 404, message: "session not found",
+                                         detail: .string("session not found"))
+        let bare = HTTPError.server(statusCode: 404, message: "Not Found")
+        #expect(V2SessionDetailService.changesNotFound(gone, query: .turn("t1"))
+                is SessionTurnChangesGone)
+        #expect(V2SessionDetailService.changesNotFound(gone, query: .turn(nil))
+                is SessionTurnChangesGone)
+        // A deleted session is not an aged-out turn.
+        #expect(V2SessionDetailService.changesNotFound(noSession, query: .turn("t1"))
+                is SessionChangesUnavailable)
+        #expect(V2SessionDetailService.changesNotFound(bare, query: .turn("t1"))
+                is SessionChangesUnavailable)
+        #expect(V2SessionDetailService.changesNotFound(gone, query: .branchDefault)
+                is SessionChangesUnavailable)
+    }
+
+    @Test func mergedFilesAndOutsideFlagsDecode() throws {
+        let value: V2SessionChanges = try decode([
+            "isGit": true, "root": "/work/repo", "base": "abc",
+            "files": [
+                ["path": "src/a.ts", "status": "modified", "added": 1, "removed": 1,
+                 "binary": false, "patch": "", "truncated": false],
+                ["path": "/home/u/n.md", "status": "modified", "added": 1, "removed": 0,
+                 "binary": false, "patch": "", "truncated": false,
+                 "source": "cumulative", "outsideRepo": true],
+                ["path": "/work/repo/.env", "status": "modified", "added": 1, "removed": 1,
+                 "binary": false, "patch": "", "truncated": false,
+                 "source": "turn", "outsideRepo": true, "ignored": true],
+            ],
+            "fileCount": 3, "truncated": false, "outsideIncomplete": true,
+        ])
+        #expect(value.files.map(\.outsideRepo) == [nil, true, true])
+        #expect(value.files.map(\.ignored) == [nil, nil, true])
+        #expect(value.files[1].source == "cumulative")
+        #expect(value.outsideIncomplete == true)
+        #expect(value.outsideWindowed == nil)
+        #expect(value.turn == nil)
+    }
 }

@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import asyncio
+import json
 from types import SimpleNamespace
 from typing import Any
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -672,7 +675,7 @@ def test_changes_still_works_when_the_timeline_read_fails() -> None:
 def test_changes_rejects_unsupported_scopes_before_calling_the_connector() -> None:
     rpc = FakeRpc()
     response = _client(FakeStore(), rpc).get(
-        "/sessions/sess_1/changes", params={"scope": "turn"}
+        "/sessions/sess_1/changes", params={"scope": "worktree"}
     )
     assert response.status_code == 422
     assert rpc.calls == []
@@ -819,7 +822,12 @@ def test_scopes_reports_an_old_connector_as_unsupported() -> None:
     response = _client(FakeStore(), rpc).get("/sessions/sess_1/changes/scopes")
 
     assert response.status_code == 200
-    assert response.json()["result"] == {"supported": False}
+    assert response.json()["result"] == {
+        "supported": False,
+        "turnScope": True,
+        "turns": [],
+        "turnsTruncated": False,
+    }
 
 
 def test_scopes_maps_other_failures() -> None:
@@ -1858,3 +1866,389 @@ def test_flag_off_keeps_the_change_paths_unbounded_per_entry(monkeypatch) -> Non
     rpc.calls.clear()
     _page(store, rpc)
     assert rpc.calls[0][1]["paths"] == []
+
+
+# --- M4b part 2: scope=turn -------------------------------------------------
+
+
+def _turn_row(
+    turn_id: str | None,
+    path: str,
+    diff: str = _ONE_LINE_DIFF,
+    *,
+    status: str = "completed",
+    created: str = "2026-12-04T08:00:00Z",
+    **content: Any,
+) -> SimpleNamespace:
+    return SimpleNamespace(
+        content={
+            "kind": "file_change",
+            "toolName": "Edit",
+            "changes": [
+                {"path": path, "action": "update", "toolName": "Edit", "diff": diff}
+            ],
+            **content,
+        },
+        source=SimpleNamespace(turnId=turn_id),
+        status=status,
+        createdAt=created,
+        updatedAt=created,
+    )
+
+
+def _turn_page(store: FakeStore, rpc: FakeRpc, **params: Any) -> dict[str, Any]:
+    return _page(store, rpc, scope="turn", **params)
+
+
+_TURN_A_DIFF = "--- a/a.ts\n+++ b/a.ts\n@@ -1 +1 @@\n-a1\n+a2\n"
+_TURN_B_DIFF = "--- a/a.ts\n+++ b/a.ts\n@@ -1 +1 @@\n-a2\n+a3\n"
+
+
+def test_turn_scope_shows_only_that_turns_edits_without_the_connector() -> None:
+    rpc = FakeRpc()
+    store = FakeStore(cwd="/work")
+    store.items = [
+        _turn_row("t1", "/work/repo/src/a.ts", _TURN_A_DIFF),
+        _turn_row("t2", "/work/repo/src/a.ts", _TURN_B_DIFF),
+        _turn_row("t2", "/home/u/.claude/memory/n.md"),
+        _turn_row(None, "/work/repo/old.ts"),
+    ]
+
+    newest = _turn_page(store, rpc)
+    older = _turn_page(store, rpc, turn="t1")
+
+    assert rpc.calls == []
+    assert newest["turn"] == "t2" and newest["scope"] == "turn"
+    # No payload-level source: the sheet keeps its scope menu.
+    assert "source" not in newest
+    assert newest["isGit"] is True and newest["truncated"] is False
+    assert [f["path"] for f in newest["files"]] == [
+        "repo/src/a.ts",
+        "/home/u/.claude/memory/n.md",
+    ]
+    assert {f["source"] for f in newest["files"]} == {"turn"}
+    assert "+a3" in newest["files"][0]["patch"]
+    assert "+a2" not in newest["files"][0]["patch"]
+    assert all("outsideRepo" not in f for f in newest["files"])
+    assert [f["path"] for f in older["files"]] == ["repo/src/a.ts"]
+    assert "+a2" in older["files"][0]["patch"] and "+a3" not in older["files"][0]["patch"]
+    assert newest["fileCount"] == 2 and older["fileCount"] == 1
+
+
+def test_turn_scope_skips_failed_live_and_synthetic_rows() -> None:
+    store = FakeStore(cwd="/work")
+    store.items = [
+        _turn_row("t1", "/work/ok.md"),
+        _turn_row("t1", "/work/failed.md", isError=True),
+        _turn_row("t1", "/work/live.md", status="running"),
+        _turn_row("t1", "/work/lost.md", synthetic=True),
+    ]
+    page = _turn_page(store, FakeRpc(), turn="t1")
+    assert [f["path"] for f in page["files"]] == ["ok.md"]
+
+
+def test_turn_scope_reads_path_only_rows_even_with_the_outside_flag_off(
+    monkeypatch,
+) -> None:
+    monkeypatch.setenv("AGENT_SERVER_CHANGES_OUTSIDE_REPO", "0")
+    store = FakeStore(cwd="/work")
+    store.items = [
+        SimpleNamespace(
+            content={"kind": "file_change", "path": "/work/p.md", "patch": _ONE_LINE_DIFF},
+            source={"turnId": "t1"},
+            status="completed",
+        )
+    ]
+    page = _turn_page(store, FakeRpc())
+    assert [f["path"] for f in page["files"]] == ["p.md"]
+    assert (page["files"][0]["added"], page["files"][0]["removed"]) == (1, 1)
+
+
+def test_turn_scope_without_any_turn_is_an_empty_page() -> None:
+    store = FakeStore(cwd="/work")
+    store.items = [_turn_row(None, "/work/a.md")]
+    page = _turn_page(store, FakeRpc())
+    assert page["turn"] is None
+    assert page["files"] == [] and page["fileCount"] == 0
+    assert page["isGit"] is True and page["truncated"] is False
+
+
+def test_an_unknown_turn_is_not_found() -> None:
+    store = FakeStore(cwd="/work")
+    store.items = [_turn_row("t1", "/work/a.md")]
+    response = _client(store, FakeRpc()).get(
+        "/sessions/sess_1/changes", params={"scope": "turn", "turn": "gone"}
+    )
+    assert response.status_code == 404
+    assert response.json()["detail"] == "turn not found"
+
+
+def test_turn_scope_validation() -> None:
+    rpc = FakeRpc()
+    client = _client(FakeStore(), rpc)
+    cases = [
+        {"scope": "turn", "base": "HEAD"},
+        {"scope": "turn", "head": "HEAD"},
+        {"scope": "turn", "commit": SHA},
+        {"scope": "branch", "turn": "t1"},
+        {"scope": "commit", "commit": SHA, "turn": "t1"},
+        {"turn": "t1"},
+        {"scope": "turn", "turn": "x" * (sessions_changes.MAX_TURN_ID_CHARS + 1)},
+    ]
+    for params in cases:
+        assert client.get("/sessions/sess_1/changes", params=params).status_code == 422, params
+    assert rpc.calls == []
+
+
+def test_turn_scope_marks_a_turn_the_window_starts_inside_as_truncated() -> None:
+    store = FakeStore(cwd="/work")
+    store.items = [_turn_row("t1", "/work/a.md"), _turn_row("t2", "/work/b.md")]
+    store.timeline_has_more = True
+
+    first = _turn_page(store, FakeRpc(), turn="t1")
+    second = _turn_page(store, FakeRpc(), turn="t2")
+
+    assert first["truncated"] is True
+    assert second["truncated"] is False
+
+
+@pytest.mark.parametrize("child_status", ["completed", "running"])
+def test_a_background_child_row_on_an_older_turn_does_not_make_it_this_turn(
+    child_status: str,
+) -> None:
+    # A background agent dispatched in t1 writes after t2's last edit; its
+    # child rows are recorded on t1 (the dispatching turn). The pill shows t2
+    # (it scans main rows only), so the server's newest turn must be t2 too.
+    rpc = FakeRpc()
+    rpc.responses["git.scopes"] = {"isGit": True, "options": [], "commits": [], "refs": []}
+    store = FakeStore(cwd="/w")
+    store.items = [
+        _turn_row("t1", "/w/a.md"),
+        _turn_row("t2", "/w/b.md"),
+        _turn_row("t2", "/w/c.md"),
+        _turn_row("t1", "/w/bg.md", status=child_status, parentItemId="card_1"),
+    ]
+
+    result = _client(store, rpc).get("/sessions/sess_1/changes/scopes").json()["result"]
+    page = _turn_page(store, FakeRpc())
+
+    assert [turn["id"] for turn in result["turns"]] == ["t2", "t1"]
+    assert page["turn"] == "t2"
+    assert [f["path"] for f in page["files"]] == ["b.md", "c.md"]
+    # The child row still belongs to t1's own page once it has settled.
+    older = _turn_page(store, FakeRpc(), turn="t1")
+    expected = ["a.md", "bg.md"] if child_status == "completed" else ["a.md"]
+    assert [f["path"] for f in older["files"]] == expected
+
+
+def test_a_turn_with_only_child_rows_in_the_window_sorts_after_main_turns() -> None:
+    rpc = FakeRpc()
+    rpc.responses["git.scopes"] = {"isGit": True, "options": [], "commits": [], "refs": []}
+    store = FakeStore(cwd="/w")
+    store.items = [
+        _turn_row("t2", "/w/b.md"),
+        _turn_row("t1", "/w/bg.md", parentItemId="card_1"),
+        _turn_row("t1", "/w/bg2.md", parentItemId="card_1"),
+    ]
+
+    result = _client(store, rpc).get("/sessions/sess_1/changes/scopes").json()["result"]
+
+    assert [turn["id"] for turn in result["turns"]] == ["t2", "t1"]
+    assert _turn_page(store, FakeRpc())["turn"] == "t2"
+
+
+def test_a_cut_window_flags_every_turn_it_cannot_prove_whole() -> None:
+    # Child rows interleave turns: the window's oldest row belongs to t1 (a
+    # background agent's late write), yet t2 may also have older rows beyond
+    # the window. Only a turn whose first main row follows another turn's
+    # main row is proven to start inside the window.
+    rpc = FakeRpc()
+    rpc.responses["git.scopes"] = {"isGit": True, "options": [], "commits": [], "refs": []}
+    store = FakeStore(cwd="/w")
+    store.items = [
+        _turn_row("t1", "/w/bg.md", parentItemId="card_1"),
+        _turn_row("t2", "/w/b.md"),
+        _turn_row("t1", "/w/bg2.md", parentItemId="card_1"),
+        _turn_row("t3", "/w/c-child.md", parentItemId="card_3"),
+        _turn_row("t3", "/w/c.md"),
+    ]
+    store.timeline_has_more = True
+
+    result = _client(store, rpc).get("/sessions/sess_1/changes/scopes").json()["result"]
+    partial = {turn["id"]: turn["partial"] for turn in result["turns"]}
+
+    assert [turn["id"] for turn in result["turns"]] == ["t3", "t2", "t1"]
+    assert partial == {"t3": False, "t2": True, "t1": True}
+    assert _turn_page(store, FakeRpc(), turn="t1")["truncated"] is True
+    assert _turn_page(store, FakeRpc(), turn="t2")["truncated"] is True
+    assert _turn_page(store, FakeRpc(), turn="t3")["truncated"] is False
+
+    # The same rows in a complete window flag nothing.
+    store.timeline_has_more = False
+    result = _client(store, rpc).get("/sessions/sess_1/changes/scopes").json()["result"]
+    assert [turn["partial"] for turn in result["turns"]] == [False, False, False]
+    assert _turn_page(store, FakeRpc(), turn="t2")["truncated"] is False
+
+
+def test_turn_scope_shares_the_page_patch_budget(monkeypatch) -> None:
+    monkeypatch.setattr(sessions_changes, "MAX_CHANGES_BYTES", 120)
+    big = "--- a/x\n+++ b/x\n@@ -1 +1 @@\n-" + "a" * 60 + "\n+" + "b" * 60 + "\n"
+    store = FakeStore(cwd="/work")
+    store.items = [_turn_row("t1", "/work/a.md"), _turn_row("t1", "/work/big.md", big)]
+    page = _turn_page(store, FakeRpc())
+    assert [f["path"] for f in page["files"]] == ["a.md"]
+    assert page["truncated"] is True
+
+
+def test_turn_scope_drops_files_instead_of_exceeding_the_response_cap(
+    monkeypatch,
+) -> None:
+    store = FakeStore(cwd="/work")
+    store.items = [
+        _turn_row("t1", "/work/a.md"),
+        _turn_row("t1", "/work/b.md"),
+    ]
+    whole = _turn_page(store, FakeRpc())
+    size = len(json.dumps(whole, ensure_ascii=False, separators=(",", ":")).encode())
+    monkeypatch.setattr(sessions_changes, "MAX_CHANGES_RESPONSE_BYTES", size - 10)
+
+    page = _turn_page(store, FakeRpc())
+
+    assert [f["path"] for f in page["files"]] == ["a.md"]
+    assert page["fileCount"] == 1 and page["truncated"] is True
+
+
+def test_turn_scope_reports_a_failed_timeline_read() -> None:
+    store = FakeStore(cwd="/work")
+    store.timeline_error = RuntimeError("db down")
+    response = _client(store, FakeRpc()).get(
+        "/sessions/sess_1/changes", params={"scope": "turn"}
+    )
+    assert response.status_code == 503
+
+
+def test_turn_scope_honours_the_request_budget(monkeypatch) -> None:
+    store = FakeStore(cwd="/work")
+    store.items = [_turn_row("t1", "/work/a.md")]
+    clock = iter([100.0, 126.0])
+    monkeypatch.setattr(sessions_changes, "_monotonic", lambda: next(clock, 200.0))
+    response = _client(store, FakeRpc()).get(
+        "/sessions/sess_1/changes", params={"scope": "turn"}
+    )
+    assert response.status_code == 504
+    assert store.timeline_calls == []
+
+
+def test_a_slow_timeline_read_times_out_inside_the_budget(monkeypatch) -> None:
+    class SlowStore(FakeStore):
+        async def list_timeline_file_changes(
+            self, *, session_id: str, limit: int
+        ) -> tuple[list[Any], bool]:
+            await asyncio.sleep(5)
+            return [], False
+
+    clock = iter([100.0, 124.95])
+    monkeypatch.setattr(sessions_changes, "_monotonic", lambda: next(clock, 200.0))
+    response = _client(SlowStore(cwd="/work"), FakeRpc()).get(
+        "/sessions/sess_1/changes", params={"scope": "turn"}
+    )
+    assert response.status_code == 504
+
+
+def test_turn_scope_needs_an_online_connector_like_every_changes_read() -> None:
+    response = _client(FakeStore(), FakeRpc(online=False)).get(
+        "/sessions/sess_1/changes", params={"scope": "turn"}
+    )
+    assert response.status_code == 409
+
+
+def test_scopes_list_the_turns_newest_first() -> None:
+    rpc = FakeRpc()
+    rpc.responses["git.scopes"] = {"isGit": True, "options": [], "commits": [], "refs": []}
+    store = FakeStore(cwd="/work")
+    store.items = [
+        _turn_row("t1", "/work/a.md", created="2026-12-04T01:00:00Z"),
+        _turn_row("t1", "a.md", created="2026-12-04T01:05:00Z"),
+        _turn_row("t2", "/work/b.md", created="2026-12-04T02:00:00Z"),
+        _turn_row("t2", "/work/c.md", created="2026-12-04T02:01:00Z"),
+        _turn_row("t3", "/work/d.md", status="running"),
+        _turn_row(None, "/work/e.md"),
+    ]
+
+    result = _client(store, rpc).get("/sessions/sess_1/changes/scopes").json()["result"]
+
+    assert result["supported"] is True and result["turnScope"] is True
+    assert result["turnsTruncated"] is False
+    assert result["turns"] == [
+        {
+            "id": "t2",
+            "fileCount": 2,
+            "startedAt": "2026-12-04T02:00:00Z",
+            "endedAt": "2026-12-04T02:01:00Z",
+            "partial": False,
+        },
+        {
+            "id": "t1",
+            "fileCount": 1,
+            "startedAt": "2026-12-04T01:00:00Z",
+            "endedAt": "2026-12-04T01:05:00Z",
+            "partial": False,
+        },
+    ]
+
+
+def test_scopes_cap_the_turn_list_and_mark_a_cut_window() -> None:
+    rpc = FakeRpc()
+    rpc.responses["git.scopes"] = {"isGit": True, "options": [], "commits": [], "refs": []}
+    store = FakeStore(cwd="/work")
+    count = sessions_changes.MAX_SCOPE_TURNS + 3
+    store.items = [_turn_row(f"t{index}", f"/work/{index}.md") for index in range(count)]
+    result = _client(store, rpc).get("/sessions/sess_1/changes/scopes").json()["result"]
+    assert len(result["turns"]) == sessions_changes.MAX_SCOPE_TURNS
+    assert result["turns"][0]["id"] == f"t{count - 1}"
+    assert result["turnsTruncated"] is True
+
+    store.items = store.items[:2]
+    store.timeline_has_more = True
+    result = _client(store, rpc).get("/sessions/sess_1/changes/scopes").json()["result"]
+    assert [turn["id"] for turn in result["turns"]] == ["t1", "t0"]
+    assert [turn["partial"] for turn in result["turns"]] == [False, True]
+    assert result["turnsTruncated"] is True
+
+
+def test_scopes_carry_turns_for_an_old_connector_and_a_non_git_session() -> None:
+    store = FakeStore(cwd="/work")
+    store.items = [_turn_row("t1", "/work/a.md")]
+    rpc = FakeRpc()
+    rpc.error = ConnectorRpcError(
+        "connector_error", "unsupported connector method: git.scopes"
+    )
+    old = _client(store, rpc).get("/sessions/sess_1/changes/scopes").json()["result"]
+    assert old["supported"] is False
+    assert [turn["id"] for turn in old["turns"]] == ["t1"]
+
+    rpc = FakeRpc()
+    rpc.responses["git.scopes"] = {"isGit": False, "options": [], "commits": [], "refs": []}
+    plain = _client(store, rpc).get("/sessions/sess_1/changes/scopes").json()["result"]
+    assert plain["isGit"] is False
+    assert [turn["id"] for turn in plain["turns"]] == ["t1"]
+
+
+def test_scopes_still_answer_when_the_timeline_read_fails() -> None:
+    rpc = FakeRpc()
+    rpc.responses["git.scopes"] = {"isGit": True, "options": [], "commits": [], "refs": []}
+    store = FakeStore(cwd="/work")
+    store.timeline_error = RuntimeError("db down")
+    result = _client(store, rpc).get("/sessions/sess_1/changes/scopes").json()["result"]
+    assert result["supported"] is True
+    assert result["turns"] == []
+
+
+def test_branch_pages_are_unchanged_by_the_turn_scope() -> None:
+    rpc = FakeRpc()
+    rpc.response = _repo_result([_git_file("src/a.ts")], None)
+    store = FakeStore(cwd="/work")
+    store.items = [_turn_row("t1", "/work/repo/src/a.ts")]
+    page = _page(store, rpc)
+    assert "turn" not in page and "scope" not in page
+    assert page["files"] == [_git_file("src/a.ts")]

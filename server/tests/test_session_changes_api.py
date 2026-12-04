@@ -140,6 +140,69 @@ def test_changes_passes_recent_file_change_paths_for_repo_fallback() -> None:
     ]
 
 
+def test_changes_synthesizes_turn_files_when_no_repository_exists() -> None:
+    rpc = FakeRpc()
+    rpc.response = {
+        "isGit": False,
+        "root": "/home/ubuntu",
+        "files": [],
+        "fileCount": 0,
+        "truncated": False,
+    }
+    store = FakeStore(cwd="/home/ubuntu")
+    store.items = [
+        SimpleNamespace(
+            content={
+                "kind": "file_change",
+                "changes": [
+                    {
+                        "path": "/home/ubuntu/.claude/memory/MEMORY.md",
+                        "action": "update",
+                        "diff": (
+                            "--- a/MEMORY.md\n"
+                            "+++ b/MEMORY.md\n"
+                            "@@ -1 +1,2 @@\n"
+                            "-old\n"
+                            "+new\n"
+                            "+more\n"
+                        ),
+                    }
+                ],
+            }
+        )
+    ]
+
+    response = _client(store, rpc).get("/sessions/sess_1/changes")
+
+    assert response.status_code == 200
+    result = response.json()["result"]
+    assert result["isGit"] is True
+    assert result["source"] == "turn"
+    assert result["fileCount"] == 1
+    file = result["files"][0]
+    assert file["path"] == "/home/ubuntu/.claude/memory/MEMORY.md"
+    assert file["status"] == "modified"
+    assert (file["added"], file["removed"]) == (2, 1)
+
+
+def test_changes_keeps_the_non_git_empty_state_without_turn_files() -> None:
+    rpc = FakeRpc()
+    rpc.response = {
+        "isGit": False,
+        "root": "/home/ubuntu",
+        "files": [],
+        "fileCount": 0,
+        "truncated": False,
+    }
+
+    response = _client(FakeStore(cwd="/home/ubuntu"), rpc).get(
+        "/sessions/sess_1/changes"
+    )
+
+    assert response.status_code == 200
+    assert response.json()["result"]["isGit"] is False
+
+
 def test_changes_still_works_when_the_timeline_read_fails() -> None:
     rpc = FakeRpc()
     store = FakeStore()

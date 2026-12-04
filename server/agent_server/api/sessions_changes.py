@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -12,7 +13,10 @@ from agent_server.core.models import RpcResponsePayload
 from agent_server.deps import current_user_id, get_rpc, get_store
 from agent_server.infra.connector_rpc import ConnectorRpcManager
 from agent_server.infra.repositories.facade import Store
-from agent_server.services.connector_rpc import ConnectorServiceError
+from agent_server.services.connector_rpc import (
+    ConnectorServiceError,
+    ConnectorUpstreamError,
+)
 from agent_server.services.workspace import (
     WorkspaceServiceError,
     WorkspaceSessionNotFoundError,
@@ -32,7 +36,22 @@ MAX_CHANGES_FILES = 500
 MAX_CHANGES_RESPONSE_BYTES = 14 * 1024 * 1024
 CHANGES_TIMEOUT_SECONDS = 60.0
 
-SUPPORTED_SCOPES = frozenset({"branch"})
+SUPPORTED_SCOPES = frozenset({"branch", "commit"})
+#: The scope menu's data. Small (≤50 refs + ≤50 commits) and cheap to compute,
+#: but it runs several git commands, so it gets its own short budget.
+SCOPES_TIMEOUT_SECONDS = 20.0
+MAX_SCOPES_RESPONSE_BYTES = 512 * 1024
+#: The connector validates every revision too; the server rejects garbage
+#: before it costs a round trip and names the parameter in the 422.
+_REVISION_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_./~^@{}-]{0,199}$")
+#: A commit picked from the scope menu is a full SHA (SHA-1 or SHA-256),
+#: never a ref expression or an abbreviation a hex-named branch could shadow:
+#: `commit^` must name exactly that commit's first parent.
+_COMMIT_RE = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
+#: An old connector rejects a method it does not know with this message
+#: (`ConnectorRequestSession.dispatch`). The scopes endpoint then reports
+#: `supported: false` so the client hides the menu instead of failing.
+_UNSUPPORTED_METHOD_MARKER = "unsupported connector method"
 MAX_CHANGE_PATHS = 50
 #: The non-git fallback renders the turn's own `file_change` entries; keep the
 #: same file ceiling as a git page so a mobile response stays bounded.
@@ -592,28 +611,19 @@ def _merge_changes(
     }
 
 
-@router.get("/{session_id}/changes", response_model=RpcResponsePayload)
-async def get_session_changes(
-    session_id: str,
-    scope: str = Query(default="branch"),
-    base: str | None = Query(default=None, max_length=200),
-    head: str | None = Query(default=None, max_length=200),
-    user_id: str = Depends(current_user_id),
-    store: Store = Depends(get_store),
-    manager: ConnectorRpcManager = Depends(get_rpc),
-) -> RpcResponsePayload:
-    """The session workspace's read-only git diff.
+def _checked_revision(value: str | None, name: str) -> str | None:
+    if value is None or value == "":
+        return None
+    if not _REVISION_RE.fullmatch(value):
+        raise HTTPException(status_code=422, detail=f"{name} is not a valid revision")
+    return value
 
-    v1 supports only `scope=branch`: the connector resolves the repository
-    from the session cwd and diffs the worktree (or `head`, when given)
-    against `base`. With no `base`, the connector uses the merge-base with the
-    branch's upstream when one exists, otherwise `HEAD` (uncommitted work).
-    """
 
-    if scope not in SUPPORTED_SCOPES:
-        raise HTTPException(status_code=422, detail="unsupported changes scope")
+async def _changes_session(
+    session_id: str, user_id: str, store: Store, manager: ConnectorRpcManager
+) -> Any:
     try:
-        session = await local_rpc_session(session_id, user_id, store, manager)
+        return await local_rpc_session(session_id, user_id, store, manager)
     except WorkspaceSessionNotFoundError:
         raise HTTPException(status_code=404, detail="session not found") from None
     except WorkspaceServiceError as exc:
@@ -622,23 +632,115 @@ async def get_session_changes(
         raise_connector_service_error(exc)
         raise  # unreachable; the helper always raises
 
-    # A session can run from a parent directory while editing a git worktree
-    # below it (`cwd=/home/ubuntu`, edits in `/home/ubuntu/<worktree>`). The
-    # repository is then invisible to `git rev-parse <cwd>`, so the connector
-    # also receives the recent file positions as a bounded fallback.
-    change_items: list[Any] = []
-    change_rows_truncated = False
+
+async def _session_change_rows(
+    store: Store, session_id: str
+) -> tuple[list[Any], bool, list[str]]:
+    """The turn's file-change rows, whether they were capped, and their paths.
+
+    A session can run from a parent directory while editing a git worktree
+    below it (`cwd=/home/ubuntu`, edits in `/home/ubuntu/<worktree>`). The
+    repository is then invisible to `git rev-parse <cwd>`, so the connector
+    also receives the recent file positions as a bounded fallback. The diff
+    and the scope menu must resolve the same repository, so both use this.
+    """
+
     try:
-        change_items, change_rows_truncated = await store.list_timeline_file_changes(
+        items, truncated = await store.list_timeline_file_changes(
             session_id=session_id, limit=MAX_FILE_CHANGE_ROWS
         )
-        change_paths = _change_paths(change_items)
+        return items, truncated, _change_paths(items)
     except Exception:
         logger.warning(
             "timeline file-change read failed while resolving change paths",
             exc_info=True,
         )
-        change_paths = []
+        return [], False, []
+
+
+@router.get("/{session_id}/changes/scopes", response_model=RpcResponsePayload)
+async def get_session_change_scopes(
+    session_id: str,
+    user_id: str = Depends(current_user_id),
+    store: Store = Depends(get_store),
+    manager: ConnectorRpcManager = Depends(get_rpc),
+) -> RpcResponsePayload:
+    """What the Changes sheet's scope menu can offer.
+
+    Proxies the connector's read-only `git.scopes`: ready-made `base`/`head`
+    pairs for All / Own edits / Pushed commits, plus the branch's commits
+    for `scope=commit`. A connector that predates `git.scopes` answers
+    `supported: false`; the client then keeps the fixed branch view.
+    """
+
+    session = await _changes_session(session_id, user_id, store, manager)
+    _, _, change_paths = await _session_change_rows(store, session_id)
+    try:
+        result: Any = await request_connector(
+            manager,
+            session.connectorId,
+            "git.scopes",
+            {"sessionId": session_id, "root": session.cwd, "paths": change_paths},
+            timeout=SCOPES_TIMEOUT_SECONDS,
+        )
+    except ConnectorUpstreamError as exc:
+        if _UNSUPPORTED_METHOD_MARKER in (exc.detail or ""):
+            return RpcResponsePayload(ok=True, result={"supported": False})
+        raise_connector_service_error(exc)
+        raise  # unreachable
+    except ConnectorServiceError as exc:
+        raise_connector_service_error(exc)
+        raise  # unreachable
+    if not isinstance(result, dict) or not isinstance(result.get("options", []), list):
+        raise HTTPException(status_code=502, detail="invalid git scopes response")
+    encoded = json.dumps(result, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    if len(encoded) > MAX_SCOPES_RESPONSE_BYTES:
+        raise HTTPException(status_code=502, detail="git scopes response exceeds the size limit")
+    return RpcResponsePayload(ok=True, result={**result, "supported": True})
+
+
+@router.get("/{session_id}/changes", response_model=RpcResponsePayload)
+async def get_session_changes(
+    session_id: str,
+    scope: str = Query(default="branch"),
+    base: str | None = Query(default=None, max_length=200),
+    head: str | None = Query(default=None, max_length=200),
+    commit: str | None = Query(default=None, max_length=64),
+    user_id: str = Depends(current_user_id),
+    store: Store = Depends(get_store),
+    manager: ConnectorRpcManager = Depends(get_rpc),
+) -> RpcResponsePayload:
+    """The session workspace's read-only git diff.
+
+    `scope=branch`: the connector resolves the repository from the session
+    cwd and diffs the worktree (or `head`, when given) against `base`. With
+    no `base`, the connector uses the fork point from the integration line
+    (`origin/core|main|master`), else the upstream's, else `HEAD`.
+
+    `scope=commit`: one commit's own diff, `<commit>^..<commit>` (first
+    parent). `commit` is a SHA from the scope menu; `base`/`head` must not be
+    sent with it. A root commit has no parent and is never listed by the
+    menu (its list is `<fork point>..HEAD`).
+    """
+
+    if scope not in SUPPORTED_SCOPES:
+        raise HTTPException(status_code=422, detail="unsupported changes scope")
+    base = _checked_revision(base, "base")
+    head = _checked_revision(head, "head")
+    if scope == "commit":
+        if base is not None or head is not None:
+            raise HTTPException(
+                status_code=422, detail="scope=commit does not take base or head"
+            )
+        if not commit or not _COMMIT_RE.fullmatch(commit):
+            raise HTTPException(status_code=422, detail="scope=commit needs a commit sha")
+        base, head = f"{commit}^", commit
+    elif commit:
+        raise HTTPException(status_code=422, detail="commit is only valid with scope=commit")
+    session = await _changes_session(session_id, user_id, store, manager)
+    change_items, change_rows_truncated, change_paths = await _session_change_rows(
+        store, session_id
+    )
 
     try:
         result: Any = await request_connector(
@@ -664,8 +766,9 @@ async def get_session_changes(
         raise HTTPException(status_code=502, detail="invalid git diff response")
     # A file outside every repository (a memory note, a scratch file) has no
     # branch diff. Its own turn row still carries the patch, so show that
-    # instead of the "not a git repository" empty state.
-    if not result.get("isGit"):
+    # instead of the "not a git repository" empty state. A commit scope has
+    # no turn equivalent: it stays the connector's answer.
+    if not result.get("isGit") and scope == "branch":
         # A row-truncated window can start a chain in the middle; replaying
         # that suffix is not the session's cumulative diff. Keep the per-edit
         # patches and say the payload is truncated instead.
@@ -692,4 +795,6 @@ async def get_session_changes(
     encoded = json.dumps(result, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     if len(encoded) > MAX_CHANGES_RESPONSE_BYTES:
         raise HTTPException(status_code=502, detail="git diff response exceeds the size limit")
+    if scope == "commit":
+        result = {**result, "scope": "commit", "commit": commit}
     return RpcResponsePayload(ok=True, result=result)

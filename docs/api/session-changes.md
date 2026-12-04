@@ -33,7 +33,7 @@ Claude 历史回放从 transcript 的 `toolUseResult.structuredPatch` / `type`
 
 查询参数：
 
-- `scope=branch`（v1 只支持这一个值）
+- `scope=branch`（默认）或 `scope=commit`（M4a，见下节）
 - `base`（可选，revision；缺省时 connector 优先取集成分支 `origin/core`，
   其次 `origin/main`/`origin/master` 的 merge-base；这些分支都不存在时回退
   到上游分支，最后取 `HEAD`。只要存在上述集成分支，分支已 push、upstream
@@ -103,10 +103,66 @@ Claude 历史回放从 transcript 的 `toolUseResult.structuredPatch` / `type`
 列表；来源以 `source` 为准。设置环境变量
 `AGENT_SERVER_CHANGES_CUMULATIVE=0` 可直接跳过重建、只走拼接回退。
 
+## Scope 菜单（M4a，对齐官方 `DiffScopeStore` / `ScopeMenu`）
+
+`GET /sessions/{sessionId}/changes/scopes` 代理 connector 的只读 `git.scopes`，
+仓库解析和 `/changes` 完全相同（会话 cwd，必要时用 timeline 的 file_change
+路径找 cwd 下的 worktree）。响应：
+
+```jsonc
+{ "ok": true, "result": {
+  "supported": true,                 // 旧 connector（无 git.scopes）为 false，其余字段缺省
+  "isGit": true, "root": "/repo",
+  "branch": "feat/x", "head": "<sha>", "upstream": "origin/feat/x",
+  "base": "<fork sha>", "baseRef": "origin/core",
+  "options": [
+    {"id": "all", "source": "pushedCommitsAndOwnEdits", "base": "<fork>", "head": null},
+    {"id": "ownEdits", "source": "ownEdits", "base": "HEAD", "head": null},
+    {"id": "pushedCommits", "source": "pushedCommits", "base": "<upstream fork>", "head": "<upstream sha>"}
+  ],
+  "commits": [{"sha": "…", "shortSha": "…", "subject": "…", "authorTime": "ISO8601", "parents": ["…"]}],
+  "commitsTruncated": false,
+  "refs": [{"name": "origin/core", "sha": "…", "kind": "remote"}], "refsTruncated": false
+}}
+```
+
+映射（**推断**，官方只给出 source 名，没有 git 语义；已在真实仓库上核对过
+返回形状）：
+
+| option | base..head | 说明 |
+| --- | --- | --- |
+| `all`（默认） | 集成分支 fork 点 .. worktree（含未跟踪） | 就是 `/changes` 不带 base 的默认值；含尚未推送的本地提交 |
+| `ownEdits` | `HEAD` .. worktree（含未跟踪） | 已在集成分支上时与 `all` 相同，不重复列出 |
+| `pushedCommits` | `merge-base(集成分支, upstream)` .. upstream 的 sha | 只在找到集成分支（origin/core/main/master）时列出；以 upstream 而不是 HEAD 求 fork 点：本地 rebase/merge 了新 core、或 upstream 本身就是集成分支时都不会混进别人的提交；起点等于 upstream（没推送任何东西）时不列出；前半段任一步失败或超时时整个菜单降级为只有默认 `all`（base=null），不返回 502 |
+| commit | `<sha>^` .. `<sha>`（第一父提交） | `scope=commit&commit=<40/64 位 sha>` |
+
+客户端只原样回传 option 里的 `base`/`head`，不自己拼 revision；upstream 一律以
+sha 回传，`upstream` 名字只用于显示（分支名可含 `+`、`#`、中文等正则不收的
+字符）。`commits` 是 `<fork 点>..HEAD`，`--no-merges --no-show-signature`，sha
+必须是 40/64 位十六进制，最多 50 个（`commitsTruncated`），因此根提交和合并
+提交不会出现在列表里；`refs` 最多 50 个、过滤 `*/HEAD`，当前 UI 未使用（为“选择 base 分支”预留）。
+列表命令失败只把对应 `*Truncated` 置 true，不让整个请求失败。connector 整个
+调用有 12 s 总预算（每条 git 命令 ≤5 s），低于 server 的 20 s RPC 超时；预算
+用完时 commits/refs 降级为空并标记截断。
+
+`scope=commit`：`commit` 必须是完整的 40/64 位小写十六进制 SHA（不收缩写，避免被
+十六进制命名的分支遮蔽）；不能同时传 `base`/`head`
+（422）；非 Git 会话不做 timeline 重建，原样返回 connector 结果；响应额外带
+`scope: "commit"`、`commit`。`base`/`head`/`commit` 服务端先过 revision 正则，
+connector 再校验一次。
+
+降级：旧 connector 报 `unsupported connector method` 时 scopes 返回
+`{supported:false}`；旧 server 对 scopes 回 404，iOS 同样当作不支持；两种
+情况下 iOS 隐藏菜单，保留原来的 branch 视图。非 Git 会话（`source`
+为 cumulative/turn）不显示菜单。M4b（仓库外 turn 文件并入、本回合 scope）
+不在此范围。iOS 在某个 scope 读取失败时仍保留标题菜单，失败页另有“回到全部
+变更”；scopes 首次读取失败时，失败页的重试会重新拉菜单。
+
 ### 安全
 
 Connector 的 `git.diff` 是本地 RPC 白名单方法，只跑
-`rev-parse` / `merge-base` / `diff` / `ls-files` 四个子命令；参数以 argv 数组
+`rev-parse` / `merge-base` / `diff` / `ls-files` 四个子命令（`git.scopes` 另加
+只读的 `symbolic-ref` / `for-each-ref` / `log` / `status`，输出都有字节上限）；参数以 argv 数组
 传入、不经 shell；`base`/`head` 先过 revision 正则，服务端还会校验会话归属、
 connector 在线和 `cwd`。命令不写 index、不 commit、不改工作区
 （`GIT_OPTIONAL_LOCKS=0`）。

@@ -8,15 +8,17 @@ struct SessionChangesSheet: View {
     let chat: SessionChatModel
 
     @State private var changes: SessionChangesModel
+    @State private var showsCommitList = false
     @Environment(\.dismiss) private var dismiss
 
     init(chat: SessionChatModel) {
         self.chat = chat
         let repository = chat.repository
         let sessionID = chat.session.id
-        _changes = State(initialValue: SessionChangesModel {
-            try await repository.changes(sessionId: sessionID)
-        })
+        _changes = State(initialValue: SessionChangesModel(
+            load: { query in try await repository.changes(sessionId: sessionID, query: query) },
+            loadScopes: { await repository.changeScopes(sessionId: sessionID) }
+        ))
     }
 
     var body: some View {
@@ -52,24 +54,148 @@ struct SessionChangesSheet: View {
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
         .presentationBackground(Color(uiColor: CodePageTheme.pageBackgroundUIColor))
-        .task { await changes.reload() }
+        .task { await changes.open() }
+        .sheet(isPresented: $showsCommitList) {
+            DiffCommitList(scopes: changes.scopes, selected: selectedCommitSHA) { commit in
+                showsCommitList = false
+                Task { await changes.select(.commit(commit)) }
+            }
+        }
+    }
+
+    private var selectedCommitSHA: String? {
+        if case let .commit(commit)? = changes.selection { return commit.sha }
+        return nil
     }
 
     /// Official `DiffChangesPageTitle`: the title IS the summary
-    /// ("N files changed +A −D"), not the word "Changes".
+    /// ("N files changed +A −D"), not the word "Changes". With scopes
+    /// available it is also the official `DiffScopeTitle`: the same summary
+    /// carrying the `ScopeMenu` (visual inferred; no official frame yet).
     @ViewBuilder private var changesTitle: some View {
-        switch changes.phase {
-        case let .loaded(payload):
-            HStack(spacing: 8) {
-                Text(String(localized: "\(payload.fileCount) 个文件已变更"))
-                    .font(.system(size: 15, weight: .semibold))
-                if payload.added > 0 || payload.removed > 0 {
-                    DiffCountLabel(added: payload.added, removed: payload.removed)
+        if changes.showsMenu {
+            Menu {
+                scopeMenu
+            } label: {
+                HStack(spacing: 6) {
+                    titleText
+                    AppSymbol("chevron.down", size: 11)
+                        .foregroundStyle(.secondary)
                 }
+                .foregroundStyle(.primary)
             }
-        default:
+            .accessibilityHint(String(localized: "切换变更范围，当前：\(Self.scopeName(changes))"))
+        } else {
+            titleText
+        }
+    }
+
+    /// The summary of the newest loaded payload (kept while the next scope
+    /// loads), or the plain word before the first load.
+    @ViewBuilder private var titleText: some View {
+        if let payload = changes.lastLoaded {
+            summary(payload)
+        } else {
             Text(String(localized: "Changes"))
                 .font(.system(size: 15, weight: .semibold))
+        }
+    }
+
+    private func summary(_ payload: V2SessionChanges) -> some View {
+        HStack(spacing: 8) {
+            Text(String(localized: "\(payload.fileCount) 个文件已变更"))
+                .font(.system(size: 15, weight: .semibold))
+            if payload.added > 0 || payload.removed > 0 {
+                DiffCountLabel(added: payload.added, removed: payload.removed)
+            }
+        }
+    }
+
+    /// Official `ScopeMenu { base, head, commit, commitsRow }`, as the
+    /// connector's ready-made options plus the commit row.
+    @ViewBuilder private var scopeMenu: some View {
+        Section {
+            ForEach(changes.scopes.options) { option in
+                Button {
+                    Task { await changes.select(.option(option)) }
+                } label: {
+                    if changes.isSelected(option) {
+                        Label(Self.optionName(option.id), systemImage: "checkmark")
+                    } else {
+                        Text(Self.optionName(option.id))
+                    }
+                }
+            }
+        }
+        if !changes.scopes.commits.isEmpty {
+            Section {
+                Button {
+                    showsCommitList = true
+                } label: {
+                    if let sha = selectedCommitSHA {
+                        Label(String(localized: "提交 \(String(sha.prefix(7)))…"), systemImage: "checkmark")
+                    } else {
+                        Text(String(localized: "选择提交…"))
+                    }
+                }
+            }
+        }
+    }
+
+    static func optionName(_ id: String) -> String {
+        switch id {
+        case "all": String(localized: "全部变更")
+        case "ownEdits": String(localized: "未提交的编辑")
+        case "pushedCommits": String(localized: "已推送的提交")
+        default: id
+        }
+    }
+
+    static func scopeName(_ model: SessionChangesModel) -> String {
+        switch model.selection {
+        case nil: optionName("all")
+        case let .option(option): optionName(option.id)
+        case let .commit(commit): String(localized: "提交 \(commit.shortSha)")
+        }
+    }
+
+    /// The official source annotation (`ownEdits` / `pushedCommits` /
+    /// `pushedCommitsAndOwnEdits`), worded for what AA's mapping actually
+    /// reads: `all` is the fork point to the worktree, so it also holds
+    /// commits not pushed yet — the official "only pushed commits and
+    /// Claude's edits" wording would overclaim.
+    private var sourceNote: String? {
+        switch changes.source {
+        case "pushedCommitsAndOwnEdits":
+            if changes.defaultIsWorktreeOnly {
+                return String(localized: "仅显示尚未提交的编辑。")
+            }
+            if let base = changes.scopes.baseRef {
+                return String(localized: "显示本分支相对 \(base) 的提交和尚未提交的编辑。")
+            }
+            return String(localized: "显示本分支的提交和尚未提交的编辑。")
+        case "ownEdits":
+            return String(localized: "仅显示尚未提交的编辑。")
+        case "pushedCommits":
+            if let upstream = changes.scopes.upstream {
+                return String(localized: "仅显示已推送到 \(upstream) 的提交。")
+            }
+            return String(localized: "仅显示已推送的提交。")
+        case "commit":
+            return String(localized: "仅显示这个提交相对其父提交的改动。")
+        default:
+            return nil
+        }
+    }
+
+    @ViewBuilder private var sourceNoteRow: some View {
+        if let sourceNote {
+            Text(sourceNote)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
         }
     }
 
@@ -84,7 +210,7 @@ struct SessionChangesSheet: View {
             emptyState(
                 icon: "checkmark.circle",
                 title: String(localized: "工作区没有差异"),
-                message: String(localized: "当前工作区相对比较基线没有文件差异。")
+                message: sourceNote ?? String(localized: "当前工作区相对比较基线没有文件差异。")
             )
         } else {
             changeList(payload)
@@ -94,6 +220,7 @@ struct SessionChangesSheet: View {
     private func changeList(_ payload: V2SessionChanges) -> some View {
         ScrollView {
             LazyVStack(spacing: 0, pinnedViews: [.sectionHeaders]) {
+                sourceNoteRow
                 ForEach(payload.files) { file in
                     ChangesFileSection(file: file)
                         .id("\(changes.revision)-\(file.path)")
@@ -139,9 +266,17 @@ struct SessionChangesSheet: View {
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
             Button(String(localized: "重试")) {
-                Task { await changes.reload() }
+                Task { await changes.retry() }
             }
             .buttonStyle(.bordered)
+            if changes.selection != nil {
+                // A scope that cannot be read (a commit rebased away, a
+                // pruned upstream) must never trap the reader in it.
+                Button(String(localized: "回到全部变更")) {
+                    Task { await changes.select(nil) }
+                }
+                .buttonStyle(.borderless)
+            }
         }
         .padding(32)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -424,5 +559,87 @@ private struct DiffCountLabel: View {
             }
         }
         .font(.system(size: 12, weight: .semibold).monospacedDigit())
+    }
+}
+
+// MARK: - Commit list
+
+/// Official `DiffCommitList`: the branch's commits, newest first; choosing
+/// one reloads the sheet with that commit's own diff (first parent).
+/// Visual inferred (standard `List`), no official frame yet.
+private struct DiffCommitList: View {
+    let scopes: V2SessionChangeScopes
+    let selected: String?
+    let choose: (V2SessionChangeScopes.Commit) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if scopes.commits.isEmpty {
+                    Text(String(localized: "这个分支没有可选的提交。"))
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    List {
+                        Section {
+                            ForEach(scopes.commits) { commit in
+                                Button { choose(commit) } label: { row(commit) }
+                                    .buttonStyle(.plain)
+                            }
+                        } footer: {
+                            if scopes.commitsTruncated {
+                                Text(String(localized: "仅列出最近 \(scopes.commits.count) 个提交。"))
+                            }
+                        }
+                    }
+                    .listStyle(.insetGrouped)
+                    .scrollContentBackground(.hidden)
+                }
+            }
+            .navigationTitle(String(localized: "选择提交"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button { dismiss() } label: {
+                        AppSymbol("xmark", size: 20).foregroundStyle(.primary)
+                    }
+                    .accessibilityLabel(String(localized: "关闭"))
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+        .presentationBackground(Color(uiColor: CodePageTheme.pageBackgroundUIColor))
+    }
+
+    private func row(_ commit: V2SessionChangeScopes.Commit) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Text(verbatim: commit.shortSha)
+                .font(.system(size: 13, weight: .medium, design: .monospaced))
+                .foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(verbatim: commit.subject)
+                    .font(.system(size: 15))
+                    .lineLimit(2)
+                if let time = Self.relative(commit.authorTime) {
+                    Text(verbatim: time)
+                        .font(.caption)
+                        .foregroundStyle(.tertiary)
+                }
+            }
+            Spacer(minLength: 0)
+            if commit.sha == selected {
+                AppSymbol("checkmark", size: 13).foregroundStyle(.tint)
+            }
+        }
+        .contentShape(Rectangle())
+    }
+
+    private static let isoParser = ISO8601DateFormatter()
+
+    static func relative(_ iso: String?) -> String? {
+        guard let iso, let date = isoParser.date(from: iso) else { return nil }
+        return date.formatted(.relative(presentation: .named))
     }
 }

@@ -13,6 +13,12 @@ nonisolated struct V2SessionChanges: Decodable, Hashable {
     let files: [V2FileDiff]
     let fileCount: Int
     let truncated: Bool
+    /// `cumulative` / `turn` when the server rebuilt a non-git session's diff
+    /// from its file-change rows (PR #50); nil for a git diff.
+    var source: String?
+    /// `commit` for a single-commit diff (`scope=commit`), otherwise nil.
+    var scope: String?
+    var commit: String?
 
     var added: Int { files.reduce(0) { $0 + $1.added } }
     var removed: Int { files.reduce(0) { $0 + $1.removed } }
@@ -31,6 +37,115 @@ nonisolated struct V2FileDiff: Decodable, Hashable, Identifiable {
 
     var id: String { path }
     var isRenamed: Bool { status == "renamed" }
+}
+
+/// One Changes read: which scope, and the exact revisions to send.
+///
+/// The client never composes git revisions: `branch` reads take the
+/// `base`/`head` pair a scope option carries verbatim (nil = the server's
+/// default fork point), and `commit` reads name a SHA from the scope menu.
+nonisolated struct V2SessionChangesQuery: Hashable {
+    var scope: String = "branch"
+    var base: String?
+    var head: String?
+    var commit: String?
+
+    static let branchDefault = V2SessionChangesQuery()
+
+    static func option(_ option: V2SessionChangeScopes.Option) -> Self {
+        V2SessionChangesQuery(scope: "branch", base: option.base, head: option.head)
+    }
+
+    static func commit(_ sha: String) -> Self {
+        V2SessionChangesQuery(scope: "commit", commit: sha)
+    }
+
+    var queryItems: [URLQueryItem] {
+        var items = [URLQueryItem(name: "scope", value: scope)]
+        if let base, !base.isEmpty { items.append(URLQueryItem(name: "base", value: base)) }
+        if let head, !head.isEmpty { items.append(URLQueryItem(name: "head", value: head)) }
+        if let commit, !commit.isEmpty { items.append(URLQueryItem(name: "commit", value: commit)) }
+        return items
+    }
+}
+
+/// What the Changes scope menu can offer (`GET …/changes/scopes`).
+///
+/// Mirrors the official `ScopeMenu { base, head, commit, commitsRow }`
+/// structure; the base/head pairs are computed by the connector.
+/// `supported == false` comes from a connector or server that predates the
+/// menu: the sheet then keeps the fixed branch view.
+nonisolated struct V2SessionChangeScopes: Decodable, Hashable {
+    nonisolated struct Option: Decodable, Hashable, Identifiable {
+        /// `all` | `ownEdits` | `pushedCommits`.
+        let id: String
+        /// Official source annotation: `pushedCommitsAndOwnEdits` |
+        /// `ownEdits` | `pushedCommits`.
+        let source: String
+        let base: String?
+        let head: String?
+    }
+
+    nonisolated struct Commit: Decodable, Hashable, Identifiable {
+        let sha: String
+        let shortSha: String
+        let subject: String
+        let authorTime: String?
+        let parents: [String]
+
+        var id: String { sha }
+    }
+
+    let supported: Bool
+    var isGit: Bool = false
+    var branch: String?
+    var upstream: String?
+    var baseRef: String?
+    var options: [Option] = []
+    var commits: [Commit] = []
+    var commitsTruncated: Bool = false
+
+    static let unsupported = V2SessionChangeScopes(supported: false)
+
+    init(supported: Bool) { self.supported = supported }
+
+    private enum CodingKeys: String, CodingKey {
+        case supported, isGit, branch, upstream, baseRef, options, commits, commitsTruncated
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        supported = try c.decodeIfPresent(Bool.self, forKey: .supported) ?? false
+        isGit = try c.decodeIfPresent(Bool.self, forKey: .isGit) ?? false
+        branch = try c.decodeIfPresent(String.self, forKey: .branch)
+        upstream = try c.decodeIfPresent(String.self, forKey: .upstream)
+        baseRef = try c.decodeIfPresent(String.self, forKey: .baseRef)
+        // An option or commit the client cannot read is dropped, not fatal:
+        // the menu shows fewer entries instead of failing the sheet.
+        options = (try? c.decodeIfPresent([Lossy<Option>].self, forKey: .options))?
+            .compactMap(\.value) ?? []
+        commits = (try? c.decodeIfPresent([Lossy<Commit>].self, forKey: .commits))?
+            .compactMap(\.value) ?? []
+        commitsTruncated = try c.decodeIfPresent(Bool.self, forKey: .commitsTruncated) ?? false
+    }
+
+    /// The menu is worth drawing only when it offers a real choice.
+    var offersChoice: Bool {
+        supported && isGit && (options.count > 1 || !commits.isEmpty)
+    }
+
+    func option(_ id: String) -> Option? { options.first { $0.id == id } }
+}
+
+private nonisolated struct Lossy<Value: Decodable>: Decodable {
+    let value: Value?
+    init(from decoder: Decoder) throws { value = try? Value(from: decoder) }
+}
+
+nonisolated struct V2SessionChangeScopesResponse: Decodable, Hashable {
+    let ok: Bool
+    let result: V2SessionChangeScopes?
+    let error: V2RuntimeError?
 }
 
 nonisolated struct V2SessionChangesResponse: Decodable, Hashable {

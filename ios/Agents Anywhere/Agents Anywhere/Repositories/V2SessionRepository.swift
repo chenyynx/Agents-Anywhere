@@ -297,12 +297,18 @@ final class V2SessionRepository {
     /// explicit, foreground read.
     func changes(
         sessionId: V2SessionID,
-        base: String? = nil,
-        head: String? = nil
+        query: V2SessionChangesQuery = .branchDefault
     ) async throws -> V2SessionChanges {
         try requireNetwork()
         let id = resolvedID(sessionId)
-        return try await detail.changes(sessionId: id, base: base, head: head)
+        return try await detail.changes(sessionId: id, query: query)
+    }
+
+    /// The Changes scope menu's data; `.unsupported` offline or on an older
+    /// server, so the sheet simply keeps its fixed branch view.
+    func changeScopes(sessionId: V2SessionID) async -> V2SessionChangeScopes {
+        guard (try? requireNetwork()) != nil else { return .unsupported }
+        return await detail.changeScopes(sessionId: resolvedID(sessionId))
     }
 
     /// Returns cached durable content immediately. Observe to keep live facts fresh.

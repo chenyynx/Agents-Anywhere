@@ -672,7 +672,7 @@ def test_changes_still_works_when_the_timeline_read_fails() -> None:
 def test_changes_rejects_unsupported_scopes_before_calling_the_connector() -> None:
     rpc = FakeRpc()
     response = _client(FakeStore(), rpc).get(
-        "/sessions/sess_1/changes", params={"scope": "commit"}
+        "/sessions/sess_1/changes", params={"scope": "turn"}
     )
     assert response.status_code == 422
     assert rpc.calls == []
@@ -716,3 +716,147 @@ def test_changes_rejects_a_response_over_the_file_limit() -> None:
     }
     response = _client(FakeStore(), rpc).get("/sessions/sess_1/changes")
     assert response.status_code == 502
+
+
+# --- M4a: scope=commit and the scope menu ---------------------------------
+
+SHA = "0123456789abcdef0123456789abcdef01234567"
+
+
+def test_commit_scope_diffs_the_commit_against_its_first_parent() -> None:
+    rpc = FakeRpc()
+    response = _client(FakeStore(), rpc).get(
+        "/sessions/sess_1/changes", params={"scope": "commit", "commit": SHA}
+    )
+
+    assert response.status_code == 200
+    method, params, _ = rpc.calls[0]
+    assert method == "git.diff"
+    assert (params["base"], params["head"]) == (f"{SHA}^", SHA)
+    result = response.json()["result"]
+    assert result["scope"] == "commit" and result["commit"] == SHA
+
+
+def test_commit_scope_never_falls_back_to_turn_files() -> None:
+    rpc = FakeRpc()
+    rpc.response = {"isGit": False, "files": [], "fileCount": 0, "truncated": False}
+    store = FakeStore()
+    store.items = [
+        SimpleNamespace(
+            content={
+                "kind": "file_change",
+                "changes": [
+                    {
+                        "path": "/work/repo/a.txt",
+                        "action": "update",
+                        "diff": "--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-a\n+b\n",
+                    }
+                ],
+            },
+            status="completed",
+        )
+    ]
+    response = _client(store, rpc).get(
+        "/sessions/sess_1/changes", params={"scope": "commit", "commit": SHA}
+    )
+
+    assert response.status_code == 200
+    assert [call[0] for call in rpc.calls] == ["git.diff"]
+    assert response.json()["result"]["isGit"] is False
+    assert response.json()["result"]["files"] == []
+
+
+def test_commit_scope_validation() -> None:
+    rpc = FakeRpc()
+    client = _client(FakeStore(), rpc)
+    cases = [
+        {"scope": "commit"},
+        {"scope": "commit", "commit": "HEAD"},
+        {"scope": "commit", "commit": "abc"},
+        {"scope": "commit", "commit": "0123456"},
+        {"scope": "commit", "commit": SHA.upper()},
+        {"scope": "commit", "commit": "--output=/tmp/x"},
+        {"scope": "commit", "commit": SHA, "base": "HEAD"},
+        {"scope": "commit", "commit": SHA, "head": "HEAD"},
+        {"scope": "branch", "commit": SHA},
+        {"base": "--output=/tmp/x"},
+        {"head": "a b"},
+    ]
+    for params in cases:
+        assert client.get("/sessions/sess_1/changes", params=params).status_code == 422, params
+    assert rpc.calls == []
+
+
+def test_scopes_proxies_git_scopes_with_the_same_repo_fallback_paths() -> None:
+    rpc = FakeRpc()
+    rpc.responses["git.scopes"] = {
+        "isGit": True,
+        "root": "/work/repo",
+        "options": [{"id": "all", "source": "pushedCommitsAndOwnEdits", "base": "abc", "head": None}],
+        "commits": [],
+        "refs": [],
+    }
+    store = FakeStore(cwd="/work")
+    response = _client(store, rpc).get("/sessions/sess_1/changes/scopes")
+
+    assert response.status_code == 200
+    result = response.json()["result"]
+    assert result["supported"] is True and result["options"][0]["id"] == "all"
+    method, params, timeout = rpc.calls[0]
+    assert method == "git.scopes"
+    assert params == {"sessionId": "sess_1", "root": "/work", "paths": []}
+    assert timeout == sessions_changes.SCOPES_TIMEOUT_SECONDS
+    assert store.timeline_calls == [
+        {"session_id": "sess_1", "limit": sessions_changes.MAX_FILE_CHANGE_ROWS}
+    ]
+
+
+def test_scopes_reports_an_old_connector_as_unsupported() -> None:
+    rpc = FakeRpc()
+    rpc.error = ConnectorRpcError(
+        "connector_error", "unsupported connector method: git.scopes"
+    )
+    response = _client(FakeStore(), rpc).get("/sessions/sess_1/changes/scopes")
+
+    assert response.status_code == 200
+    assert response.json()["result"] == {"supported": False}
+
+
+def test_scopes_maps_other_failures() -> None:
+    rpc = FakeRpc()
+    rpc.error = ConnectorRpcError("git_failed", "boom")
+    assert _client(FakeStore(), rpc).get("/sessions/sess_1/changes/scopes").status_code == 502
+    assert (
+        _client(FakeStore(), FakeRpc(online=False))
+        .get("/sessions/sess_1/changes/scopes")
+        .status_code
+        == 409
+    )
+    assert _client(FakeStore(), FakeRpc()).get("/sessions/nope/changes/scopes").status_code == 404
+
+
+def test_scopes_rejects_a_malformed_or_oversized_response() -> None:
+    rpc = FakeRpc()
+    rpc.responses["git.scopes"] = ["not", "a", "dict"]
+    assert _client(FakeStore(), rpc).get("/sessions/sess_1/changes/scopes").status_code == 502
+    rpc.responses["git.scopes"] = {"options": [], "refs": ["x" * (600 * 1024)]}
+    assert _client(FakeStore(), rpc).get("/sessions/sess_1/changes/scopes").status_code == 502
+
+
+def test_commit_scope_maps_a_bad_revision_to_bad_gateway() -> None:
+    rpc = FakeRpc()
+    rpc.error = ConnectorRpcError("GitDiffError", "fatal: bad revision")
+    response = _client(FakeStore(), rpc).get(
+        "/sessions/sess_1/changes", params={"scope": "commit", "commit": SHA}
+    )
+    assert response.status_code == 502
+    assert [call[0] for call in rpc.calls] == ["git.diff"]
+
+
+def test_scopes_passes_a_non_git_answer_through_as_supported() -> None:
+    rpc = FakeRpc()
+    rpc.responses["git.scopes"] = {"isGit": False, "root": "/w", "options": [], "commits": [], "refs": []}
+    response = _client(FakeStore(), rpc).get("/sessions/sess_1/changes/scopes")
+    assert response.status_code == 200
+    assert response.json()["result"]["supported"] is True
+    assert response.json()["result"]["isGit"] is False

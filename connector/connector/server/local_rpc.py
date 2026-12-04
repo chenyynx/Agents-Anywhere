@@ -28,6 +28,7 @@ class LocalRpcHandler:
         "fs.watch",
         "fs.unwatch",
         "git.diff",
+        "git.scopes",
         "fs.cumulativeDiff",
         "shell.exec",
         "shell.task.start",
@@ -93,6 +94,8 @@ class LocalRpcHandler:
             return await self.local_ops.fs_unwatch(params)
         if method == "git.diff":
             return await self.local_ops.git_diff(params)
+        if method == "git.scopes":
+            return await self.local_ops.git_scopes(params)
         if method == "fs.cumulativeDiff":
             return await self.local_ops.cumulative_diff(params)
         if method == "shell.exec":

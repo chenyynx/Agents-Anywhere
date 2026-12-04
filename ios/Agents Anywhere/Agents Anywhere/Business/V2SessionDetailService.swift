@@ -27,15 +27,13 @@ struct V2SessionDetailService {
     /// envelope once, so every caller sees either a payload or an error.
     func changes(
         sessionId: V2SessionID,
-        base: String? = nil,
-        head: String? = nil
+        query: V2SessionChangesQuery = .branchDefault
     ) async throws -> V2SessionChanges {
         let response: V2SessionChangesResponse
         do {
             response = try await sessionAPI.sessionChanges(
                 sessionId: sessionId,
-                base: base,
-                head: head
+                query: query
             )
         } catch let error as HTTPError where error.statusCode == 404 {
             // A server that predates the endpoint answers 404; say so instead
@@ -47,6 +45,19 @@ struct V2SessionDetailService {
             throw SessionChangesUnavailable()
         }
         return result
+    }
+
+    /// The scope menu's data. Every way of not having it — a server or
+    /// connector that predates it, a failed read — is `.unsupported`: the
+    /// menu is an enhancement, never a reason to fail the sheet.
+    func changeScopes(sessionId: V2SessionID) async -> V2SessionChangeScopes {
+        do {
+            let response = try await sessionAPI.sessionChangeScopes(sessionId: sessionId)
+            guard response.ok, let result = response.result else { return .unsupported }
+            return result
+        } catch {
+            return .unsupported
+        }
     }
 
     func loadOlderItems(

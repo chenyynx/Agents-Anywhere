@@ -48,13 +48,15 @@ protocol V2SessionAPIProtocol {
         beforeOrderSeq: Int?,
         limit: Int
     ) async throws -> V2SessionTimelinePage
-    /// The session workspace's read-only branch diff (`scope=branch`). The
-    /// server proxies to the connector's fixed-subcommand git service.
+    /// The session workspace's read-only diff for one scope (`branch` with a
+    /// base/head pair, or `commit`). The server proxies to the connector's
+    /// fixed-subcommand git service.
     func sessionChanges(
         sessionId: V2SessionID,
-        base: String?,
-        head: String?
+        query: V2SessionChangesQuery
     ) async throws -> V2SessionChangesResponse
+    /// The Changes scope menu's data (`GET …/changes/scopes`).
+    func sessionChangeScopes(sessionId: V2SessionID) async throws -> V2SessionChangeScopesResponse
 }
 
 extension V2SessionAPIProtocol {
@@ -62,10 +64,14 @@ extension V2SessionAPIProtocol {
     /// sheet shows its unavailable state instead of inventing rows.
     func sessionChanges(
         sessionId: V2SessionID,
-        base: String?,
-        head: String?
+        query: V2SessionChangesQuery
     ) async throws -> V2SessionChangesResponse {
         throw SessionChangesUnavailable()
+    }
+
+    /// Without the endpoint the menu stays hidden.
+    func sessionChangeScopes(sessionId: V2SessionID) async throws -> V2SessionChangeScopesResponse {
+        V2SessionChangeScopesResponse(ok: true, result: .unsupported, error: nil)
     }
 
     /// Test doubles and older conformers answer the plain page, which is
@@ -298,20 +304,20 @@ struct V2SessionAPI: V2SessionAPIProtocol {
 
     func sessionChanges(
         sessionId: V2SessionID,
-        base: String?,
-        head: String?
+        query: V2SessionChangesQuery
     ) async throws -> V2SessionChangesResponse {
-        var queryItems: [URLQueryItem] = [URLQueryItem(name: "scope", value: "branch")]
-        if let base, !base.isEmpty {
-            queryItems.append(URLQueryItem(name: "base", value: base))
-        }
-        if let head, !head.isEmpty {
-            queryItems.append(URLQueryItem(name: "head", value: head))
-        }
         let request = HTTPRequest<EmptyRequestBody, V2SessionChangesResponse>(
             method: .get,
             path: sessionPath(sessionId, suffix: "changes"),
-            queryItems: queryItems
+            queryItems: query.queryItems
+        )
+        return try await transport.send(request)
+    }
+
+    func sessionChangeScopes(sessionId: V2SessionID) async throws -> V2SessionChangeScopesResponse {
+        let request = HTTPRequest<EmptyRequestBody, V2SessionChangeScopesResponse>(
+            method: .get,
+            path: sessionPath(sessionId, suffix: "changes/scopes")
         )
         return try await transport.send(request)
     }

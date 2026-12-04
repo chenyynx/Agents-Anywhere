@@ -91,6 +91,9 @@ class LocalOps:
     async def git_diff(self, params: dict[str, Any]) -> dict[str, Any]:
         return await self.git.diff(params)
 
+    async def git_scopes(self, params: dict[str, Any]) -> dict[str, Any]:
+        return await self.git.scopes(params)
+
     async def cumulative_diff(self, params: dict[str, Any]) -> dict[str, Any]:
         return await self.cumulative.diff(params)
 

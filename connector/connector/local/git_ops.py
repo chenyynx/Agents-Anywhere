@@ -1,7 +1,8 @@
 """Read-only git diff for the Changes sheet.
 
 Only a fixed set of subcommands runs (``rev-parse`` / ``merge-base`` / ``diff``
-/ ``ls-files``), always as an argv array with no shell, and revisions are
+/ ``ls-files``, plus ``symbolic-ref`` / ``for-each-ref`` / ``log`` / ``status`` for the scope
+menu), always as an argv array with no shell, and revisions are
 validated before they reach git. The caller names a session workspace; the
 service resolves the repository root itself and never writes to the index or
 the worktree (``GIT_OPTIONAL_LOCKS=0``, no add/reset/commit).
@@ -15,6 +16,7 @@ import re
 import stat
 import subprocess
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -35,6 +37,11 @@ MAX_LS_FILES_BYTES = 1_000_000
 #: cwd is not itself a repository (a worktree opened from a parent directory)
 #: can still resolve the repository that holds those files.
 MAX_FALLBACK_PATHS = 64
+#: The scope menu lists at most this many refs and commits; a long-lived
+#: branch beyond it is marked truncated rather than paged.
+MAX_SCOPE_REFS = 50
+MAX_SCOPE_COMMITS = 50
+MAX_SCOPE_SUBJECT_CHARS = 200
 
 _REVISION_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_./~^@{}-]{0,199}$")
 _CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
@@ -453,6 +460,116 @@ def _fallback_repo_root(root: Path, raw_paths: Any) -> Path | None:
     return max(counts, key=lambda path: (counts[path], len(path.parts)))
 
 
+def _resolve_top(root: Path, raw_paths: Any) -> str | None:
+    top = _run_text(root, ["rev-parse", "--show-toplevel"])
+    if not top:
+        fallback = _fallback_repo_root(root, raw_paths)
+        if fallback is not None:
+            top = _run_text(fallback, ["rev-parse", "--show-toplevel"])
+    return top or None
+
+
+#: Total wall-clock budget for one `git.scopes` call, below the server's
+#: 20 s RPC timeout so the connector answers (with fewer entries) first.
+SCOPES_BUDGET_SECONDS = 12.0
+SCOPES_STEP_TIMEOUT_SECONDS = 5.0
+_SHA_RE = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
+
+
+class _Budget:
+    def __init__(self, seconds: float) -> None:
+        self._deadline = time.monotonic() + seconds
+
+    def step(self) -> float:
+        remaining = self._deadline - time.monotonic()
+        if remaining <= 0.2:
+            raise GitDiffError("git scopes ran out of time")
+        return min(SCOPES_STEP_TIMEOUT_SECONDS, remaining)
+
+
+def _integration_ref(root: Path, budget: _Budget) -> tuple[str | None, str | None]:
+    """(merge-base sha, integration ref name) — the same search as `_default_base`."""
+
+    for name in ("origin/core", "origin/main", "origin/master"):
+        if not _run_text(root, ["rev-parse", "--verify", "--quiet", name], timeout=budget.step()):
+            continue
+        merge_base = _run_text(root, ["merge-base", "HEAD", name], timeout=budget.step())
+        if merge_base:
+            return merge_base, name
+    return None, None
+
+
+def _scope_refs(root: Path, budget: _Budget) -> tuple[list[dict[str, Any]], bool]:
+    output, capped = _read_capped(
+        root,
+        [
+            "for-each-ref",
+            "--sort=-committerdate",
+            "--format=%(refname)%00%(refname:short)%00%(objectname)",
+            "refs/heads",
+            "refs/remotes",
+        ],
+        256 * 1024,
+        timeout=budget.step(),
+    )
+    refs: list[dict[str, Any]] = []
+    for line in output.decode("utf-8", errors="replace").splitlines():
+        parts = line.split("\x00")
+        if len(parts) != 3:
+            continue
+        full, short, sha = parts
+        # `origin/HEAD` is a symbolic alias of another listed ref.
+        if full.endswith("/HEAD") or not _SHA_RE.fullmatch(sha):
+            continue
+        kind = "local" if full.startswith("refs/heads/") else "remote"
+        refs.append({"name": short, "sha": sha, "kind": kind})
+    truncated = capped or len(refs) > MAX_SCOPE_REFS
+    return refs[:MAX_SCOPE_REFS], truncated
+
+
+def _scope_commits(root: Path, base: str, budget: _Budget) -> tuple[list[dict[str, Any]], bool]:
+    output, capped = _read_capped(
+        root,
+        [
+            "log",
+            "--no-color",
+            # `log.showSignature=true` would prefix gpg text onto %H.
+            "--no-show-signature",
+            # A merge's first-parent diff is the whole merged line, not
+            # "this commit's change"; the menu lists the branch's own work.
+            "--no-merges",
+            f"--max-count={MAX_SCOPE_COMMITS + 1}",
+            "--format=%H%x00%h%x00%P%x00%aI%x00%s%x1e",
+            f"{base}..HEAD",
+            "--",
+        ],
+        512 * 1024,
+        timeout=budget.step(),
+    )
+    commits: list[dict[str, Any]] = []
+    for record in output.decode("utf-8", errors="replace").split("\x1e"):
+        record = record.strip("\n")
+        if not record:
+            continue
+        parts = record.split("\x00")
+        if len(parts) != 5:
+            continue
+        sha, short, parents, author_time, subject = parts
+        if not _SHA_RE.fullmatch(sha):
+            continue
+        commits.append(
+            {
+                "sha": sha,
+                "shortSha": short,
+                "parents": parents.split() if parents else [],
+                "authorTime": author_time,
+                "subject": subject[:MAX_SCOPE_SUBJECT_CHARS],
+            }
+        )
+    truncated = capped or len(commits) > MAX_SCOPE_COMMITS
+    return commits[:MAX_SCOPE_COMMITS], truncated
+
+
 class GitBackend:
     """A fixed-subcommand, read-only view of one workspace's git diff."""
 
@@ -460,6 +577,152 @@ class GitBackend:
         import asyncio
 
         return await asyncio.to_thread(self._diff_sync, params)
+
+    async def scopes(self, params: dict[str, Any]) -> dict[str, Any]:
+        import asyncio
+
+        return await asyncio.to_thread(self._scopes_sync, params)
+
+    def _scopes_sync(self, params: dict[str, Any]) -> dict[str, Any]:
+        """What the Changes scope menu can offer, as ready-made base/head pairs.
+
+        The client never composes git revisions: each option carries the
+        exact `base`/`head` to send back to `git.diff`, as SHAs.
+
+        * ``all`` (default, official ``pushedCommitsAndOwnEdits``): the fork
+          point from the integration line to the worktree — `git.diff`'s
+          own default.
+        * ``ownEdits``: ``HEAD`` to the worktree, untracked files included;
+          omitted when ``all`` is already that (on the integration branch).
+        * ``pushedCommits``: the *upstream's* fork point from the integration
+          line to the upstream tip. Anchoring on the upstream (not HEAD)
+          keeps a local rebase/merge of the integration line, or an upstream
+          that is the integration line itself, from leaking other people's
+          commits into "pushed". Omitted when the upstream adds nothing.
+        * commits: ``<fork point>..HEAD`` without merges, newest first; a
+          commit's diff is ``<commit>^..<commit>`` (the server builds it).
+        """
+
+        budget = _Budget(SCOPES_BUDGET_SECONDS)
+        root = workspace_root(params)
+        top = _resolve_top(root, params.get("paths"))
+        if not top:
+            return {"isGit": False, "root": str(root), "options": [], "commits": [], "refs": []}
+        repo = Path(top)
+        branch = _run_text(repo, ["symbolic-ref", "--quiet", "--short", "HEAD"], timeout=budget.step())
+        head_sha = _run_text(repo, ["rev-parse", "--verify", "--quiet", "HEAD"], timeout=budget.step())
+        if not head_sha:
+            # Unborn: only the worktree exists. `git.diff` renders it against
+            # the empty tree, so the default option is the only one.
+            return {
+                "isGit": True,
+                "root": str(repo),
+                "branch": branch,
+                "head": None,
+                "upstream": None,
+                "base": None,
+                "baseRef": None,
+                "options": [
+                    {"id": "all", "source": "pushedCommitsAndOwnEdits", "base": None, "head": None},
+                ],
+                "commits": [],
+                "commitsTruncated": False,
+                "refs": [],
+                "refsTruncated": False,
+            }
+        try:
+            # The upstream's *name* is display only (it may hold characters
+            # the revision check rejects); every revision sent back is a SHA.
+            upstream = _run_text(
+                repo,
+                ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"],
+                timeout=budget.step(),
+            )
+            upstream_sha = (
+                _run_text(repo, ["rev-parse", "--verify", "--quiet", "@{upstream}"], timeout=budget.step())
+                if upstream
+                else None
+            )
+            if upstream_sha and not _SHA_RE.fullmatch(upstream_sha):
+                upstream_sha = None
+            fork_sha, base_ref = _integration_ref(repo, budget)
+            if fork_sha:
+                # Same answer `_default_base` gives, without a second search.
+                default_base = "HEAD" if fork_sha == head_sha else fork_sha
+            else:
+                default_base = _default_base(repo)
+            base_sha = head_sha if default_base == "HEAD" else default_base
+
+            options: list[dict[str, Any]] = [
+                {"id": "all", "source": "pushedCommitsAndOwnEdits", "base": default_base, "head": None},
+            ]
+            if default_base != "HEAD":
+                # On the integration line itself "all" already is
+                # HEAD..worktree; a second, identical entry only confuses.
+                options.append({"id": "ownEdits", "source": "ownEdits", "base": "HEAD", "head": None})
+            # Without an integration line there is no fork point that tells
+            # "my pushed work" from "commits I have not pulled yet", so the
+            # option is left out rather than shown wrong.
+            if upstream_sha and base_ref:
+                pushed_base = _run_text(repo, ["merge-base", base_ref, upstream_sha], timeout=budget.step())
+                if pushed_base and pushed_base != upstream_sha:
+                    options.append(
+                        {
+                            "id": "pushedCommits",
+                            "source": "pushedCommits",
+                            "base": pushed_base,
+                            "head": upstream_sha,
+                        }
+                    )
+        except GitDiffError:
+            # The menu is an extra: a slow or failing repository still gets
+            # its default view (`git.diff`'s own default base), never a 502.
+            return {
+                "isGit": True,
+                "root": str(repo),
+                "branch": branch,
+                "head": head_sha,
+                "upstream": None,
+                "base": None,
+                "baseRef": None,
+                "options": [
+                    {"id": "all", "source": "pushedCommitsAndOwnEdits", "base": None, "head": None},
+                ],
+                "commits": [],
+                "commitsTruncated": True,
+                "refs": [],
+                "refsTruncated": True,
+            }
+
+        commits: list[dict[str, Any]] = []
+        commits_truncated = False
+        refs: list[dict[str, Any]] = []
+        refs_truncated = False
+        # A menu with fewer entries beats a failed sheet: list failures (and
+        # an exhausted budget) are reported as truncated, never as an error.
+        if base_sha != head_sha:
+            try:
+                commits, commits_truncated = _scope_commits(repo, base_sha, budget)
+            except GitDiffError:
+                commits_truncated = True
+        try:
+            refs, refs_truncated = _scope_refs(repo, budget)
+        except GitDiffError:
+            refs_truncated = True
+        return {
+            "isGit": True,
+            "root": str(repo),
+            "branch": branch,
+            "head": head_sha,
+            "upstream": upstream if upstream_sha else None,
+            "base": base_sha,
+            "baseRef": base_ref if fork_sha and default_base != "HEAD" else None,
+            "options": options,
+            "commits": commits,
+            "commitsTruncated": commits_truncated,
+            "refs": refs,
+            "refsTruncated": refs_truncated,
+        }
 
     def _diff_sync(self, params: dict[str, Any]) -> dict[str, Any]:
         root = workspace_root(params)
@@ -474,11 +737,7 @@ class GitBackend:
             max_files = DEFAULT_MAX_FILES
         max_files = min(max_files, DEFAULT_MAX_FILES)
 
-        top = _run_text(root, ["rev-parse", "--show-toplevel"])
-        if not top:
-            fallback = _fallback_repo_root(root, params.get("paths"))
-            if fallback is not None:
-                top = _run_text(fallback, ["rev-parse", "--show-toplevel"])
+        top = _resolve_top(root, params.get("paths"))
         if not top:
             return {
                 "isGit": False,

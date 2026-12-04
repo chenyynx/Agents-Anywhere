@@ -272,8 +272,9 @@ struct PendingSendStatusCapsule: View {
                     .foregroundStyle(AppTheme.composerControlGlyph(colorScheme))
                     .lineLimit(1)
                     .truncationMode(.tail)
-                    // The official line centres its text across the column.
-                    .frame(maxWidth: .infinity, alignment: .center)
+                    // The official line is full-width with the text starting
+                    // at its leading padding, not centred and not trailing.
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
             .buttonStyle(.plain)
             // One message has nothing more to show: the capsule is a label.

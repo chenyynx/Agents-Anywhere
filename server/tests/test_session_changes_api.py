@@ -49,7 +49,9 @@ class FakeRpc:
         self.online = online
         self.calls: list[tuple[str, dict[str, Any], float]] = []
         self.response: Any = {"isGit": True, "files": [], "fileCount": 0, "truncated": False}
+        self.responses: dict[str, Any] = {}
         self.error: Exception | None = None
+        self.cumulative_error: Exception | None = None
 
     async def is_online(self, connector_id: str) -> bool:
         return self.online and connector_id == "conn_1"
@@ -58,9 +60,16 @@ class FakeRpc:
         self, connector_id: str, method: str, params: dict[str, Any], *, timeout: float
     ) -> Any:
         self.calls.append((method, params, timeout))
+        if method == "fs.cumulativeDiff":
+            if self.cumulative_error is not None:
+                raise self.cumulative_error
+            return self.responses.get(
+                method,
+                {"files": [], "fileCount": 0, "truncated": False},
+            )
         if self.error is not None:
             raise self.error
-        return self.response
+        return self.responses.get(method, self.response)
 
 
 def _client(store: FakeStore, rpc: FakeRpc) -> TestClient:
@@ -135,6 +144,125 @@ def test_changes_passes_recent_file_change_paths_for_repo_fallback() -> None:
         "/home/ubuntu/wt/a.swift",
         "/home/ubuntu/wt/b.swift",
     ]
+
+
+def _edit_item(path: str, old: str, new: str, diff: str) -> SimpleNamespace:
+    return SimpleNamespace(
+        content={
+            "kind": "file_change",
+            "toolName": "Edit",
+            "input": {"old_string": old, "new_string": new, "replace_all": False},
+            "changes": [
+                {"path": path, "action": "update", "toolName": "Edit", "diff": diff}
+            ],
+        }
+    )
+
+
+_NOTE = "/home/ubuntu/note.md"
+_ONE_LINE_DIFF = "--- a/note.md\n+++ b/note.md\n@@ -1 +1 @@\n-a\n+b\n"
+
+
+def test_changes_prefers_the_cumulative_reconstruction() -> None:
+    rpc = FakeRpc()
+    rpc.response = {
+        "isGit": False,
+        "root": "/home/ubuntu",
+        "files": [],
+        "fileCount": 0,
+        "truncated": False,
+    }
+    store = FakeStore(cwd="/home/ubuntu")
+    store.items = [_edit_item(_NOTE, "a\n", "b\n", _ONE_LINE_DIFF)]
+    rpc.responses["fs.cumulativeDiff"] = {
+        "files": [
+            {
+                "path": _NOTE,
+                "oldPath": None,
+                "status": "modified",
+                "added": 1,
+                "removed": 1,
+                "binary": False,
+                "patch": _ONE_LINE_DIFF,
+                "truncated": False,
+            }
+        ],
+        "fileCount": 1,
+        "truncated": False,
+        "source": "cumulative",
+    }
+
+    response = _client(store, rpc).get("/sessions/sess_1/changes")
+
+    assert response.status_code == 200
+    result = response.json()["result"]
+    assert result["source"] == "cumulative"
+    assert [call[0] for call in rpc.calls] == ["git.diff", "fs.cumulativeDiff"]
+    assert rpc.calls[1][1]["files"] == [
+        {
+            "path": _NOTE,
+            "steps": [
+                {"action": "edit", "old": "a\n", "new": "b\n", "replaceAll": False}
+            ],
+        }
+    ]
+
+
+def test_changes_concatenates_per_edit_patches_when_reconstruction_fails() -> None:
+    rpc = FakeRpc()
+    rpc.response = {
+        "isGit": False,
+        "root": "/home/ubuntu",
+        "files": [],
+        "fileCount": 0,
+        "truncated": False,
+    }
+    rpc.cumulative_error = RuntimeError("connector does not support cumulative diff")
+    store = FakeStore(cwd="/home/ubuntu")
+    store.items = [
+        _edit_item(_NOTE, "a\n", "b\n", _ONE_LINE_DIFF),
+        _edit_item(_NOTE, "b\n", "c\n", _ONE_LINE_DIFF),
+    ]
+
+    response = _client(store, rpc).get("/sessions/sess_1/changes")
+
+    assert response.status_code == 200
+    result = response.json()["result"]
+    assert result["source"] == "turn"
+    file = result["files"][0]
+    assert (file["added"], file["removed"]) == (2, 2)
+    assert file["patch"].count("diff --git ") == 2
+
+
+def test_changes_cumulative_flag_off_skips_the_connector(monkeypatch) -> None:
+    monkeypatch.setenv("AGENT_SERVER_CHANGES_CUMULATIVE", "0")
+    rpc = FakeRpc()
+    rpc.response = {
+        "isGit": False,
+        "root": "/home/ubuntu",
+        "files": [],
+        "fileCount": 0,
+        "truncated": False,
+    }
+    store = FakeStore(cwd="/home/ubuntu")
+    store.items = [_edit_item(_NOTE, "a\n", "b\n", _ONE_LINE_DIFF)]
+
+    response = _client(store, rpc).get("/sessions/sess_1/changes")
+
+    assert response.status_code == 200
+    assert [call[0] for call in rpc.calls] == ["git.diff"]
+    assert response.json()["result"]["source"] == "turn"
+
+
+def test_changes_git_repo_never_calls_cumulative() -> None:
+    rpc = FakeRpc()
+    store = FakeStore(cwd="/home/ubuntu")
+    store.items = [_edit_item(_NOTE, "a\n", "b\n", _ONE_LINE_DIFF)]
+
+    response = _client(store, rpc).get("/sessions/sess_1/changes")
+
+    assert response.status_code == 200
+    assert [call[0] for call in rpc.calls] == ["git.diff"]
 
 
 def test_changes_synthesizes_turn_files_when_no_repository_exists() -> None:

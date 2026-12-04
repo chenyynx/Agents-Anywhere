@@ -1,0 +1,192 @@
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+from connector.local.cumulative_diff import CumulativeDiffBackend
+
+
+def _run(root: Path, files: list[dict]) -> dict:
+    return CumulativeDiffBackend()._diff_sync({"root": str(root), "files": files})
+
+
+def _file(result: dict, path: str = "note.md") -> dict:
+    return next(item for item in result["files"] if item["path"] == path)
+
+
+def test_one_edit_is_a_cumulative_diff(tmp_path: Path) -> None:
+    (tmp_path / "note.md").write_text("two\n")
+    result = _run(
+        tmp_path,
+        [
+            {
+                "path": "note.md",
+                "steps": [{"action": "edit", "old": "one\n", "new": "two\n"}],
+            }
+        ],
+    )
+
+    file = _file(result)
+    assert file["status"] == "modified"
+    assert (file["added"], file["removed"]) == (1, 1)
+    assert "-one" in file["patch"] and "+two" in file["patch"]
+    assert file["patch"].startswith("diff --git a/note.md b/note.md\n")
+
+
+def test_three_edits_collapse_to_one_patch(tmp_path: Path) -> None:
+    (tmp_path / "note.md").write_text("a\nBB\nC\n")
+    result = _run(
+        tmp_path,
+        [
+            {
+                "path": "note.md",
+                "steps": [
+                    {"action": "edit", "old": "b\n", "new": "B\n"},
+                    {"action": "edit", "old": "B\n", "new": "BB\n"},
+                    {"action": "edit", "old": "c\n", "new": "C\n"},
+                ],
+            }
+        ],
+    )
+
+    file = _file(result)
+    assert (file["added"], file["removed"]) == (2, 2)
+    assert "+BB" in file["patch"] and "-b" in file["patch"]
+    assert "+C" in file["patch"] and "-c" in file["patch"]
+    assert sum(1 for line in file["patch"].splitlines() if line.startswith("@@")) == 1
+
+
+def test_create_then_edit_is_an_added_file(tmp_path: Path) -> None:
+    (tmp_path / "note.md").write_text("hello\nthere\n")
+    result = _run(
+        tmp_path,
+        [
+            {
+                "path": "note.md",
+                "steps": [
+                    {"action": "create"},
+                    {"action": "edit", "old": "world\n", "new": "there\n"},
+                ],
+            }
+        ],
+    )
+
+    file = _file(result)
+    assert file["status"] == "added"
+    assert (file["added"], file["removed"]) == (2, 0)
+    assert "--- /dev/null" in file["patch"]
+    assert "+hello" in file["patch"] and "+there" in file["patch"]
+
+
+def test_replace_all_is_left_to_the_fallback(tmp_path: Path) -> None:
+    (tmp_path / "note.md").write_text("y\ny\n")
+    result = _run(
+        tmp_path,
+        [
+            {
+                "path": "note.md",
+                "steps": [
+                    {
+                        "action": "edit",
+                        "old": "x\n",
+                        "new": "y\n",
+                        "replaceAll": True,
+                    }
+                ],
+            }
+        ],
+    )
+
+    # Reversing a replace-all cannot tell which occurrences existed before
+    # the edit; the server's per-edit patches are the safe answer.
+    assert result["files"] == []
+
+
+def test_an_ambiguous_snippet_is_left_to_the_fallback(tmp_path: Path) -> None:
+    (tmp_path / "note.md").write_text("y\ny\n")
+    result = _run(
+        tmp_path,
+        [
+            {
+                "path": "note.md",
+                "steps": [{"action": "edit", "old": "x\n", "new": "y\n"}],
+            }
+        ],
+    )
+
+    assert result["files"] == []
+
+
+def test_an_unsupported_step_drops_the_file(tmp_path: Path) -> None:
+    (tmp_path / "note.md").write_text("new\n")
+    result = _run(
+        tmp_path,
+        [{"path": "note.md", "steps": [{"action": "delete"}]}],
+    )
+
+    assert result["files"] == []
+
+
+def test_paths_outside_the_workspace_are_ignored(tmp_path: Path) -> None:
+    root = tmp_path / "root"
+    root.mkdir()
+    outside = tmp_path / "outside.md"
+    outside.write_text("two\n")
+    result = _run(
+        root,
+        [
+            {
+                "path": str(outside),
+                "steps": [{"action": "edit", "old": "one\n", "new": "two\n"}],
+            }
+        ],
+    )
+
+    assert result["files"] == []
+
+
+def test_missing_files_are_skipped(tmp_path: Path) -> None:
+    result = _run(
+        tmp_path,
+        [
+            {
+                "path": "missing.md",
+                "steps": [{"action": "edit", "old": "one\n", "new": "two\n"}],
+            }
+        ],
+    )
+
+    assert result["files"] == []
+
+
+def test_a_fifo_is_never_read(tmp_path: Path) -> None:
+    pipe = tmp_path / "pipe"
+    os.mkfifo(pipe)
+    result = _run(
+        tmp_path,
+        [
+            {
+                "path": "pipe",
+                "steps": [{"action": "edit", "old": "one\n", "new": "two\n"}],
+            }
+        ],
+    )
+
+    assert result["files"] == []
+
+
+def test_a_missing_final_newline_is_marked(tmp_path: Path) -> None:
+    (tmp_path / "note.md").write_text("b")
+    result = _run(
+        tmp_path,
+        [
+            {
+                "path": "note.md",
+                "steps": [{"action": "edit", "old": "a", "new": "b"}],
+            }
+        ],
+    )
+
+    file = _file(result)
+    assert (file["added"], file["removed"]) == (1, 1)
+    assert "\\ No newline at end of file" in file["patch"]

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -36,6 +37,16 @@ MAX_CHANGE_PATHS = 50
 #: The non-git fallback renders the turn's own `file_change` entries; keep the
 #: same file ceiling as a git page so a mobile response stays bounded.
 MAX_TURN_FILES = 500
+#: One file's reconstructed patch shares the git page's per-file ceiling.
+MAX_TURN_PATCH_CHARS = 256_000
+MAX_EDIT_STEPS = 200
+#: The RPC frame is capped at 16 MiB; JSON escaping of old/new snippets can
+#: expand them, so the chain budget stays well below the frame limit.
+MAX_EDIT_CHARS = 4 * 1024 * 1024
+CUMULATIVE_TIMEOUT_SECONDS = 20.0
+#: Kill switch for the non-git cumulative reconstruction. Set to 0/off to
+#: return the per-edit concatenation without touching the connector.
+CUMULATIVE_FLAG_ENV = "AGENT_SERVER_CHANGES_CUMULATIVE"
 
 logger = logging.getLogger(__name__)
 
@@ -93,12 +104,13 @@ def _turn_changes(items: list[Any], root: str) -> dict[str, Any] | None:
 
     Non-git files (a memory note, a scratch file outside any repository) have
     no branch diff, but the connector's `file_change` rows already carry the
-    unified diff. This keeps the sheet useful for them. `source` marks the
-    synthesized payload; `isGit` stays true for clients that only look at it
-    before `files`, so older builds still render the list.
+    unified diff. Each edit is concatenated with a `diff --git` separator so a
+    file edited three times keeps all three hunks and the header counts sum
+    every edit. This is the fallback when cumulative reconstruction cannot run;
+    `source` marks the synthesized payload.
     """
 
-    by_path: dict[str, dict[str, Any]] = {}
+    entries: dict[str, dict[str, Any]] = {}
     for item in items:
         content = getattr(item, "content", None)
         if not isinstance(content, dict) or content.get("kind") != "file_change":
@@ -115,32 +127,71 @@ def _turn_changes(items: list[Any], root: str) -> dict[str, Any] | None:
             patch = change.get("diff")
             if not isinstance(patch, str):
                 patch = ""
-            action = change.get("action")
-            if isinstance(action, dict):
-                action = action.get("type")
-            status = {
-                "create": "added",
-                "add": "added",
-                "delete": "deleted",
-                "remove": "deleted",
-            }.get(action, "modified")
+            action = _action(change.get("action"))
+            entry = entries.get(path)
+            if entry is None:
+                entry = {
+                    "path": path,
+                    "oldPath": None,
+                    "status": "modified",
+                    "added": 0,
+                    "removed": 0,
+                    "binary": False,
+                    "patches": [],
+                    "truncated": False,
+                    "created": False,
+                    "deleted": False,
+                }
+                entries[path] = entry
+            if action in ("create", "add"):
+                entry["created"] = True
+            elif action in ("delete", "remove"):
+                entry["deleted"] = True
             added, removed = _diff_counts(patch)
-            by_path[path] = {
-                "path": path,
+            entry["added"] += added
+            entry["removed"] += removed
+            if patch:
+                if not patch.startswith("diff --git "):
+                    # The client's cleaner resets its hunk state on this
+                    # header; without it, a later `---`/`+++` is body text.
+                    patch = f"diff --git a/{path} b/{path}\n" + patch
+                entry["patches"].append(patch)
+    if not entries:
+        return None
+    files: list[dict[str, Any]] = []
+    truncated = False
+    total_chars = 0
+    for entry in entries.values():
+        patch = "".join(
+            part if part.endswith("\n") else part + "\n"
+            for part in entry["patches"]
+        )
+        if len(patch) > MAX_TURN_PATCH_CHARS:
+            patch = patch[:MAX_TURN_PATCH_CHARS]
+            entry["truncated"] = True
+        if total_chars + len(patch) > MAX_CHANGES_BYTES:
+            truncated = True
+            break
+        total_chars += len(patch)
+        files.append(
+            {
+                "path": entry["path"],
                 "oldPath": None,
-                "status": status,
-                "added": added,
-                "removed": removed,
+                "status": "deleted"
+                if entry["deleted"]
+                else "added"
+                if entry["created"]
+                else "modified",
+                "added": entry["added"],
+                "removed": entry["removed"],
                 "binary": False,
                 "patch": patch,
-                "truncated": False,
+                "truncated": entry["truncated"],
             }
-    if not by_path:
-        return None
-    files = list(by_path.values())
-    truncated = len(files) > MAX_TURN_FILES
-    if truncated:
+        )
+    if len(files) > MAX_TURN_FILES:
         files = files[:MAX_TURN_FILES]
+        truncated = True
     return {
         "isGit": True,
         "root": root,
@@ -150,6 +201,195 @@ def _turn_changes(items: list[Any], root: str) -> dict[str, Any] | None:
         "fileCount": len(files),
         "truncated": truncated,
         "source": "turn",
+    }
+
+
+def _action(value: Any) -> str:
+    if isinstance(value, dict):
+        value = value.get("type")
+    return value if isinstance(value, str) else ""
+
+
+def _edit_chains(items: list[Any]) -> list[dict[str, Any]]:
+    """The per-file edit chains the connector can undo in reverse.
+
+    Only Edit's literal old/new snippets (and a first Write/create) are
+    reconstructible. A file with any other step is left to the per-edit
+    fallback rather than guessing.
+    """
+
+    chains: dict[str, list[dict[str, Any]]] = {}
+    budget = 0
+    for item in items:
+        content = getattr(item, "content", None)
+        if not isinstance(content, dict) or content.get("kind") != "file_change":
+            continue
+        changes = content.get("changes")
+        if not isinstance(changes, list):
+            continue
+        source = content.get("input")
+        source = source if isinstance(source, dict) else {}
+        item_tool = content.get("toolName")
+        for change in changes:
+            if not isinstance(change, dict):
+                continue
+            path = change.get("path")
+            if not isinstance(path, str) or not path.strip():
+                continue
+            steps = chains.setdefault(path, [])
+            if len(steps) >= MAX_EDIT_STEPS:
+                continue
+            action = _action(change.get("action"))
+            tool = change.get("toolName") or item_tool
+            if action in ("create", "add"):
+                steps.append({"action": "create"})
+                continue
+            if action in ("delete", "remove"):
+                steps.append({"action": "delete"})
+                continue
+            if action not in ("update", "modify"):
+                steps.append({"action": "unsupported"})
+                continue
+            if tool == "Edit":
+                old = source.get("old_string")
+                new = source.get("new_string")
+                if isinstance(old, str) and isinstance(new, str):
+                    budget += len(old) + len(new)
+                    if budget > MAX_EDIT_CHARS:
+                        steps.append({"action": "unsupported"})
+                        continue
+                    steps.append(
+                        {
+                            "action": "edit",
+                            "old": old,
+                            "new": new,
+                            "replaceAll": bool(source.get("replace_all")),
+                        }
+                    )
+                else:
+                    steps.append({"action": "unsupported"})
+                continue
+            if tool == "MultiEdit":
+                edits = source.get("edits")
+                if not isinstance(edits, list):
+                    steps.append({"action": "unsupported"})
+                    continue
+                for edit in edits:
+                    if not isinstance(edit, dict):
+                        continue
+                    old = edit.get("old_string")
+                    new = edit.get("new_string")
+                    if not isinstance(old, str) or not isinstance(new, str):
+                        steps.append({"action": "unsupported"})
+                        break
+                    budget += len(old) + len(new)
+                    if budget > MAX_EDIT_CHARS:
+                        steps.append({"action": "unsupported"})
+                        break
+                    steps.append(
+                        {
+                            "action": "edit",
+                            "old": old,
+                            "new": new,
+                            "replaceAll": bool(edit.get("replace_all")),
+                        }
+                    )
+                continue
+            # Write-update overwrote a file whose previous body is unknown;
+            # patch-style runtimes carry no old/new snippets either.
+            steps.append({"action": "overwrite" if tool == "Write" else "unsupported"})
+    result: list[dict[str, Any]] = []
+    for path, steps in chains.items():
+        if not steps:
+            continue
+        if steps[0]["action"] == "create":
+            # The pre-session baseline is the empty file; later edits do not
+            # change where the cumulative diff starts.
+            steps = steps[:1]
+        if any(step["action"] not in ("create", "edit") for step in steps):
+            continue
+        result.append({"path": path, "steps": steps[:MAX_EDIT_STEPS]})
+    return result
+
+
+def _cumulative_enabled() -> bool:
+    return os.environ.get(CUMULATIVE_FLAG_ENV, "1").strip().lower() not in {
+        "0",
+        "false",
+        "no",
+        "off",
+    }
+
+
+async def _cumulative_changes(
+    manager: ConnectorRpcManager,
+    session: Any,
+    chains: list[dict[str, Any]],
+) -> dict[str, Any] | None:
+    if not chains or not _cumulative_enabled():
+        return None
+    try:
+        result = await request_connector(
+            manager,
+            session.connectorId,
+            "fs.cumulativeDiff",
+            {
+                "root": session.cwd,
+                "files": chains,
+                "maxBytes": MAX_CHANGES_BYTES,
+                "maxFiles": MAX_TURN_FILES,
+            },
+            timeout=CUMULATIVE_TIMEOUT_SECONDS,
+        )
+    except Exception:
+        logger.warning(
+            "cumulative diff unavailable; using per-edit patches", exc_info=True
+        )
+        return None
+    if not isinstance(result, dict) or not isinstance(result.get("files"), list):
+        return None
+    return result
+
+
+def _merge_changes(
+    cumulative: dict[str, Any] | None,
+    fallback: dict[str, Any] | None,
+    root: str,
+) -> dict[str, Any] | None:
+    cumulative_files = (
+        cumulative.get("files") if isinstance(cumulative, dict) else None
+    )
+    if not isinstance(cumulative_files, list) or not cumulative_files:
+        return fallback
+    merged: dict[str, dict[str, Any]] = {}
+    if isinstance(fallback, dict) and isinstance(fallback.get("files"), list):
+        for file in fallback["files"]:
+            if isinstance(file, dict) and isinstance(file.get("path"), str):
+                merged[file["path"]] = file
+    used = 0
+    for file in cumulative_files:
+        if not isinstance(file, dict) or not isinstance(file.get("path"), str):
+            continue
+        merged[file["path"]] = file
+        used += 1
+    if used == 0:
+        return fallback
+    files = list(merged.values())
+    truncated = (
+        bool(cumulative.get("truncated"))
+        or bool(isinstance(fallback, dict) and fallback.get("truncated"))
+        or len(files) > MAX_TURN_FILES
+    )
+    files = files[:MAX_TURN_FILES]
+    return {
+        "isGit": True,
+        "root": root,
+        "base": "turn",
+        "head": None,
+        "files": files,
+        "fileCount": len(files),
+        "truncated": truncated,
+        "source": "cumulative",
     }
 
 
@@ -226,9 +466,12 @@ async def get_session_changes(
     # branch diff. Its own turn row still carries the patch, so show that
     # instead of the "not a git repository" empty state.
     if not result.get("isGit"):
-        synthesized = _turn_changes(change_items, session.cwd)
-        if synthesized is not None:
-            result = synthesized
+        chains = _edit_chains(change_items)
+        cumulative = await _cumulative_changes(manager, session, chains)
+        fallback = _turn_changes(change_items, session.cwd)
+        merged = _merge_changes(cumulative, fallback, session.cwd)
+        if merged is not None:
+            result = merged
     files = result.get("files")
     if isinstance(files, list) and len(files) > MAX_CHANGES_FILES:
         raise HTTPException(status_code=502, detail="git diff response exceeds the file limit")

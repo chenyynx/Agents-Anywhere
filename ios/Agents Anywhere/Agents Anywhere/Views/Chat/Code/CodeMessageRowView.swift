@@ -72,6 +72,9 @@ struct CodeMessageRowView: View {
     var addsRowMargins: Bool = true
     /// The session's configured agent name for the notice copy.
     var interruptedAgentName: String = "Claude"
+    /// The interrupted notice's 「重试」: an explicit re-read of the session
+    /// state, never a replay of the stopped turn.
+    var onRetryInterrupted: (() -> Void)? = nil
     /// A collapsed tool row's tap. Navigation belongs to the page: a sheet
     /// owned by this row would sit inside a hosting cell that every streaming
     /// reconfigure rebuilds, and could dismiss an open detail.
@@ -110,6 +113,7 @@ struct CodeMessageRowView: View {
          showsInterruptedNotice: Bool = false,
          addsRowMargins: Bool = true,
          interruptedAgentName: String = "Claude",
+         onRetryInterrupted: (() -> Void)? = nil,
          onToolDetail: @escaping (CodeToolDetailRequest) -> Void = { _ in },
          onThinkingDetail: @escaping (CodeThinkingDetailRequest) -> Void = { _ in },
          attachmentResolver: @escaping ([V2AttachmentContent], String?) -> [ChatMessageAttachment] = { contents, _ in
@@ -139,6 +143,7 @@ struct CodeMessageRowView: View {
         self.showsInterruptedNotice = showsInterruptedNotice
         self.addsRowMargins = addsRowMargins
         self.interruptedAgentName = interruptedAgentName
+        self.onRetryInterrupted = onRetryInterrupted
         self.onToolDetail = onToolDetail
         self.onThinkingDetail = onThinkingDetail
         self.attachmentResolver = attachmentResolver
@@ -160,7 +165,8 @@ struct CodeMessageRowView: View {
                 if showsInterruptedNotice || turnActionCopyText != nil {
                     VStack(alignment: .leading, spacing: CodePageTheme.interMessageSpacing) {
                         if showsInterruptedNotice {
-                            ChatInterruptedNoticeCard(agentName: interruptedAgentName)
+                            ChatInterruptedNoticeCard(agentName: interruptedAgentName,
+                                                      onRetry: onRetryInterrupted)
                         }
                         if let turnActionCopyText {
                             CodeTurnActionBar(copyText: turnActionCopyText)
@@ -187,7 +193,8 @@ struct CodeMessageRowView: View {
                         }
                     }
                     if showsInterruptedNotice {
-                        ChatInterruptedNoticeCard(agentName: interruptedAgentName)
+                        ChatInterruptedNoticeCard(agentName: interruptedAgentName,
+                                                  onRetry: onRetryInterrupted)
                     }
                     if let turnActionCopyText {
                         CodeTurnActionBar(copyText: turnActionCopyText)

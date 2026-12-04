@@ -54,7 +54,11 @@ struct InputNoticeView: View {
             hapticTick += 1
         }
         .sensoryFeedback(.warning, trigger: hapticTick) { _, _ in
-            HapticGate.statusAllowed() && HapticGate.claimPopupHaptic()
+            // A success routed here only because the bottom toast is off is
+            // information, not an input error (the old success toast did not
+            // buzz).
+            guard !InputNoticeSources.isSilentSuccess(notice.id) else { return false }
+            return HapticGate.statusAllowed() && HapticGate.claimPopupHaptic()
         }
         .accessibilityIdentifier("chat.inputNotice")
     }
@@ -139,7 +143,11 @@ struct InputNoticeView: View {
                 AnthropiconView(name: "anthropicon.x", size: .medium)
                     .foregroundStyle(detailColor)
                     .frame(width: 32, height: 32)
+                    // 44 pt hit area without growing the notice row: pad, take
+                    // the shape, then give the layout back.
+                    .padding(6)
                     .contentShape(Rectangle())
+                    .padding(-6)
             }
             .buttonStyle(.plain)
             .accessibilityLabel(String(localized: "关闭此提示"))

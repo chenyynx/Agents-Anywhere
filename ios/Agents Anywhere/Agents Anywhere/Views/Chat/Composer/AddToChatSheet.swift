@@ -116,11 +116,13 @@ struct AddToChatSheet: View {
                     }
                     if isLoading { ProgressView(String(localized: "加载对话选项…")) }
                     if let loadingError {
-                        VStack(spacing: 8) {
-                            Text(loadingError).font(.system(size: 13)).foregroundStyle(.secondary)
-                            Button(String(localized: "重新加载")) { Task { await onReload() } }
-                                .font(.system(size: 13))
-                        }
+                        // A settings/catalog load failure is a danger notice
+                        // in place (notice redesign v1 §②), with the same
+                        // reload the old text pair offered.
+                        ChatDangerNoticeCard(
+                            title: String(localized: "无法加载对话选项"),
+                            message: loadingError,
+                            onRetry: { Task { await onReload() } })
                     }
                 }
                 .padding(.horizontal, ChatSheetMetrics.horizontalInset)

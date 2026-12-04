@@ -5,9 +5,12 @@ struct SheetCloseButton: View {
 
     var body: some View {
         Button(role: .close, action: action) {
-            Label(String(localized: "Close"), appSymbol: "xmark")
+            // The sheet X is Anthropicon artwork now, like the notice
+            // redesign's other icons (it used to resolve to the Lucide aa-X
+            // through `AppSymbolAssets`).
+            AnthropiconView(name: "anthropicon.x", size: .large)
         }
-        .labelStyle(.iconOnly)
+        .accessibilityLabel(Text(String(localized: "Close")))
         .keyboardShortcut(.cancelAction)
     }
 }

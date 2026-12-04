@@ -73,17 +73,33 @@ struct DeferredLoadFooter: View {
 
     var body: some View {
         let phase = phase
-        let note = note(phase)
-        VStack(alignment: .leading, spacing: 8) {
-            if !note.isEmpty {
-                CodeFootnoteText(text: note, tone: noteTone)
+        if phase == .failed {
+            // A load failure is a danger notice in place (notice redesign v1
+            // §②): the same copy the footer used, plus its one retry.
+            ChatDangerNoticeCard(title: failedTitle,
+                                 onRetry: showsControl ? { retryAll() } : nil)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(contentPadding)
+        } else {
+            let note = note(phase)
+            VStack(alignment: .leading, spacing: 8) {
+                if !note.isEmpty {
+                    CodeFootnoteText(text: note, tone: noteTone)
+                }
+                if showsControl {
+                    control(phase)
+                }
             }
-            if showsControl {
-                control(phase)
-            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(contentPadding)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(contentPadding)
+    }
+
+    /// Retries every row this footer speaks for.
+    private func retryAll() {
+        for id in ids where chat.deferredItems.phase(id) != .loaded {
+            chat.deferredItems.retry(id)
+        }
     }
 
     /// Read's in-card footer uses the same `text300` note as the official

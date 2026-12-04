@@ -615,7 +615,8 @@ struct SessionChatView: View, Equatable {
         VStack(spacing: 0) {
             // Empty (zero height) when nothing waits or with
             // `PendingSendStack.enabled` off.
-            PendingSendStackView(model: model, horizontalInset: stackInset, bottomGap: 8)
+            PendingSendStackView(model: model, onAttachment: openAttachment,
+                                 horizontalInset: stackInset, bottomGap: 8)
                 .traceChatLayout("pending-stack")
             // Kill-switch fallback only: with `PendingSendStack.enabled` off the
             // paused-queue banner draws here (it renders nothing while the
@@ -684,8 +685,10 @@ struct SessionChatView: View, Equatable {
     /// driven elsewhere always gets the read-only bar: it is the only
     /// successor of the removed takeover pill, and its 「接管」 still opens
     /// `SessionTakeoverConfirmation`. The archived stand-in is new behaviour
-    /// and follows `InputNoticeSlot.enabled`.
+    /// and follows `InputNoticeSlot.enabled`; the bar as a whole follows
+    /// `ReadOnlyReplacementBar.enabled` (off restores the plain composer).
     private var composerReplacement: ComposerReplacementKind? {
+        guard ReadOnlyReplacementBarSettings.isEnabled else { return nil }
         let archived = InputNoticeSlotSettings.enabled && (session.metadata?.archived ?? false)
         return ComposerReplacementKind.resolve(archived: archived, takeover: session.metadata?.takeover)
     }
@@ -1290,15 +1293,19 @@ struct SessionChatView: View, Equatable {
     private var openingMask: some View {
         ZStack {
             Color(uiColor: CodePageTheme.pageBackgroundUIColor)
-            VStack(spacing: 12) {
-                if let error = model.openingError, !model.timeline.hasPresentedSnapshot {
-                    Text(error).font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                    Button(String(localized: "重试")) { Task { await model.prepareOpening() } }
-                } else {
-                    ProgressView().progressViewStyle(.circular).accessibilityLabel(String(localized: "正在加载会话"))
-                }
+            if let error = model.openingError, !model.timeline.hasPresentedSnapshot {
+                // A first open that fails is the app-wide full-screen empty
+                // state (notice redesign v1 §⑦), not a bare line of text.
+                FullScreenEmptyState(
+                    icon: "anthropicon.warning",
+                    title: String(localized: "无法打开会话"),
+                    message: error,
+                    onRetry: { Task { await model.prepareOpening() } })
+            } else {
+                ProgressView().progressViewStyle(.circular)
+                    .accessibilityLabel(String(localized: "正在加载会话"))
+                    .padding(24).frame(maxWidth: 320)
             }
-            .padding(24).frame(maxWidth: 320)
         }
         .transition(.identity)
     }
@@ -1420,12 +1427,12 @@ private struct CommandFeedbackToastBridge: View {
             .onChange(of: model.commandSuccess?.id, initial: true) { _, _ in
                 guard let feedback = model.commandSuccess else { return }
                 model.commandSuccess = nil
-                forward(feedback, source: "command-success")
+                forward(feedback, source: InputNoticeSources.commandSuccessSource)
             }
             .onChange(of: model.switchFeedback?.id, initial: true) { _, _ in
                 guard let feedback = model.switchFeedback else { return }
                 model.switchFeedback = nil
-                forward(feedback, source: "switch-success")
+                forward(feedback, source: InputNoticeSources.switchSuccessSource)
             }
     }
 

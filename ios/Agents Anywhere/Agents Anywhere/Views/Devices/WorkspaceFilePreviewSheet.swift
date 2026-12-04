@@ -29,7 +29,7 @@ struct WorkspaceFilePreviewSheet: View {
     var body: some View {
         NavigationStack {
             ZStack {
-                if let url {
+                if let url, error == nil {
                     WorkspacePreviewWebView(url: url, onLoaded: { loading = false }, onFailure: {
                         loading = false; error = $0
                     }, onClose: { dismiss() }, onExternal: { openURL($0) },
@@ -38,10 +38,18 @@ struct WorkspaceFilePreviewSheet: View {
                         .id(url)
                 }
                 if let error {
-                    ContentUnavailableView {
-                        Label(String(localized: "无法预览文件"), appSymbol: "doc.badge.ellipsis")
-                    } description: { Text(error) } actions: { Button(String(localized: "重试")) { attempt += 1 }.disabled(!canRead) }
-                    .background(Color(uiColor: .systemBackground))
+                    // A file preview that fails to load is a danger notice in
+                    // place (notice redesign v1 §②), not a system empty view.
+                    // The page background hides the failed WebView underneath,
+                    // as the old ContentUnavailableView did.
+                    ZStack {
+                        Color(uiColor: .systemBackground)
+                        ChatDangerNoticeCard(
+                            title: String(localized: "无法预览文件"),
+                            message: error,
+                            onRetry: canRead ? { attempt += 1 } : nil)
+                            .padding(.horizontal, 24)
+                    }
                 } else if loading { ProgressView(String(localized: "加载预览…")).padding(20).background(.regularMaterial, in: .rect(cornerRadius: 18)) }
             }
             // The Web preview paints its own page background; letting the whole

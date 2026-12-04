@@ -49,6 +49,15 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
     /// update, and publishing from there is a view-update mutation.
     var onWorkingTextShown: (() -> Void)?
 
+    /// The interrupted notice's retry: an explicit re-read of the session
+    /// state (the redesign's only retry semantics; never a replay of the
+    /// stopped turn). Captures the model, not the adapter, like the row
+    /// closures above.
+    private var retryInterrupted: () -> Void {
+        let chat = model
+        return { Task { await chat.session.refresh() } }
+    }
+
     /// The representable marks the list stale once per SwiftUI update; reading
     /// the generation rebuilds the maps, and every later `item(at:)` /
     /// `contentSignature` call reads them without re-grouping.
@@ -1742,7 +1751,8 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
                                                     showsInterruptedNotice:
                                                         chatInterruptedItemIDs.contains(
                                                             TimelineListItem.group(stepGroup.id).itemID),
-                                                    interruptedAgentName: model.agentName) { [weak self] in
+                                                    interruptedAgentName: model.agentName,
+                                                    onRetryInterrupted: retryInterrupted) { [weak self] in
                     self?.onCodeStepGroupDetail?(CodeStepGroupDetailRequest(
                         group: stepGroup,
                         startsAtBottom: self?.stepDetailStartsAtBottom(id) ?? false))
@@ -1769,6 +1779,7 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
                         && chatInterruptedItemIDs.contains(
                             TimelineListItem.group(group.id).itemID),
                     interruptedAgentName: model.agentName,
+                    onRetryInterrupted: retryInterrupted,
                     onToolDetail: { [weak self] request in
                         self?.onCodeToolDetail?(request)
                     },
@@ -1817,6 +1828,7 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
                 showsInterruptedNotice:
                     chatInterruptedItemIDs.contains(
                         TimelineListItem.group(group.id).itemID),
+                onRetryInterrupted: retryInterrupted,
                 onToolDetail: { [weak self] request in
                     self?.onCodeToolDetail?(request)
                 },

@@ -113,6 +113,18 @@ enum InputNoticeSources {
     /// The self-heal acknowledgement, silenced by §⑧.
     static let selfHealSources: Set<String> = ["sync-recovery"]
 
+    /// The success sources that fall back to the slot while the bottom toast
+    /// is off; shared with their producers, so a rename cannot silently bring
+    /// the warning cue back.
+    static let commandSuccessSource = "command-success"
+    static let switchSuccessSource = "switch-success"
+
+    /// Success reports are information, not input errors: the old success
+    /// toast never buzzed, so the slot must not play the warning cue for them.
+    static func isSilentSuccess(_ id: String) -> Bool {
+        id == commandSuccessSource || id == switchSuccessSource
+    }
+
     /// Server codes that read as a usage limit. No producer sends one yet
     /// (429 is classified `.transient` without a code); provisional until
     /// the contract names them.

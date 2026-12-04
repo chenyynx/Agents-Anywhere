@@ -42,6 +42,9 @@ struct CodeStepGroupRowView: View {
     var showsInterruptedNotice: Bool = false
     /// The session's configured agent name for the notice copy.
     var interruptedAgentName: String = "Claude"
+    /// The notice's 「重试」. The redesign's retry is an explicit re-read of
+    /// the session state, never a replay of the stopped turn.
+    var onRetryInterrupted: (() -> Void)? = nil
     let onTap: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
@@ -68,7 +71,8 @@ struct CodeStepGroupRowView: View {
         VStack(alignment: .leading, spacing: 0) {
             row
             if showsInterruptedNotice {
-                ChatInterruptedNoticeCard(agentName: interruptedAgentName)
+                ChatInterruptedNoticeCard(agentName: interruptedAgentName,
+                                          onRetry: onRetryInterrupted)
                     .padding(.top, 8)
             }
         }

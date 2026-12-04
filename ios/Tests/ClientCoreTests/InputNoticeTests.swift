@@ -102,6 +102,17 @@ import Testing
             == ["session", "sync-recovery", "runtime"])
     }
 
+    /// A success that fell back from the bottom toast is information: the
+    /// slot must not play the warning cue the old success toast never had.
+    @Test func successFallbacksStaySilent() {
+        // The producers share these constants, so the helper and the ids the
+        // page posts cannot drift apart silently.
+        #expect(InputNoticeSources.isSilentSuccess(InputNoticeSources.commandSuccessSource))
+        #expect(InputNoticeSources.isSilentSuccess(InputNoticeSources.switchSuccessSource))
+        #expect(!InputNoticeSources.isSilentSuccess("session"))
+        #expect(!InputNoticeSources.isSilentSuccess("device-offline"))
+    }
+
     /// An info toast (a command success that fell back from the bottom toast)
     /// draws in the standard skin, not the warning one.
     @Test func anInfoToastUsesTheStandardTier() throws {

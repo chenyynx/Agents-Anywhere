@@ -7,8 +7,9 @@ import SwiftUI
 /// sentence 「<Agent> 的回复已中断。」. The official variant also
 /// carries an optional Retry capsule; pp 2026-11-14 chose the notice-only
 /// variant until the runtime gains a regenerate path. Notice redesign v1
-/// (2026-12-05) adds the capsule as an option: it draws only when a caller
-/// passes `onRetry`, so today's call sites keep the one-line card.
+/// (2026-12-05) wires the capsule at every current call site; its action is
+/// the redesign's explicit re-read (`session.refresh()`), never a replay of
+/// the stopped turn. A caller without a retry still gets the one-line card.
 ///
 /// Metrics are measured from the official screenshot (@3x, 393pt wide) and
 /// cross-checked against the design-system constants:

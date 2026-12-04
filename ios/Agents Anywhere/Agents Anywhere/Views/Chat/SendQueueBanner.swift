@@ -3,9 +3,11 @@ import SwiftUI
 /// The paused-queue banner: the one place the queue explains itself and the
 /// only way to resume it. It mirrors the takeover pill's form (a cohesive
 /// glass capsule with a 32 pt visible height inside a 44 pt touch target) and
-/// floats in the top overlay stack, below the takeover pill. It is present only
-/// while the queue is paused and non-empty — an empty queue pauses nothing, so
-/// the banner disappears with its last message.
+/// sits in the composer dock area, between the pending-send stack and the
+/// approval dock. It is present only while the queue is paused and non-empty —
+/// an empty queue pauses nothing, so the banner disappears with its last
+/// message. While `PendingSendStack.enabled` is ON the stack's status capsule
+/// owns this job, so the banner renders nothing.
 struct SendQueueBanner: View {
     let model: SessionChatModel
     @Environment(\.colorScheme) private var colorScheme

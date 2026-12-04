@@ -509,7 +509,7 @@ import Testing
         // The second caller (another entrance to the queue) joins the pass in
         // flight: it must not start a second upload of the same attachment.
         let second = Task { await chat.completeQueuedUploads() }
-        try await Task.sleep(for: .milliseconds(20))
+        try await eventually { chat.queuedUploadsRerunPending }
         #expect(http.uploads.count == 1)
 
         gate.release()
@@ -546,7 +546,7 @@ import Testing
         // A second entrance joins the pass; its rerun is what picks the new
         // message up after the snapshot pass ends.
         let joiner = Task { await chat.completeQueuedUploads() }
-        try await Task.sleep(for: .milliseconds(20))
+        try await eventually { chat.queuedUploadsRerunPending }
         gate.release()
         await pass.value
         await joiner.value

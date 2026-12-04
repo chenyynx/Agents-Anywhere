@@ -1151,6 +1151,10 @@ final class SessionChatModel {
     @ObservationIgnored private var queuedUploadsPass: Task<Void, Never>?
     @ObservationIgnored private var queuedUploadsRerunRequested = false
 
+    /// Test-visible: a join has asked the running pass for one more pass.
+    /// Lets a test observe that the joiner really joined instead of sleeping.
+    var queuedUploadsRerunPending: Bool { queuedUploadsRerunRequested }
+
     /// Uploads every queued message's remaining attachments. A failure pauses
     /// the queue with the failure reason (the banner is the only outlet for it,
     /// so no toast is raised here); a clean pass lets the session evaluate a

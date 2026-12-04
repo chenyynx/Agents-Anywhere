@@ -886,6 +886,16 @@ final class TimelineCollectionController: UIViewController {
             let upper = frames[index], lower = frames[index + 1]
             let overlap = upper.frame.maxY - lower.frame.minY
             guard overlap > 0.5 else { continue }
+            // The bare tail spacer draws nothing. An animated insert above it
+            // places the new row at its final frame while the spacer's cell
+            // still slides down from the old one, so the two intersect for the
+            // insert's duration without anything visible overlapping (b1968
+            // line 3289: a new 46 pt step group over the 12 pt `tail`, both at
+            // y=81986). Only a tail that draws its status line can be covered.
+            if lower.id == TimelineListItem.tail.itemID,
+               lower.frame.height <= TimelineHeightEstimateKind.tail(statusLine: false).height + 0.5 {
+                continue
+            }
             flightProbeLogged = true
             ClientDiagnosticsLog.shared.record(
                 kind: "timeline.row.overlap",

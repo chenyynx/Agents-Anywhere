@@ -566,6 +566,9 @@ class ClaudeSessionReader:
             interrupted_turns=(
                 live_session.interrupted_turn_ids if live_session is not None else None
             ),
+            published_items=(
+                dict(live_session.timeline_items) if live_session is not None else None
+            ),
         )
         if limit is not None:
             items = items[-limit:] if limit > 0 else ()
@@ -601,8 +604,20 @@ class ClaudeSessionReader:
 def _adopt_published_turn_ids(
     session: ClaudeSession,
     rows: Sequence[RuntimeTimelineItem],
+    published_items: Mapping[str, RuntimeTimelineItem] | None = None,
+    turn_id_remap: dict[str, str] | None = None,
 ) -> list[RuntimeTimelineItem]:
     """Keep the turn id the live side already published for these rows.
+
+    ``published_items`` is the LIVE session's row store. The sync paths
+    project through a fresh read-only ``ClaudeSession`` whose
+    ``timeline_items`` is empty, so without it this guard never fired in
+    production (b1968 2026-12-04 08:07:20: a steer that ran as a provisional
+    scheduled turn ``turn_claude_PhKdv3…`` was republished as 11 rows under
+    the transcript id ``turn_claude_8f50e95d…``; the client split the step
+    group and dropped the turn's footer). ``turn_id_remap`` collects every
+    projected -> live re-key applied here, so the caller can keep the
+    snapshot's ``lastTurnId`` and the rows on one id.
 
     ``ClaudeSessionStore.record_timeline_item`` stores every row the live
     projector publishes, so the history projection can tell which rows are
@@ -615,10 +630,11 @@ def _adopt_published_turn_ids(
     not applied.
     """
 
+    store = session.timeline_items if published_items is None else published_items
     live_ids = {
         published.turn_id
         for row in rows
-        if (published := session.timeline_items.get(row.id)) is not None
+        if (published := store.get(row.id)) is not None
         and published.turn_id
     }
     if not live_ids:
@@ -644,6 +660,10 @@ def _adopt_published_turn_ids(
         ),
         [row.id for row in rows],
     )
+    if turn_id_remap is not None:
+        for row in rows:
+            if row.turn_id and row.turn_id != live_turn_id:
+                turn_id_remap.setdefault(row.turn_id, live_turn_id)
     return [
         row
         if row.turn_id == live_turn_id
@@ -763,8 +783,15 @@ def _history_items_from_messages(
     turn_ids: Mapping[str, str] | None = None,
     interrupted_turns: set[str] | None = None,
     steering_native_ids: frozenset[str] = frozenset(),
+    published_items: Mapping[str, RuntimeTimelineItem] | None = None,
+    turn_id_remap: dict[str, str] | None = None,
 ) -> tuple[RuntimeTimelineItem, ...]:
     """Project one transcript window into timeline items.
+
+    ``published_items`` is the live session's row store (see
+    ``_adopt_published_turn_ids``); ``None`` falls back to
+    ``session.timeline_items``. ``turn_id_remap`` receives the projected ->
+    live turn re-keys that were applied.
 
     ``raw_lines`` (tests) and ``raw_scan`` (production, already cached) are
     alternative ways to supply the raw transcript facts; ``raw_scan`` wins when
@@ -961,7 +988,9 @@ def _history_items_from_messages(
         # The live projector is the first publisher of these rows; a history
         # sync may re-project them (a settled tool, a finalised message) but
         # must not re-key the turn under the client (see the helper's note).
-        items[message_start:] = _adopt_published_turn_ids(session, items[message_start:])
+        items[message_start:] = _adopt_published_turn_ids(
+            session, items[message_start:], published_items, turn_id_remap
+        )
     missing_start = len(items)
     items.extend(
         projector.missing_history_tool_result_items(
@@ -969,7 +998,9 @@ def _history_items_from_messages(
             interrupted_turns=stopped_turns,
         )
     )
-    items[missing_start:] = _adopt_published_turn_ids(session, items[missing_start:])
+    items[missing_start:] = _adopt_published_turn_ids(
+        session, items[missing_start:], published_items, turn_id_remap
+    )
     # The folds come last so the dedupe merge below never lets the synthetic
     # "no tool result was recorded" row — minted for a dispatch whose receipt
     # has not been written yet — clobber the terminal overlay with its
@@ -988,7 +1019,9 @@ def _history_items_from_messages(
                         turn_id=fold.turn_id,
                     )
                 )
-            items[fold_start:] = _adopt_published_turn_ids(session, items[fold_start:])
+            items[fold_start:] = _adopt_published_turn_ids(
+                session, items[fold_start:], published_items, turn_id_remap
+            )
     # A sub-agent child keeps its Agent card's turn (pp 2026-12-04): rows a
     # live in-turn projection stamped with a newer main turn are re-keyed to
     # the card's, in the snapshot and therefore on the client.

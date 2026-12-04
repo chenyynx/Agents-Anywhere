@@ -1609,3 +1609,128 @@ def test_a_compact_boundary_drops_pre_compact_fired_prompt_boundaries() -> None:
     )
     assert set(_history_turn_ids(messages, scan).values()) == {_history_turn_id("p1")}
     assert scan.turn_seeds.get("a2") == "p1"
+
+
+# ---------------------------------------------------------------------------
+# b1968 (2026-12-04 08:07): the settle sync must not re-key published rows
+# ---------------------------------------------------------------------------
+
+
+def _live_session_with(
+    projected: tuple[RuntimeTimelineItem, ...],
+    rekey: dict[str, str],
+) -> ClaudeSession:
+    """A live session whose store holds ``projected`` as the live side published it.
+
+    Item ids are the stable ids both paths derive, so the rows the history
+    sync re-projects are the very rows in this store; ``rekey`` maps a
+    transcript turn id to the id the live turn actually published them under.
+    """
+
+    live = ClaudeSession(session_id=SESSION_ID, external_session_id=EXTERNAL_SESSION_ID)
+    for item in projected:
+        turn_id = rekey.get(item.turn_id or "", item.turn_id)
+        live.timeline_items[item.id] = replace(
+            item, turn_id=turn_id, source={**item.source, "turnId": turn_id}
+        )
+    return live
+
+
+def test_settle_sync_keeps_the_provisional_id_of_a_steer_run_as_a_scheduled_turn() -> None:
+    """Reproduces b1968: steer -> provisional scheduled turn -> settle re-key.
+
+    The steer was delivered after a scheduled turn ended, so the live side ran
+    it as a scheduled turn under a provisional id and published its rows
+    before the anchor arrived (journal: "scheduled turn kept its provisional
+    turn id", turn_claude_PhKdv3…). The transcript persists the steer as an
+    ordinary user row, so history seeds the turn on that row's uuid
+    (turn_claude_8f50e95d… == sha of steer_uuid 9aece081…). The settle sync
+    republished 11 rows under that id (seq 1283204-1283214) while the Server
+    kept the provisional id as the turn end: the client split the step group
+    and dropped the latest turn footer. Every published row must keep the id
+    the live side gave it.
+    """
+
+    asyncio.run(
+        _test_settle_sync_keeps_the_provisional_id_of_a_steer_run_as_a_scheduled_turn()
+    )
+
+
+async def _test_settle_sync_keeps_the_provisional_id_of_a_steer_run_as_a_scheduled_turn() -> None:
+    steer_uuid = "9aece081-0000-4000-8000-000000000001"
+    provisional = "turn_claude_provisionalSteer01"
+    messages = (
+        _task_notification("note-1", "build queued"),
+        _assistant("row-s1", "scheduled reply", message_id="msg_sched"),
+        _user(steer_uuid, "steer text"),
+        _assistant(
+            "row-t1", "steer step", message_id="msg_steer_a", stop_reason="tool_use"
+        ),
+        _assistant("row-t2", "steer final", message_id="msg_steer_b"),
+    )
+    history_id = _history_turn_id(steer_uuid)
+    projected = _history_items_from_messages(_session(), messages)
+    assert _turn_id_by_text(projected, "steer final") == history_id
+    live = _live_session_with(projected, {history_id: provisional})
+
+    prepared = await _syncer(
+        host=_SyncStateHost(),
+        sdk=_CompactHistorySdk(list(messages)),
+        session_store=ClaudeSessionStore({SESSION_ID: live}),
+    ).prepare_session_timeline_sync(
+        SESSION_ID, EXTERNAL_SESSION_ID, base_turn_id=provisional
+    )
+    assert prepared is not None and prepared.snapshot is not None
+    items = prepared.snapshot.items
+    republished = [item for item in items if item.id in live.timeline_items]
+    assert republished, "the sync must re-project the rows live published"
+    for item in republished:
+        assert item.turn_id == live.timeline_items[item.id].turn_id, item.id
+        assert item.source.get("turnId", item.turn_id) == item.turn_id, item.id
+    assert _turn_id_by_text(items, "steer step") == provisional
+    assert _turn_id_by_text(items, "steer final") == provisional
+    assert all(item.turn_id != history_id for item in items)
+    # The ended turn the Server stores is the id the rows carry.
+    assert prepared.snapshot.metadata["lastTurnId"] == provisional
+    assert prepared.snapshot.metadata["baseTurnId"] == provisional
+
+
+def test_settle_sync_names_the_kept_provisional_id_as_last_turn_id() -> None:
+    """A scheduled turn that kept its provisional id keeps one id end to end.
+
+    Rows keep the live id, so ``lastTurnId`` must be that id too: publishing
+    the transcript id would move the Server's footer turn off the rows. No
+    live -> history bridge is persisted, because nothing was re-keyed.
+    """
+
+    asyncio.run(_test_settle_sync_names_the_kept_provisional_id_as_last_turn_id())
+
+
+async def _test_settle_sync_names_the_kept_provisional_id_as_last_turn_id() -> None:
+    anchor = "msg_anchor_kept"
+    provisional = "turn_claude_provisionalSched01"
+    messages = (
+        _task_notification("note-2", "wake"),
+        _assistant("row-k1", "kept step", message_id=anchor, stop_reason="tool_use"),
+        _assistant("row-k2", "kept final", message_id="msg_kept_final"),
+    )
+    history_id = _history_turn_id(anchor)
+    projected = _history_items_from_messages(_session(), messages)
+    assert _turn_id_by_text(projected, "kept final") == history_id
+    live = _live_session_with(projected, {history_id: provisional})
+
+    host = _SyncStateHost()
+    prepared = await _syncer(
+        host=host,
+        sdk=_CompactHistorySdk(list(messages)),
+        session_store=ClaudeSessionStore({SESSION_ID: live}),
+    ).prepare_session_timeline_sync(
+        SESSION_ID, EXTERNAL_SESSION_ID, base_turn_id=provisional
+    )
+    assert prepared is not None and prepared.snapshot is not None
+    assert _turn_id_by_text(prepared.snapshot.items, "kept step") == provisional
+    assert _turn_id_by_text(prepared.snapshot.items, "kept final") == provisional
+    assert prepared.snapshot.metadata["lastTurnId"] == provisional
+    assert prepared.snapshot.metadata["baseTurnId"] == provisional
+    await prepared.commit()
+    assert provisional_anchor_key(SESSION_ID) not in host.sync_states

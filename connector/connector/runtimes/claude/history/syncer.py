@@ -579,6 +579,10 @@ class ClaudeHistorySyncer:
                 "live": base_turn_id,
                 "history": last_turn_id,
             }
+        published_items = (
+            dict(live_session.timeline_items) if live_session is not None else None
+        )
+        turn_id_remap: dict[str, str] = {}
         tool_call_lookup, hidden_tool_use_ids = await asyncer.asyncify(
             _history_tool_call_context
         )(
@@ -621,7 +625,49 @@ class ClaudeHistorySyncer:
                 else None
             ),
             steering_native_ids=steering_native_ids,
+            # The rows the live turn already published, so the projection keeps
+            # their turn id instead of re-keying them to the transcript seed
+            # (b1968 2026-12-04: a steer run as a provisional scheduled turn).
+            # A copy taken here: the projection runs in a worker thread.
+            published_items=published_items,
+            turn_id_remap=turn_id_remap,
         )
+        if turn_id_remap:
+            # A row of the same transcript turn the live side never published
+            # (history-only) follows its turn's live id too; otherwise it opens
+            # a second bucket for one turn on the client.
+            items = tuple(
+                replace(
+                    item,
+                    turn_id=turn_id_remap[item.turn_id],
+                    source={**item.source, "turnId": turn_id_remap[item.turn_id]},
+                )
+                if item.turn_id in turn_id_remap
+                else item
+                for item in items
+            )
+            # The rows kept the live turn id, so the id the Server stores as
+            # the ended turn must be that same id, or the footer's turn and
+            # the rows' turn disagree (b1968: rows and state on two ids).
+            if last_turn_id is not None and last_turn_id in turn_id_remap:
+                last_turn_id = turn_id_remap[last_turn_id]
+            elif (
+                last_turn_id is None
+                and isinstance(base_turn_id, str)
+                and base_turn_id
+                and not anchor_suppress
+                and last_visible_turn_id is not None
+                and turn_id_remap.get(last_visible_turn_id) == base_turn_id
+                and (live_session is None or live_session.active_turn_id is None)
+            ):
+                # The settled turn's own published rows are the last visible
+                # turn of this read: that proves the read contains it, even
+                # when its transcript seed is one the live anchors could not
+                # predict (a steer the CLI persisted as a user row).
+                last_turn_id = base_turn_id
+            if last_turn_id is not None and last_turn_id == base_turn_id:
+                # Nothing was re-keyed: no live -> history bridge to persist.
+                anchor_to_persist = None
         items = _rekey_turn_result_text(
             items, self.turn_result_text_items, session_id
         )

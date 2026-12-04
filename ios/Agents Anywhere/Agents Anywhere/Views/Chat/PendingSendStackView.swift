@@ -12,12 +12,22 @@ import UIKit
 /// 「N 条等待中 · …」 for several, which opens the waiting sheet. A failed
 /// drain keeps its retry on the capsule (the old `SendQueueBanner`'s job).
 ///
-/// Mounting is the integration pass's: this view lays out nothing around
-/// itself (no horizontal inset, no bottom gap) and is empty when nothing
-/// waits, so it can sit unconditionally in the bottom stack. With the
+/// It sits unconditionally in the chat page's bottom stack and is empty
+/// (zero height, no inset, no gap) when nothing waits; the inset and the gap
+/// above the approval dock apply only while it shows something, decided in
+/// this leaf so the page body never observes the queue. With the
 /// `PendingSendStack` kill switch off it is always empty.
+///
+/// Haptics: every cue here is claimed through `HapticGate.claimPopupHaptic()`,
+/// so a refused recall — which also raises the composer notice's warning —
+/// buzzes once, not twice.
 struct PendingSendStackView: View {
     let model: SessionChatModel
+    /// Matches the transcript's user rows so a message does not jump sideways
+    /// when it moves from the stack into the timeline.
+    var horizontalInset: CGFloat = 0
+    /// The gap above the approval dock while something waits.
+    var bottomGap: CGFloat = 0
 
     @State private var showsWaitingSheet = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -43,17 +53,25 @@ struct PendingSendStackView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
+        .padding(.horizontal, items.isEmpty ? 0 : horizontalInset)
+        .padding(.bottom, items.isEmpty ? 0 : bottomGap)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: items.map(\.id))
         .sheet(isPresented: $showsWaitingSheet) {
             PendingSendWaitingSheet(model: model)
         }
         // Every popup vibrates: the sheet's arrival, a capsule turning into a
         // failure the user must act on, and a refused recall.
-        .sensoryFeedback(.impact(weight: .light), trigger: showsWaitingSheet) { _, shown in shown }
-        .sensoryFeedback(.warning, trigger: capsule?.tone) { old, new in
-            new == .failure && old != .failure
+        .sensoryFeedback(.impact(weight: .light), trigger: showsWaitingSheet) { _, shown in
+            shown && HapticGate.claimPopupHaptic()
         }
-        .sensoryFeedback(.warning, trigger: model.recallRefusalTick)
+        .sensoryFeedback(.warning, trigger: capsule?.tone) { old, new in
+            new == .failure && old != .failure && HapticGate.claimPopupHaptic()
+        }
+        // The refusal also lands in the composer notice, which claims the
+        // same gate: whichever cue claims first plays, the other is dropped.
+        .sensoryFeedback(.warning, trigger: model.recallRefusalTick) { _, _ in
+            HapticGate.claimPopupHaptic()
+        }
         // The reconnect upload/resume trigger lives in the model
         // (`SessionChatModel.resumeSendQueueAfterReconnect`), so it does not
         // depend on this view being on screen.
@@ -122,9 +140,11 @@ struct PendingSendBubble: View {
         .sheet(isPresented: $showsFullMessage) {
             PendingSendFullMessageSheet(text: item.content)
         }
-        .sensoryFeedback(.impact(weight: .light), trigger: showsFullMessage) { _, shown in shown }
-        .sensoryFeedback(.selection, trigger: copyTick)
-        .sensoryFeedback(.impact(weight: .light), trigger: recallTick)
+        .sensoryFeedback(.impact(weight: .light), trigger: showsFullMessage) { _, shown in
+            shown && HapticGate.claimPopupHaptic()
+        }
+        .sensoryFeedback(.selection, trigger: copyTick) { _, _ in HapticGate.claimPopupHaptic() }
+        .sensoryFeedback(.impact(weight: .light), trigger: recallTick) { _, _ in HapticGate.claimPopupHaptic() }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(accessibilityLabel)
         .accessibilityHint(String(localized: "长按可显示完整消息、撤回发送或复制"))
@@ -171,18 +191,21 @@ struct PendingSendBubble: View {
     }
 }
 
-/// The status line under the pending bubble, in the official pill chrome
-/// (fill + 1 px hairline + soft shadow, 33 pt visual height inside a 44 pt
-/// target). The chrome values are `TurnSummaryBand`'s (the official
-/// `PillChrome`); batch 1 extracts a shared `PillChrome`, and the integration
-/// pass should swap this private copy for it.
+/// The status line under the pending bubble, in the shared official
+/// `PillChrome` (fill + 1 px hairline + soft shadow) at its 33 pt visual
+/// height inside a 44 pt row. The retry keeps a 44 pt hit area that reaches
+/// outside the capsule, so offering it never grows the capsule.
 struct PendingSendStatusCapsule: View {
     let capsule: PendingSendCapsule
     let onOpen: () -> Void
     let onRetry: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.displayScale) private var displayScale
+    @ScaledMetric(relativeTo: .body) private var retrySize: CGFloat = 15
+
+    /// How far the retry's hit area reaches above and below its ~21 pt line
+    /// so it is ~44 pt tall (past the 33 pt capsule, inside the 44 pt row).
+    private static let retryHitOutset: CGFloat = 12
 
     var body: some View {
         HStack(spacing: 8) {
@@ -203,32 +226,22 @@ struct PendingSendStatusCapsule: View {
             if capsule.offersRetry {
                 Button(action: onRetry) {
                     Text(String(localized: "重试"))
-                        .font(.custom(CodePageTheme.sansFontName, size: 15, relativeTo: .body))
-                        .fontWeight(.semibold)
+                        .font(Font(MarkdownFontFactory.font(name: CodePageTheme.sansFontName, size: retrySize,
+                                                            weight: CodePageTheme.markdownHeadingWeight)))
                         .foregroundStyle(AppTheme.composerControlGlyph(colorScheme))
+                        .frame(minWidth: 44)
+                        // 44 pt hit area without growing the capsule: pad,
+                        // take the shape, then give the layout back.
+                        .padding(.vertical, Self.retryHitOutset)
+                        .contentShape(Rectangle())
+                        .padding(.vertical, -Self.retryHitOutset)
                 }
                 .buttonStyle(.plain)
-                .frame(minWidth: 44, minHeight: 44)
-                .contentShape(Rectangle())
                 .accessibilityIdentifier("chat.pending.retry")
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 6)
-        .frame(minHeight: 33)
-        .background(Capsule().fill(Color(uiColor: .systemBackground)))
-        .overlay(
-            Capsule().strokeBorder(hairline, lineWidth: 1 / max(displayScale, 1))
-        )
-        .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.30 : 0.06),
-                radius: 4, y: 1)
+        .pillChrome()
         .frame(minHeight: 44)
-    }
-
-    /// `TurnSummaryBand.borderColor`: #BBBBBB on light (official 3x capture),
-    /// white 12% on dark.
-    private var hairline: Color {
-        colorScheme == .dark ? Color.white.opacity(0.12) : Color(white: 187.0 / 255.0)
     }
 }
 
@@ -239,6 +252,7 @@ struct PendingSendWaitingSheet: View {
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
+    @ScaledMetric(relativeTo: .body) private var titleSize: CGFloat = 15
 
     var body: some View {
         let items = model.pendingStackItems
@@ -255,12 +269,15 @@ struct PendingSendWaitingSheet: View {
             }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                // The X stays the shared `SheetCloseToolbar` (its `aa-X`
+                // label); it takes no label override, and changing it would
+                // change every sheet. See notes/notice-integration.md.
                 SheetCloseToolbar { dismiss() }
                 ToolbarItem(placement: .principal) {
                     VStack(spacing: 2) {
                         Text(String(localized: "\(items.count) 条消息等待中"))
-                            .font(.custom(CodePageTheme.sansFontName, size: 15, relativeTo: .body))
-                            .fontWeight(.semibold)
+                            .font(Font(MarkdownFontFactory.font(name: CodePageTheme.sansFontName, size: titleSize,
+                                                                weight: CodePageTheme.markdownHeadingWeight)))
                             .foregroundStyle(AppTheme.composerControlGlyph(colorScheme))
                         Text(String(localized: "Claude 会尽快读取这些消息"))
                             .font(.custom(CodePageTheme.sansFontName, size: 13, relativeTo: .footnote))

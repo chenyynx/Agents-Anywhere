@@ -168,14 +168,14 @@
 
 - 现状：`CodeToolDetailView.swift` 自绘 `Image(systemName: "xmark")`（13pt semibold）+ 30pt 圆底（`primary.opacity(0.08)`），非官方件。
 - 官方详情 sheet 的关闭按钮是 `ClaudeCoreUI.DismissButton`（toolbar）——iOS 26+ 直接用**系统 `Button(role: .close)`**（圆形玻璃 X），不是 `DismissXButton.floating` 自绘件。
-- AA 部署目标已是 **iOS 26.2**，仓库已有 `SheetCloseToolbar` / `SheetCloseButton`（`Views/Components/SheetCloseButton.swift`，`Button(role: .close)`）。⇒ 工具/思考详情统一改用 `SheetCloseToolbar { dismiss() }`，删掉自绘按钮与 30pt 圆底常量；不需要 `anthropicon.x` 资产。
+- AA 部署目标已是 **iOS 26.2**，仓库已有 `SheetCloseToolbar` / `SheetCloseButton`（`Views/Components/SheetCloseButton.swift`，`Button(role: .close)`）。⇒ 工具/思考详情统一改用 `SheetCloseToolbar { dismiss() }`，删掉自绘按钮与 30pt 圆底常量；当时不需要 `anthropicon.x` 资产（通知改版后，全 sheet 的 X 已改用 `anthropicon.x`，2026-12-05）。
 - 注意：官方详情是 sheet + 内部 NavigationStack（思考已证；工具详情同形态），sheet 形态才需要这个关闭按钮。
 
 ### 3.4 官方图标资产
 
 - 已提取：`/home/ubuntu/aa-test/probe-round24/official-svg/extendedThinking.A.svg`（2020 B，md5 `286ae7ac45f6f0112d1b4c710ec61b4f`，viewBox `0 0 12.0797 12.0797`，ink-tight；A 变体与 AA 现有 21 个资产同风格）。来源 build 1.261005.20；与 1.261019.51 的同名 A SVG md5 完全相同。
 - 已加入 `Assets.xcassets/anthropicon.extendedThinking.imageset/`（Contents.json + SVG，vector/template）与 `AnthropiconAssets.swift` 尺寸表：`14x14 / 16x16 / 19x19`（small/medium/large）；官方渲染 `.medium` → 16×16 artwork。
-- 不再需要 `anthropicon.x`（关闭按钮走系统 close role）。
+- 当时不再需要 `anthropicon.x`（关闭按钮走系统 close role）；通知改版后已改用 `anthropicon.x`（2026-12-05）。
 
 ### 3.5 长 Read 输出空白（pp 2026-10-25 真机）
 

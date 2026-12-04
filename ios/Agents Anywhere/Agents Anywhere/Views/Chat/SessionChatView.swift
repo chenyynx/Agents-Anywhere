@@ -1177,7 +1177,13 @@ struct SessionChatView: View, Equatable {
                 }
                 Button {
                     UIPasteboard.general.string = session.id
-                    BottomToastCenter.shared.post(.sessionIDCopied)
+                    // Every copy plays a haptic: the toast brings its light
+                    // impact; with no slot (or `BottomToast.enabled` NO) fall
+                    // back to `.selection`, as the message copy buttons do.
+                    // Imperative, so the page body holds no extra state.
+                    if !BottomToastCenter.shared.post(.sessionIDCopied) {
+                        UISelectionFeedbackGenerator().selectionChanged()
+                    }
                 } label: {
                     Self.menuLabel(String(localized: "复制会话 ID"),
                                    icon: "anthropicon.copy")

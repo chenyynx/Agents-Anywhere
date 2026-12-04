@@ -61,7 +61,10 @@ struct ChatDangerNoticeCard: View {
                                   lineWidth: 1 / displayScale)
             }
         }
-        .accessibilityElement(children: .combine)
+        // `.combine` folds a Button into the summary and VoiceOver can no
+        // longer reach it; with a Retry capsule keep the children (`.contain`)
+        // so 「重试」 stays its own element.
+        .accessibilityElement(children: onRetry == nil ? .combine : .contain)
     }
 }
 

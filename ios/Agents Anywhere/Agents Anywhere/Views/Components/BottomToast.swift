@@ -44,7 +44,7 @@ final class BottomToastCenter {
         if result.isNew {
             UIAccessibility.post(notification: .announcement, argument: kind.title)
         }
-        scheduleExpiry(after: result.entry.expiresAt - now)
+        scheduleExpiry(result.entry, after: result.entry.expiresAt - now)
         return true
     }
 
@@ -69,7 +69,18 @@ final class BottomToastCenter {
         generator.impactOccurred()
     }
 
-    private func scheduleExpiry(after delay: TimeInterval) {
+    /// Clears `entry` once its time is up.
+    ///
+    /// `Task.sleep(for:)` runs on `ContinuousClock`, which keeps counting
+    /// while the device sleeps; `systemUptime` (the queue's clock) does not.
+    /// After a device sleep inside the window the task can wake with uptime
+    /// still short of `expiresAt`, so an uptime-only check would leave the
+    /// toast (and the faded Diff pill) stuck. The task has by then waited at
+    /// least the full window in real time, so it clears the entry it
+    /// scheduled whenever that entry is still the one on screen. A repost
+    /// cancels this task and schedules its own, and a replacement or dismiss
+    /// changes `current`, so a newer toast is never cut short.
+    private func scheduleExpiry(_ entry: BottomToastQueue.Entry, after delay: TimeInterval) {
         expiryTask?.cancel()
         expiryTask = Task { [weak self] in
             do {
@@ -78,10 +89,13 @@ final class BottomToastCenter {
                 return
             }
             guard let self else { return }
-            // `Task.sleep` may wake a hair early on the uptime clock; the
-            // small slack keeps the deadline from being missed and the toast
-            // from sticking.
-            if self.queue.expire(now: ProcessInfo.processInfo.systemUptime + 0.05) {
+            // Normal path: the uptime deadline has passed (the small slack
+            // absorbs a wake a hair early). Fallback: uptime lagged across a
+            // device sleep, but the entry this task scheduled is still up, so
+            // clear it anyway. Anything else is a newer toast with its own
+            // task; leave it alone.
+            let now = ProcessInfo.processInfo.systemUptime + 0.05
+            if self.queue.expire(now: now) || self.queue.clear(ifCurrent: entry) {
                 self.toast = nil
             }
         }
@@ -108,7 +122,6 @@ extension BottomToastKind {
 /// same 44 pt row + 8 pt gap the Diff pill occupies (`TurnSummaryBand`).
 struct BottomToastSlot: View {
     @Environment(\.colorScheme) private var colorScheme
-    @ScaledMetric(relativeTo: .body) private var fontSize: CGFloat = 15
 
     private var center: BottomToastCenter { .shared }
 
@@ -137,7 +150,9 @@ struct BottomToastSlot: View {
             AnthropiconView(name: kind.iconName, size: .small)
                 .frame(width: 16, height: 16)
             Text(kind.title)
-                .font(.custom(CodePageTheme.sansFontName, size: fontSize, relativeTo: .body))
+                // Literal 15: `relativeTo: .body` already scales it with Dynamic
+                // Type (a `@ScaledMetric` size here would scale it twice).
+                .font(.custom(CodePageTheme.sansFontName, size: 15, relativeTo: .body))
                 .fontWeight(CodePageTheme.toolRowFontWeight)
                 .lineLimit(1)
         }

@@ -78,6 +78,19 @@ nonisolated struct BottomToastQueue: Sendable {
         return true
     }
 
+    /// Clears the slot when `entry` is still exactly the toast on screen
+    /// (same serial and deadline), whatever the clock says. The view-side
+    /// expiry uses it after sleeping a full window, since its sleep clock and
+    /// the uptime clock drift apart across a device sleep. A refresh of the
+    /// same toast moves `expiresAt` and a replacement changes `serial`, so a
+    /// stale timer never clears a newer toast. Returns whether it cleared.
+    @discardableResult
+    mutating func clear(ifCurrent entry: Entry) -> Bool {
+        guard current == entry else { return false }
+        current = nil
+        return true
+    }
+
     mutating func dismiss() {
         current = nil
     }

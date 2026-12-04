@@ -68,7 +68,10 @@ struct ChatInterruptedNoticeCard: View {
         // The collection column already carries the official 16pt page inset
         // (CodeMessageRowView relies on the same column margin), so the card
         // spans it exactly like the official capture.
-        .accessibilityElement(children: .combine)
+        // `.combine` folds a Button into the summary and VoiceOver can no
+        // longer reach it; with a Retry capsule keep the children (`.contain`)
+        // so 「重试」 stays its own element.
+        .accessibilityElement(children: onRetry == nil ? .combine : .contain)
     }
 
     /// Light mode keeps the official border-only card on the page

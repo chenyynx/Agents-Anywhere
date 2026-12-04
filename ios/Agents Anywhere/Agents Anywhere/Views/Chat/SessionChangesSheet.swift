@@ -88,7 +88,9 @@ struct SessionChangesSheet: View {
                         Text(Self.scopeName(changes))
                             .font(SettingsStyle.text(12))
                             .lineLimit(1)
-                        AppSymbol("chevron.down", size: 9)
+                        // Official menu affordance (as the Devices filter
+                        // menu): anthropicon.caretDown, not the Lucide chevron.
+                        AnthropiconView(name: "anthropicon.caretDown", size: .small)
                     }
                     .foregroundStyle(SettingsStyle.secondary(colorScheme))
                 }

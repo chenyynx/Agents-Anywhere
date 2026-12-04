@@ -106,6 +106,7 @@ struct ProjectEditorSheet: View {
                 Task { await save(reusing: id) }
             }
         } message: { Text(String(localized: "The workspace “\(draft.path)” already belongs to “\(reuse?.name ?? "")”. Continuing will rename that project to “\(draft.name)” instead of creating a duplicate. Its sessions and settings will be preserved.")) }
+        .popupHaptic(reuse != nil)
         .sheet(isPresented: $showsFiles) {
             if let device, let service = appState.workspaceFilesService {
                 WorkspaceFilesSheet(connectorId: device.id, deviceName: device.name,

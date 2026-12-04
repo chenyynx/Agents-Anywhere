@@ -157,6 +157,7 @@ struct NewSessionView: View, Equatable {
             Button(String(localized: "保留草稿并允许重新创建")) { model.acknowledgeUncertainCreation() }
             Button(String(localized: "取消"), role: .cancel) {}
         }
+        .popupHaptic(confirmsRetry)
         .onReceive(NotificationCenter.default.publisher(
             for: UIResponder.keyboardWillShowNotification)) { note in
             withAnimation(.easeOut(duration: Self.keyboardAnimationDuration(note))) {

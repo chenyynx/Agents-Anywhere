@@ -644,6 +644,7 @@ struct ChatSidebarSessionRow: View {
             Button(String(localized: "Save"), action: submitRename)
                 .disabled(titleDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
+        .popupHaptic(isRenaming, .prompt)
     }
 
     private func beginRename() {

@@ -181,19 +181,9 @@ private struct QRConfirmStepView: View {
             }
         }
         .onDisappear { requestTask?.cancel(); requestTask = nil }
-        .alert(String(localized: "Login Request Failed"), isPresented: Binding(
-            get: { alertMessage != nil },
-            set: { if !$0 { alertMessage = nil } },
-        )) {
-            if appState.authNeedsLocalNetworkSettings {
-                Button(String(localized: "Open Settings")) {
-                    if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
-                }
-            }
-            Button(String(localized: "OK"), role: .cancel) {}
-        } message: {
-            Text(alertMessage ?? String(localized: "The login request could not be started."))
-        }
+        .noticeRouter(.toast, title: String(localized: "Login Request Failed"), message: $alertMessage,
+                      dismissTitle: String(localized: "OK"),
+                      action: appState.authNeedsLocalNetworkSettings ? .openSettings : nil)
     }
 
     private func requestWebConfirmation() async {
@@ -252,14 +242,9 @@ private struct QRWaitingStepView: View {
             stopPolling()
         }
         .navigationBarBackButtonHidden(isFinishing)
-        .alert(String(localized: "Login Status"), isPresented: Binding(
-            get: { alertMessage != nil },
-            set: { if !$0 { alertMessage = nil } },
-        )) {
-            Button(String(localized: "OK"), role: .cancel) {}
-        } message: {
-            Text(alertMessage ?? String(localized: "Confirm the login on the web console and try again."))
-        }
+        // Polling has stopped by the time this posts: the waiting step is over.
+        .noticeRouter(.emptyState, title: String(localized: "Login Status"), message: $alertMessage,
+                      dismissTitle: String(localized: "OK"))
     }
 
     private func startPolling() {

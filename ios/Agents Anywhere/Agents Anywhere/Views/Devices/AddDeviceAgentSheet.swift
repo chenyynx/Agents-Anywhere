@@ -44,12 +44,15 @@ struct AddDeviceAgentSheet: View {
                 try await model.add(item.type, name: name, config: config, newInstance: true)
             }
         }
-        .alert(String(localized: "无法添加 Agent"), isPresented: Binding(
-            get: { configuration == nil && (schemaError != nil || model.error != nil) },
-            set: { if !$0 { schemaError = nil; model.dismissError() } }
-        )) {
-            Button(String(localized: "好"), role: .cancel) { schemaError = nil; model.dismissError() }
-        } message: { Text(schemaError ?? model.error ?? "") }
+        .noticeRouter(.toast, title: String(localized: "无法添加 Agent"), message: failure)
+    }
+
+    /// A schema or add failure, held back while the configuration sheet is up.
+    private var failure: Binding<String?> {
+        Binding(
+            get: { configuration == nil ? schemaError ?? model.error : nil },
+            set: { if $0 == nil { schemaError = nil; model.dismissError() } }
+        )
     }
 
     private func agentCard(_ type: V2RuntimeType) -> some View {

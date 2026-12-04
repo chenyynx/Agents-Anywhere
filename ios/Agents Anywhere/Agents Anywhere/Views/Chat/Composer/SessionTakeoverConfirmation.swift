@@ -22,5 +22,6 @@ struct SessionTakeoverConfirmation: ViewModifier {
                         : String(localized: "关闭后会话回到只读模式。这里产生的记录可能需要重启 Agent 客户端才能同步。"))
                 }
             }
+            .popupHaptic(pending != nil)
     }
 }

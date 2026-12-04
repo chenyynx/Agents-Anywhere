@@ -59,6 +59,7 @@ struct SessionInteractionContent: View {
             Button(String(localized: "已检查，允许再次回应")) { item.acknowledgeUncertain() }
             Button(String(localized: "取消"), role: .cancel) {}
         }
+        .popupHaptic(confirmsRetry)
     }
 
     private var icon: String {

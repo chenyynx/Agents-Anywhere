@@ -164,6 +164,7 @@ struct ContextUsageSheet: View {
         } message: {
             Text(String(localized: "用量来自 Runtime 的上下文统计；连接不可用时显示上次测量或 timeline 估算。"))
         }
+        .popupHaptic(showsInfo, .prompt)
         .task {
             // The sheet's own read is the runtime's full per-category pass;
             // the ring only ever asks for `summary`.

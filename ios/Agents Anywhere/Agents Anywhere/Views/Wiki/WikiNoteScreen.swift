@@ -138,14 +138,18 @@ struct WikiNoteScreen: View {
             }
             Button(String(localized: "Cancel"), role: .cancel) {}
         }
-        .alert(String(localized: "Delete this note"), isPresented: $showsDelete) {
-            Button(String(localized: "Move to .trash"), role: .destructive) {
+        .popupHaptic(showsRename, .prompt)
+        // Same words as the Wiki's other delete: the file goes to 最近删除
+        // and can be restored, so the title names the note and asks.
+        .alert(String(format: String(localized: "删除「%@」？"), note?.title ?? ""), isPresented: $showsDelete) {
+            Button(String(localized: "移到最近删除"), role: .destructive) {
                 Task { await deleteNote() }
             }
             Button(String(localized: "Cancel"), role: .cancel) {}
         } message: {
-            Text(String(localized: "The file moves to .trash inside the vault."))
+            Text("项目会移到「最近删除」，可以随时恢复。")
         }
+        .popupHaptic(showsDelete)
         .alert(String(localized: "Note not found"), isPresented: missingBinding) {
             Button(String(localized: "Create")) {
                 Task { await createMissing() }
@@ -154,11 +158,9 @@ struct WikiNoteScreen: View {
         } message: {
             Text(missingTarget ?? "")
         }
-        .alert("没成功", isPresented: errorBinding) {
-            Button(String(localized: "OK"), role: .cancel) { errorText = nil }
-        } message: {
-            Text(errorText ?? "")
-        }
+        .popupHaptic(missingTarget != nil, .prompt)
+        .noticeRouter(.toast, title: String(localized: "没成功"), message: $errorText,
+                      dismissTitle: String(localized: "OK"))
         .alert("放弃这次修改？", isPresented: $showsDiscard) {
             Button("放弃", role: .destructive) {
                 draft = note?.content ?? ""
@@ -166,6 +168,7 @@ struct WikiNoteScreen: View {
             }
             Button("继续编辑", role: .cancel) {}
         }
+        .popupHaptic(showsDiscard)
     }
 
     // MARK: - Reader
@@ -345,6 +348,7 @@ struct WikiNoteScreen: View {
         } message: {
             Text("重新加载会放弃当前未保存的修改。")
         }
+        .popupHaptic(showsRemoteReload)
     }
 
     /// Leaves the editor without saving and paints the file's current body.
@@ -555,10 +559,6 @@ struct WikiNoteScreen: View {
 
     private var missingBinding: Binding<Bool> {
         Binding(get: { missingTarget != nil }, set: { if !$0 { missingTarget = nil } })
-    }
-
-    private var errorBinding: Binding<Bool> {
-        Binding(get: { errorText != nil }, set: { if !$0 { errorText = nil } })
     }
 
     // MARK: - Actions
@@ -1140,11 +1140,9 @@ struct WikiNewNoteScreen: View {
                 Button("放弃", role: .destructive) { dismiss() }
                 Button("继续编辑", role: .cancel) {}
             }
-            .alert("没能创建", isPresented: errorBinding) {
-                Button(String(localized: "OK"), role: .cancel) { errorText = nil }
-            } message: {
-                Text(errorText ?? "")
-            }
+            .popupHaptic(showsDiscard)
+            .noticeRouter(.toast, title: String(localized: "没能创建"), message: $errorText,
+                          dismissTitle: String(localized: "OK"))
             .task {
                 try? await Task.sleep(for: .milliseconds(320))
                 guard !Task.isCancelled else { return }
@@ -1221,10 +1219,6 @@ struct WikiNewNoteScreen: View {
         .padding(.horizontal, WikiStyle.inset)
         .padding(.top, 8)
         .padding(.bottom, 10)
-    }
-
-    private var errorBinding: Binding<Bool> {
-        Binding(get: { errorText != nil }, set: { if !$0 { errorText = nil } })
     }
 
     private func cancelTapped() {

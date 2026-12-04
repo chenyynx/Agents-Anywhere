@@ -140,35 +140,9 @@ struct WikiDomainScreen: View {
                 if let error { shareError = error }
             }
         }
-        .alert(
-            String(localized: "没能分享"),
-            isPresented: Binding(
-                get: { shareError != nil },
-                set: { presented in
-                    if !presented { shareError = nil }
-                }
-            )
-        ) {
-            Button(String(localized: "好"), role: .cancel) { shareError = nil }
-        } message: {
-            Text(shareError ?? "")
-        }
-        .alert(
-            String(localized: "移动失败"),
-            isPresented: Binding(
-                get: { moveError != nil },
-                set: { presented in
-                    if !presented {
-                        moveError = nil
-                        model.errorMessage = nil
-                    }
-                }
-            )
-        ) {
-            Button(String(localized: "好"), role: .cancel) { moveError = nil }
-        } message: {
-            Text(moveError ?? "")
-        }
+        .noticeRouter(.toast, title: String(localized: "没能分享"), message: $shareError)
+        .noticeRouter(.toast, title: String(localized: "移动失败"), message: $moveError,
+                      onDismiss: { model.errorMessage = nil })
         .wikiDeleteConfirmation(model: model, target: $deleteTarget)
     }
 

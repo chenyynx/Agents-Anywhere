@@ -279,9 +279,7 @@ struct ChatComposerDock: View {
         // (CANONICAL/11-motion-haptics.md §2.4). The previous impact() made a
         // queue tap vibrate twice.
         .sensoryFeedback(.selection, trigger: queueEnqueueTick) { _, _ in false }
-        .alert(String(localized: "无法添加附件"), isPresented: Binding(get: { attachmentError != nil }, set: { if !$0 { attachmentError = nil } })) {
-            Button(String(localized: "好"), role: .cancel) { attachmentError = nil }
-        } message: { Text(attachmentError ?? "") }
+        .noticeRouter(.inputNotice, title: String(localized: "无法添加附件"), message: $attachmentError)
     }
 
     // MARK: - Live dictation

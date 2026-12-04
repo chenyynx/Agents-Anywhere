@@ -49,6 +49,8 @@ struct ChatComposer: View {
     /// sends while idle.
     var affordance = ComposerQueueAffordance(shape: .send, isActionEnabled: true)
     var onQueueSend: () -> Void = {}
+    /// Diagnostic-only probe owned by the dock (send-key slide trail).
+    var diagnostics: ComposerDiagnosticsProbe? = nil
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var glass
@@ -79,7 +81,8 @@ struct ChatComposer: View {
         GlassEffectContainer(spacing: nil) {
             VStack(spacing: 0) {
                 if !draft.attachments.isEmpty { attachmentTray }
-                ComposerLayout(expanded: expanded, maximumEditorHeight: maximumEditorHeight, controls: controls) {
+                ComposerLayout(expanded: expanded, maximumEditorHeight: maximumEditorHeight, controls: controls,
+                               diagnostics: diagnostics) {
                     HStack(spacing: 8) {
                         Button(action: {
                             if isDictating {
@@ -148,7 +151,10 @@ struct ChatComposer: View {
                         .accessibilityHidden(true)
                         .onGeometryChange(for: CGRect.self) {
                             $0.frame(in: .global)
-                        } action: { sendSlotFrame = $0 }
+                        } action: {
+                            sendSlotFrame = $0
+                            recordSendKeyFrame($0)
+                        }
 
                     // Idle: voice input. Dictating: the same slot is the stop
                     // square; the leading slot becomes X (cancel).
@@ -248,6 +254,49 @@ struct ChatComposer: View {
         .onChange(of: draft.text) { _, _ in onDraftChange() }
         .onChange(of: draft.attachments) { _, _ in onDraftChange() }
         .sensoryFeedback(.selection, trigger: dictationFeedback)
+        // Diagnostic-only (send-key slide trail); none of these write state.
+        .onChange(of: busyDiagnosticsKey, initial: true) { _, _ in
+            diagnostics?.record("composer.busy", source: "composer", [
+                "isBusy": ComposerDiagnosticsProbe.flag(isBusy),
+                "showsVoiceKey": ComposerDiagnosticsProbe.flag(showsVoiceKey),
+                "shape": String(describing: affordance.shape),
+                "enabled": ComposerDiagnosticsProbe.flag(affordance.isActionEnabled),
+                "sendable": ComposerDiagnosticsProbe.flag(draft.hasSendableContent),
+                "dictating": ComposerDiagnosticsProbe.flag(isDictating),
+            ])
+        }
+        .onAppear { recordMount("appear") }
+        .onDisappear { recordMount("disappear") }
+    }
+
+    private var busyDiagnosticsKey: String {
+        "\(isBusy)|\(showsVoiceKey)"
+    }
+
+    private func recordMount(_ phase: String) {
+        diagnostics?.record("composer.mount", source: phase, [
+            "phase": phase,
+            "barMinX": ComposerDiagnosticsProbe.pt(barFrame.minX),
+            "barWidth": ComposerDiagnosticsProbe.pt(barFrame.width),
+            "keyMinX": ComposerDiagnosticsProbe.pt(sendSlotFrame.minX),
+            "keyWidth": ComposerDiagnosticsProbe.pt(sendSlotFrame.width),
+            "isBusy": ComposerDiagnosticsProbe.flag(isBusy),
+            "showsVoiceKey": ComposerDiagnosticsProbe.flag(showsVoiceKey),
+        ])
+    }
+
+    private func recordSendKeyFrame(_ frame: CGRect) {
+        diagnostics?.record("composer.sendKey.frame", [
+            "minX": ComposerDiagnosticsProbe.pt(frame.minX),
+            "minY": ComposerDiagnosticsProbe.pt(frame.minY),
+            "width": ComposerDiagnosticsProbe.pt(frame.width),
+            "barMinX": ComposerDiagnosticsProbe.pt(barFrame.minX),
+            "barWidth": ComposerDiagnosticsProbe.pt(barFrame.width),
+            "isBusy": ComposerDiagnosticsProbe.flag(isBusy),
+            "showsVoiceKey": ComposerDiagnosticsProbe.flag(showsVoiceKey),
+            "shape": String(describing: affordance.shape),
+            "expanded": ComposerDiagnosticsProbe.flag(expanded),
+        ])
     }
 
     private var expanded: Bool { draft.isExpanded || isDictating }

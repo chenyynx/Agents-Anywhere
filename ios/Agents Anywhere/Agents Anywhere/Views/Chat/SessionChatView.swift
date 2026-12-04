@@ -22,6 +22,8 @@ struct SessionChatView: View, Equatable {
     /// disappearing page still read active=1 at onDisappear), which is only
     /// possible while the page is alive.
     @State private var pageMountToken = SessionChatView.newMountToken()
+    /// Diagnostic-only: the page's busy inputs for the send-key slide trail.
+    @State private var composerBusyDiagnostics = ComposerDiagnosticsProbe()
     let onMenu: () -> Void
     /// A pushed session leaves the leading slot to the system back button (and
     /// its native swipe); the Chat-tab root keeps the drawer hamburger.
@@ -625,6 +627,14 @@ struct SessionChatView: View, Equatable {
                 onSteerSend: { await model.steerComposer() },
                 onOpenAnimationLab: { sheet = .animationLab })
                 .traceChatLayout("composer-dock")
+                // Diagnostic-only: which page input holds the composer busy.
+                .onChange(of: "\(model.isWorking)|\(model.isOpeningReady)", initial: true) { _, _ in
+                    composerBusyDiagnostics.record("composer.busy", source: "page", [
+                        "isWorking": ComposerDiagnosticsProbe.flag(model.isWorking),
+                        "isOpeningReady": ComposerDiagnosticsProbe.flag(model.isOpeningReady),
+                        "mount": pageMountToken,
+                    ])
+                }
                 // The official question card replaces the composer while it
                 // is up (pp 2026-11-20); the card slides in from below.
                 .transition(.opacity)

@@ -5,6 +5,9 @@ struct ComposerLayout: Layout {
     let expanded: Bool
     let maximumEditorHeight: CGFloat
     let controls: ChatControlMetrics
+    /// Diagnostic-only (`composer.layout`): records pass geometry, never
+    /// feeds placement.
+    var diagnostics: ComposerDiagnosticsProbe? = nil
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         let width = max(1, proposal.width ?? 350)
@@ -15,6 +18,8 @@ struct ComposerLayout: Layout {
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        diagnostics?.layoutPass(proposal: proposal, bounds: bounds,
+                                subviewCount: subviews.count, expanded: expanded)
         let button = controls.touchTarget
         let leadingInset = expanded ? controls.expandedContentInset : controls.collapsedLeadingInset
         let trailingInset = expanded ? controls.expandedContentInset : controls.collapsedTrailingInset
@@ -58,5 +63,66 @@ struct ComposerLayout: Layout {
 
     private func editorHeight(width: CGFloat, subviews: Subviews) -> CGFloat {
         min(maximumEditorHeight, subviews[1].sizeThatFits(.init(width: editorWidth(in: width, subviews: subviews), height: nil)).height)
+    }
+}
+
+/// Diagnostic-only trail for the cold-launch send-key slide (pp 2026-12-04:
+/// the key is drawn at the far left first, then slides to its trailing slot).
+/// One instance per composer dock; it records and never decides — nothing
+/// here feeds layout, state or animation. Not observable, so writing its
+/// counters never re-evaluates a body. Each kind (and source) is capped per
+/// instance so a long session cannot spam the log.
+nonisolated final class ComposerDiagnosticsProbe {
+    static let eventCap = 12
+    let id = String(UUID().uuidString.prefix(6))
+    private var counts: [String: Int] = [:]
+    private var layoutPasses = 0
+    private var lastLayoutNarrow = false
+
+    static func pt(_ value: CGFloat) -> String { String(format: "%.1f", Double(value)) }
+    static func flag(_ value: Bool) -> String { value ? "1" : "0" }
+
+    /// Writes one line unless `kind`/`source` already used its cap.
+    func record(_ kind: String, source: String? = nil, _ detail: [String: String]) {
+        let key = source.map { "\(kind)/\($0)" } ?? kind
+        let used = counts[key, default: 0]
+        guard used < Self.eventCap else { return }
+        counts[key] = used + 1
+        var merged = detail
+        merged["composer"] = id
+        merged["n"] = String(used + 1)
+        if let source { merged["source"] = source }
+        ClientDiagnosticsLog.shared.record(kind: kind, detail: merged, dedupe: false)
+    }
+
+    /// `composer.layout`: the first pass, every pass narrower than 100 pt,
+    /// and the first full-width pass after a narrow one.
+    func layoutPass(proposal: ProposedViewSize, bounds: CGRect,
+                    subviewCount: Int, expanded: Bool) {
+        layoutPasses += 1
+        let narrow = bounds.width < 100
+        let reason: String?
+        if layoutPasses == 1 {
+            reason = "first"
+        } else if narrow {
+            reason = "narrow"
+        } else if lastLayoutNarrow {
+            reason = "wideAfterNarrow"
+        } else {
+            reason = nil
+        }
+        lastLayoutNarrow = narrow
+        guard let reason else { return }
+        record("composer.layout", [
+            "reason": reason,
+            "pass": String(layoutPasses),
+            "proposalW": proposal.width.map(Self.pt) ?? "nil",
+            "proposalH": proposal.height.map(Self.pt) ?? "nil",
+            "minX": Self.pt(bounds.minX),
+            "width": Self.pt(bounds.width),
+            "height": Self.pt(bounds.height),
+            "subviews": String(subviewCount),
+            "expanded": Self.flag(expanded),
+        ])
     }
 }

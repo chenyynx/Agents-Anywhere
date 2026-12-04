@@ -75,6 +75,9 @@ struct ChatComposerDock: View {
     @State private var dictating = false
     @State private var dictationBase = ""
     @State private var pendingDictationSend = false
+    /// Diagnostic-only (send-key slide trail); shared with the composer so
+    /// its lines carry one instance id.
+    @State private var diagnostics = ComposerDiagnosticsProbe()
     @Environment(\.displayScale) private var displayScale
 
     private enum AttachmentPicker { case photos, files }
@@ -119,7 +122,8 @@ struct ChatComposerDock: View {
                 },
                 onOversizedDraft: repairOversizedDraft,
                 onEditAttachment: presentImageEditor,
-                affordance: affordance, onQueueSend: send)
+                affordance: affordance, onQueueSend: send,
+                diagnostics: diagnostics)
                 .contentShape(Rectangle())
                 // K2 (round 1.1): the composer band owns vertical drags across
                 // its whole frame — including the transparent margins around
@@ -156,6 +160,14 @@ struct ChatComposerDock: View {
             }
         }
         .onDisappear { dictation.stop() }
+        // Diagnostic-only: the dock's own busy inputs (send-key slide trail).
+        .onChange(of: "\(isBusy)|\(isSending)|\(importCount)", initial: true) { _, _ in
+            diagnostics.record("composer.busy", source: "dock", [
+                "hostBusy": ComposerDiagnosticsProbe.flag(isBusy),
+                "isSending": ComposerDiagnosticsProbe.flag(isSending),
+                "importCount": String(importCount),
+            ])
+        }
         .onChange(of: sessionChat?.optionsRequest) { _, _ in presentOptions() }
         // The add-to-chat rows (permission/model) read from `settings`, which
         // only the catalog load fills; load once when the composer appears.

@@ -132,9 +132,7 @@ struct ChatSidebarProjects: View {
             Text(action?.deletes == true ? String(localized: "只有没有会话的项目可以删除，设备上的文件会保留。") : String(localized: "Archive all sessions in \(action?.project.name ?? "")? The project will remain available for future sessions."))
         }
         .popupHaptic(action != nil)
-        .alert(String(localized: "操作未完成"), isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
-            Button(String(localized: "好")) { error = nil }
-        } message: { Text(error ?? "") }
+        .noticeRouter(.toast, title: String(localized: "操作未完成"), message: $error)
     }
 
     private var expanded: Set<String> { repository.sidebarPreferences.expandedProjects }
@@ -291,6 +289,6 @@ struct ArchivedSessionsSheet: View {
             .refreshable { await repository.refresh() }
         }
         .appSheetPresentation(.compact)
-        .alert(String(localized: "无法恢复会话，请稍后重试。"), isPresented: $restoreError) { Button(String(localized: "好"), role: .cancel) {} }
+        .noticeRouter(.toast, title: String(localized: "无法恢复会话，请稍后重试。"), isPresented: $restoreError, detail: nil)
     }
 }

@@ -64,11 +64,8 @@ struct EffortSelectionList: View {
         }
         .scrollIndicators(.hidden)
         .background(AppTheme.composerSheetBackground(colorScheme).ignoresSafeArea())
-        .alert(String(localized: "无法更改设置"), isPresented: $showsApplyError) {
-            Button(String(localized: "好"), role: .cancel) {}
-        } message: {
-            Text(applyError() ?? String(localized: "当前设置未保存，请稍后重试。"))
-        }
+        .noticeRouter(.toast, title: String(localized: "无法更改设置"), isPresented: $showsApplyError,
+                      detail: applyError() ?? String(localized: "当前设置未保存，请稍后重试。"))
     }
 
     private func select(_ option: CatalogOption) {

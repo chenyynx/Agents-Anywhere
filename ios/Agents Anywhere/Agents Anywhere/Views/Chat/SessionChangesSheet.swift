@@ -268,10 +268,32 @@ struct SessionChangesSheet: View {
         }
     }
 
-    @ViewBuilder private var sourceNoteRow: some View {
-        if let sourceNote {
+    /// The note over a loaded list. The default and "未提交" views also list
+    /// the session's out-of-repo files (M4b part 1, `outsideRepo`), which are
+    /// not git edits: "尚未提交" says nothing about them, so the note names
+    /// what each part shows. Other sources never carry outside files.
+    private func listNote(for payload: V2SessionChanges) -> String? {
+        let hasOutside = payload.files.contains { $0.outsideRepo == true }
+        guard hasOutside,
+              changes.source == "pushedCommitsAndOwnEdits" || changes.source == "ownEdits"
+        else { return sourceNote }
+        let hasRepo = payload.files.contains { $0.outsideRepo != true }
+        guard hasRepo else {
+            return String(localized: "仓库内没有改动，以下是本会话在仓库外改过的文件。")
+        }
+        if changes.source == "ownEdits" || changes.defaultIsWorktreeOnly {
+            return String(localized: "仓库内显示尚未提交的编辑，仓库外显示本会话的改动。")
+        }
+        if let base = changes.scopes.baseRef {
+            return String(localized: "仓库内显示本分支相对 \(base) 的提交和尚未提交的编辑，仓库外显示本会话的改动。")
+        }
+        return String(localized: "仓库内显示本分支的提交和尚未提交的编辑，仓库外显示本会话的改动。")
+    }
+
+    @ViewBuilder private func sourceNoteRow(_ payload: V2SessionChanges) -> some View {
+        if let note = listNote(for: payload) {
             // Same face, size and grey as the Settings card footer.
-            Text(sourceNote)
+            Text(note)
                 .font(SettingsStyle.text(12))
                 .foregroundStyle(SettingsStyle.secondary(colorScheme))
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -304,7 +326,7 @@ struct SessionChangesSheet: View {
     private func changeList(_ payload: V2SessionChanges) -> some View {
         ScrollView {
             LazyVStack(spacing: 0, pinnedViews: [.sectionHeaders]) {
-                sourceNoteRow
+                sourceNoteRow(payload)
                 ForEach(payload.files) { file in
                     ChangesFileSection(file: file)
                         .id("\(changes.revision)-\(file.path)")

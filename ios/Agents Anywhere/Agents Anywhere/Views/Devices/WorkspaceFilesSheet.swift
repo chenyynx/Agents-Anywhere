@@ -92,22 +92,7 @@ struct WorkspaceFilesSheet: View {
             } catch { if !Task.isCancelled { previewErrorMessage = error.localizedDescription } }
         }
         .onDisappear { transfer = nil }
-        .alert(String(localized: "文件操作失败"), isPresented: previewErrorBinding) {
-            Button(String(localized: "好"), role: .cancel) {
-                previewErrorMessage = nil
-            }
-        } message: {
-            Text(previewErrorMessage ?? "")
-        }
-    }
-
-    private var previewErrorBinding: Binding<Bool> {
-        Binding(
-            get: { previewErrorMessage != nil },
-            set: { isPresented in
-                if !isPresented { previewErrorMessage = nil }
-            }
-        )
+        .noticeRouter(.toast, title: String(localized: "文件操作失败"), message: $previewErrorMessage)
     }
 
     private var canRead: Bool {

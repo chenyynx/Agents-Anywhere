@@ -77,12 +77,7 @@ struct DeviceAgentSection: View {
             }.disabled(proposedName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
         .popupHaptic(renaming != nil, .prompt)
-        .alert(String(localized: "Agent 操作未完成"), isPresented: Binding(
-            get: { onError == nil && currentError != nil },
-            set: { if !$0 { schemaError = nil; model.dismissError() } }
-        )) {
-            Button(String(localized: "好"), role: .cancel) { schemaError = nil; model.dismissError() }
-        } message: { Text(schemaError ?? model.error ?? "") }
+        .noticeRouter(.toast, title: String(localized: "Agent 操作未完成"), message: failure)
         .onChange(of: currentError, initial: true) { _, error in onError?(error) }
     }
     private var canChange: Bool { model.connected && model.busyID == nil }
@@ -163,6 +158,14 @@ struct DeviceAgentSection: View {
 
     private var currentError: String? {
         !showsAddAgents && configuration == nil ? schemaError ?? model.error : nil
+    }
+
+    /// `currentError` as a notice, unless the host shows it through `onError`.
+    private var failure: Binding<String?> {
+        Binding(
+            get: { onError == nil ? currentError : nil },
+            set: { if $0 == nil { schemaError = nil; model.dismissError() } }
+        )
     }
 }
 

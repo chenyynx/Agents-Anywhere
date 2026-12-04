@@ -43,7 +43,8 @@ struct PendingSendStackView: View {
         let capsule = PendingSendCapsule.resolve(
             count: items.count,
             pause: model.session.queuePauseForDisplay,
-            isOffline: model.session.isSendPathOffline)
+            isOffline: model.session.isSendPathOffline,
+            agentName: model.agentName)
         VStack(alignment: .trailing, spacing: 8) {
             if let newest = items.last {
                 PendingSendBubble(item: newest, model: model,
@@ -354,7 +355,7 @@ struct PendingSendWaitingSheet: View {
                             .font(Font(MarkdownFontFactory.font(name: CodePageTheme.sansFontName, size: titleSize,
                                                                 weight: CodePageTheme.markdownHeadingWeight)))
                             .foregroundStyle(AppTheme.composerControlGlyph(colorScheme))
-                        Text(String(localized: "Claude 会尽快读取这些消息"))
+                        Text(String(localized: "\(model.agentName) 会尽快读取这些消息"))
                             .font(.custom(CodePageTheme.sansFontName, size: 13, relativeTo: .footnote))
                             .foregroundStyle(CodePageTheme.text400Color.resolved(for: colorScheme))
                     }
@@ -380,7 +381,8 @@ struct PendingSendWaitingSheet: View {
         PendingSendCapsule.resolve(
             count: 1,
             pause: model.session.queuePauseForDisplay,
-            isOffline: model.session.isSendPathOffline
+            isOffline: model.session.isSendPathOffline,
+            agentName: model.agentName
         )?.text
     }
 }

@@ -260,35 +260,47 @@ import Testing
     // MARK: - Capsule copy
 
     @Test func capsuleCopyFollowsCountAndReason() {
-        #expect(PendingSendCapsule.resolve(count: 0, pause: nil, isOffline: true) == nil)
+        #expect(PendingSendCapsule.resolve(count: 0, pause: nil, isOffline: true,
+                                           agentName: "Claude") == nil)
 
-        let one = PendingSendCapsule.resolve(count: 1, pause: nil, isOffline: true)
+        let one = PendingSendCapsule.resolve(count: 1, pause: nil, isOffline: true,
+                                             agentName: "Claude")
         #expect(one?.text == "您已离线。重新连接后将发送您的消息。")
         #expect(one?.opensSheet == false)
         #expect(one?.offersRetry == false)
 
-        let several = PendingSendCapsule.resolve(count: 3, pause: .offline, isOffline: true)
+        let several = PendingSendCapsule.resolve(count: 3, pause: .offline, isOffline: true,
+                                                 agentName: "Claude")
         #expect(several?.text == "3 条等待中 · 您已离线。重新连接后将发送您的消息。")
         #expect(several?.opensSheet == true)
 
         // A single message waiting for the running turn keeps the official
         // status line («正在等待 Claude»), not no line at all.
-        let waiting = PendingSendCapsule.resolve(count: 1, pause: nil, isOffline: false)
+        let waiting = PendingSendCapsule.resolve(count: 1, pause: nil, isOffline: false,
+                                                 agentName: "Claude")
         #expect(waiting?.text == "正在等待 Claude")
         #expect(waiting?.opensSheet == false)
         #expect(waiting?.offersRetry == false)
-        #expect(PendingSendCapsule.resolve(count: 2, pause: nil, isOffline: false)?.text
+        #expect(PendingSendCapsule.resolve(count: 2, pause: nil, isOffline: false,
+                                           agentName: "Claude")?.text
             == "2 条等待中 · 正在等待 Claude")
 
+        // AA is multi-agent: the waiting line names the session's agent, not
+        // a hardcoded Claude.
+        #expect(PendingSendCapsule.resolve(count: 1, pause: nil, isOffline: false,
+                                           agentName: "Codex")?.text == "正在等待 Codex")
+
         // An explicit failure wins over offline and carries the retry.
-        let failed = PendingSendCapsule.resolve(count: 2, pause: .failure("x"), isOffline: true)
+        let failed = PendingSendCapsule.resolve(count: 2, pause: .failure("x"), isOffline: true,
+                                                agentName: "Claude")
         #expect(failed?.tone == .failure)
         #expect(failed?.offersRetry == true)
         #expect(failed?.text == "2 条等待中 · 未送达")
 
         // A sticky offline pause with the path back up is not a dead end:
         // it offers the retry instead of claiming the phone is offline.
-        let stuck = PendingSendCapsule.resolve(count: 1, pause: .offline, isOffline: false)
+        let stuck = PendingSendCapsule.resolve(count: 1, pause: .offline, isOffline: false,
+                                               agentName: "Claude")
         #expect(stuck?.tone == .failure)
         #expect(stuck?.offersRetry == true)
     }

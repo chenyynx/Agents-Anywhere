@@ -15885,19 +15885,36 @@
         }
       }
     },
-    "正在等待 Claude": {
+    "正在等待 %@": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Waiting for Claude"
+            "value": "Waiting for %@"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "正在等待 Claude"
+            "value": "正在等待 %@"
+          }
+        }
+      }
+    },
+    "%@ 会尽快读取这些消息": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ will read these as soon as it can"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 会尽快读取这些消息"
           }
         }
       }

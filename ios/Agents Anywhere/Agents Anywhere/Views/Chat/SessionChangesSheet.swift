@@ -90,7 +90,13 @@ struct SessionChangesSheet: View {
                             .lineLimit(1)
                         // Official menu affordance (as the Devices filter
                         // menu): anthropicon.caretDown, not the Lucide chevron.
-                        AnthropiconView(name: "anthropicon.caretDown", size: .small)
+                        // Local 10x6 frame: the official .small (13x8) is drawn
+                        // beside 15pt text and reads heavy beside this 12pt line.
+                        Image("anthropicon.caretDown")
+                            .resizable()
+                            .scaledToFit()
+                            .frame(width: 10, height: 6)
+                            .accessibilityHidden(true)
                     }
                     .foregroundStyle(SettingsStyle.secondary(colorScheme))
                 }

@@ -46,7 +46,8 @@ struct TurnSummaryBand: View {
         )
         .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.30 : 0.06),
                 radius: 4, y: 1)
-        .frame(maxWidth: .infinity)
+        // The overlay wrapper supplies the width; the capsule itself stays
+        // intrinsic so it can never poison the composer's layout proposal.
         // The visual capsule is 33 pt; the row carries the official 44 pt
         // hit target, now that tapping opens the Changes sheet.
         .frame(minHeight: 44)

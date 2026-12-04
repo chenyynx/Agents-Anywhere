@@ -573,7 +573,6 @@ struct SessionChatView: View, Equatable {
                 onShowAll: { expandedNoticeID = $0; sheet = .notices },
                 maximumCardHeight: maximumCardHeight)
                 .traceChatLayout("interaction-dock")
-            turnSummaryBand(turnStat)
             if !showsQuestionCard {
                 ChatComposerDock(draft: session.composer, settings: model.settings,
                 maximumEditorHeight: maximumEditorHeight, controls: controls,
@@ -597,6 +596,16 @@ struct SessionChatView: View, Equatable {
                 onSteerSend: { await model.steerComposer() },
                 onOpenAnimationLab: { sheet = .animationLab })
                 .traceChatLayout("composer-dock")
+                // The band floats above the composer; it must not resize the
+                // safeAreaBar, or opening a session shifts the transcript when
+                // the band appears. The overlay also keeps the composer's
+                // horizontal layout untouched.
+                .overlay(alignment: .top) {
+                    turnSummaryBand(turnStat)
+                        .frame(maxWidth: .infinity)
+                        .offset(y: -52)
+                        .zIndex(1)
+                }
                 // The official question card replaces the composer while it
                 // is up (pp 2026-11-20); the card slides in from below.
                 .transition(.opacity)

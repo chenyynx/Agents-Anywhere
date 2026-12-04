@@ -38,9 +38,15 @@ struct TurnSummaryBand: View {
         // Changes sheet (M2); this milestone shows the counts only.
         .frame(minHeight: 33)
         .background(Capsule().fill(fill))
-        // Official frame check: the pill has no visible border — white fill
-        // plus a soft shadow only. The previous 8% stroke was invisible on
-        // white anyway, so do not draw one.
+        // Official `PillChrome` is fill + StrokeBorder + optional shadow.
+        // The hairline measures ~#E0E0DE in the reference capture; video
+        // compression washed it out, so it must not be dropped.
+        .overlay(
+            Capsule().strokeBorder(
+                borderColor,
+                lineWidth: 1 / max(displayScale, 1)
+            )
+        )
         .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.30 : 0.06),
                 radius: 4, y: 1)
         // The overlay wrapper supplies the width; the capsule itself stays
@@ -59,6 +65,12 @@ struct TurnSummaryBand: View {
         // the elevated dark surface in dark mode; secondarySystemBackground
         // read as a grey, page-toned capsule in light mode.
         Color(uiColor: .systemBackground)
+    }
+
+    private var borderColor: Color {
+        colorScheme == .dark
+            ? Color.white.opacity(0.12)
+            : Color(.sRGB, red: 0.878, green: 0.878, blue: 0.871)
     }
 
     private var accessibilityText: String {

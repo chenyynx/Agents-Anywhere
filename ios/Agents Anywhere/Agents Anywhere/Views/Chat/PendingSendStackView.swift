@@ -57,11 +57,16 @@ struct PendingSendStackView: View {
         // Uploads are never attempted offline (they could only fail and pin a
         // sticky pause); finish them once the path is back so the head can
         // pass the drain's upload gate.
+        // A sticky offline pause left by a failed upload is lifted the same
+        // way the old banner's retry did; a failure pause still waits for the
+        // user. Kill switch off: nothing here, exactly the old behaviour.
         .task(id: model.session.isSendPathOffline) {
-            guard !model.session.isSendPathOffline,
-                  model.session.sendQueue.items.contains(where: { !$0.isUploadComplete })
-            else { return }
-            await model.completeQueuedUploads()
+            guard PendingSendStack.enabled, !model.session.isSendPathOffline else { return }
+            if model.session.sendQueue.explicitPause == .offline {
+                await model.retrySendQueue()
+            } else if model.session.sendQueue.items.contains(where: { !$0.isUploadComplete }) {
+                await model.completeQueuedUploads()
+            }
         }
         .onChange(of: items.isEmpty) { _, empty in
             if empty { showsWaitingSheet = false }

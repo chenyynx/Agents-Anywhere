@@ -70,7 +70,11 @@ nonisolated struct PendingSendCapsule: Equatable {
         // An explicit failure wins over the offline derivation, exactly as
         // the old banner's copy did: the user can still retry it.
         case .failure?: tone = .failure
-        case .offline?: tone = .offline
+        // An explicit offline pause (an upload hit "not connected") is
+        // sticky until a retry. Once the path is back it must not keep
+        // saying «您已离线» with no way out: it offers the retry the old
+        // banner always had. (A derived offline pause implies `isOffline`.)
+        case .offline?: tone = isOffline ? .offline : .failure
         case nil: tone = isOffline ? .offline : .waiting
         }
         if tone == .waiting && count == 1 { return nil }

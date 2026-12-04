@@ -267,7 +267,7 @@ import Testing
         #expect(one?.opensSheet == false)
         #expect(one?.offersRetry == false)
 
-        let several = PendingSendCapsule.resolve(count: 3, pause: .offline, isOffline: false)
+        let several = PendingSendCapsule.resolve(count: 3, pause: .offline, isOffline: true)
         #expect(several?.text == "3 条等待中 · 您已离线。重新连接后将发送您的消息。")
         #expect(several?.opensSheet == true)
 
@@ -281,5 +281,11 @@ import Testing
         #expect(failed?.tone == .failure)
         #expect(failed?.offersRetry == true)
         #expect(failed?.text == "2 条等待中 · 消息发送失败")
+
+        // A sticky offline pause with the path back up is not a dead end:
+        // it offers the retry instead of claiming the phone is offline.
+        let stuck = PendingSendCapsule.resolve(count: 1, pause: .offline, isOffline: false)
+        #expect(stuck?.tone == .failure)
+        #expect(stuck?.offersRetry == true)
     }
 }

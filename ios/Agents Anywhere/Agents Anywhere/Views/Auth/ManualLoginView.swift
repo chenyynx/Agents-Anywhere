@@ -78,19 +78,8 @@ struct ManualLoginView: View {
             }
         }
         .onDisappear { cancelSignIn() }
-        .alert(alertTitle, isPresented: Binding(
-            get: { alertMessage != nil },
-            set: { if !$0 { alertMessage = nil } },
-        )) {
-            if appState.authNeedsLocalNetworkSettings {
-                Button(String(localized: "Open Settings")) {
-                    if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
-                }
-            }
-            Button(String(localized: "OK"), role: .cancel) {}
-        } message: {
-            Text(alertMessage ?? String(localized: "The server could not be reached."))
-        }
+        .noticeRouter(.toast, title: alertTitle, message: $alertMessage, dismissTitle: String(localized: "OK"),
+                      action: appState.authNeedsLocalNetworkSettings ? .openSettings : nil)
         .appSheetPresentation(.compact)
     }
 

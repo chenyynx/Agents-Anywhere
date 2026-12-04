@@ -41,6 +41,15 @@ struct NoticeAction {
     }
 }
 
+extension NoticeAction {
+    /// Opens this app's page in the Settings app (local network access).
+    static var openSettings: NoticeAction {
+        NoticeAction(String(localized: "Open Settings")) {
+            if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+        }
+    }
+}
+
 struct RoutedNotice {
     var kind: NoticeKind
     var tone: NoticeTone

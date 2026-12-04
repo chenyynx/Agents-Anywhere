@@ -38,12 +38,9 @@ struct TurnSummaryBand: View {
         // Changes sheet (M2); this milestone shows the counts only.
         .frame(minHeight: 33)
         .background(Capsule().fill(fill))
-        .overlay(
-            Capsule().strokeBorder(
-                Color.primary.opacity(0.08),
-                lineWidth: 1 / max(displayScale, 1)
-            )
-        )
+        // Official frame check: the pill has no visible border — white fill
+        // plus a soft shadow only. The previous 8% stroke was invisible on
+        // white anyway, so do not draw one.
         .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.30 : 0.06),
                 radius: 4, y: 1)
         // The overlay wrapper supplies the width; the capsule itself stays

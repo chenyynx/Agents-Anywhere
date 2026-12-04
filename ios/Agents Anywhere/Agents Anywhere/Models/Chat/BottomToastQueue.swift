@@ -3,14 +3,29 @@ import Foundation
 /// The bottom toast slot's content (notice redesign v1, batch 1).
 ///
 /// The slot shares the end-of-turn Diff pill's place above the composer: at
-/// most one toast at a time, ~2 s, no stacking. The cases name what the
-/// toast says; the copy and the icon live with the view
-/// (`BottomToastKind.title` / `iconName`), so this file stays free of UI.
-nonisolated enum BottomToastKind: String, Equatable, Sendable {
+/// most one toast at a time, no stacking. The cases name what the toast says;
+/// the fixed copy and the icon live with the view (`BottomToastKind.title` /
+/// `iconName`), so this file stays free of UI. The text-carrying cases bring
+/// copy that is already localized by its producer.
+nonisolated enum BottomToastKind: Equatable, Sendable {
     /// A message's copy action (turn action bar / TextKit actions row).
     case messageCopied
     /// The session menu's "复制会话 ID".
     case sessionIDCopied
+    /// A command or a model switch succeeded (the former top
+    /// `CommandSuccessToast`): its title and optional detail line.
+    case commandSucceeded(title: String, detail: String?)
+    /// An operation result routed by `NoticeRouter` (zone ⑥): a failure or a
+    /// success with its title and optional detail.
+    case notice(title: String, detail: String?, isFailure: Bool)
+
+    /// Whether the toast carries producer copy rather than a fixed phrase.
+    var carriesText: Bool {
+        switch self {
+        case .messageCopied, .sessionIDCopied: false
+        case .commandSucceeded, .notice: true
+        }
+    }
 }
 
 /// Kill switch for the bottom toast and the light impact it plays.
@@ -34,9 +49,20 @@ nonisolated enum BottomToastSettings {
 nonisolated struct BottomToastQueue: Sendable {
     /// Official copy toast stays ~2 s (handoff 2026-12-05 §⑥).
     static let displayDuration: TimeInterval = 2
+    /// A toast carrying a sentence (a command result, a routed failure) needs
+    /// time to be read; it keeps the 4 s the old command toast had.
+    static let textDisplayDuration: TimeInterval = 4
+
+    static func duration(for kind: BottomToastKind) -> TimeInterval {
+        kind.carriesText ? textDisplayDuration : displayDuration
+    }
 
     nonisolated struct Entry: Equatable, Sendable {
         let kind: BottomToastKind
+        /// Which slot draws it: nil for the chat page's shared slot (the Diff
+        /// pill's place), or the id of a scoped slot that a `NoticeRouter`
+        /// host mounts over its own screen.
+        let host: String?
         /// Changes only when a new toast replaces the slot, so the view
         /// animates a replacement but not a refresh of the same toast.
         let serial: Int
@@ -54,17 +80,16 @@ nonisolated struct BottomToastQueue: Sendable {
 
     init() {}
 
-    mutating func post(_ kind: BottomToastKind, now: TimeInterval) -> PostResult {
+    mutating func post(_ kind: BottomToastKind, host: String? = nil, now: TimeInterval) -> PostResult {
         expire(now: now)
-        if let current, current.kind == kind {
-            let refreshed = Entry(kind: kind, serial: current.serial,
-                                  expiresAt: now + Self.displayDuration)
+        let expiresAt = now + Self.duration(for: kind)
+        if let current, current.kind == kind, current.host == host {
+            let refreshed = Entry(kind: kind, host: host, serial: current.serial, expiresAt: expiresAt)
             self.current = refreshed
             return PostResult(entry: refreshed, isNew: false)
         }
         lastSerial += 1
-        let entry = Entry(kind: kind, serial: lastSerial,
-                          expiresAt: now + Self.displayDuration)
+        let entry = Entry(kind: kind, host: host, serial: lastSerial, expiresAt: expiresAt)
         current = entry
         return PostResult(entry: entry, isNew: true)
     }
@@ -93,5 +118,14 @@ nonisolated struct BottomToastQueue: Sendable {
 
     mutating func dismiss() {
         current = nil
+    }
+
+    /// Clears the slot when its toast belongs to `host` (a slot that left the
+    /// screen). Returns whether it cleared.
+    @discardableResult
+    mutating func dismiss(host: String?) -> Bool {
+        guard let current, current.host == host else { return false }
+        self.current = nil
+        return true
     }
 }

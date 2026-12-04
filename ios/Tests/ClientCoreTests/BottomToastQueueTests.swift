@@ -87,4 +87,38 @@ import Testing
         queue.dismiss()
         #expect(queue.current == nil)
     }
+
+    /// A toast that carries a sentence (a command result, a routed notice)
+    /// stays 4 s; the same text again refreshes it, different text replaces it.
+    @Test func aTextToastStaysLongerAndDedupesOnItsText() {
+        var queue = BottomToastQueue()
+        let first = queue.post(.commandSucceeded(title: "指令已完成。", detail: nil), now: 100)
+        #expect(first.entry.expiresAt == 100 + BottomToastQueue.textDisplayDuration)
+        #expect(!queue.expire(now: 103.9))
+
+        let again = queue.post(.commandSucceeded(title: "指令已完成。", detail: nil), now: 101)
+        #expect(!again.isNew)
+        #expect(again.entry.serial == first.entry.serial)
+
+        let other = queue.post(.commandSucceeded(title: "已切换到 Model B", detail: nil), now: 101.5)
+        #expect(other.isNew)
+        #expect(queue.current?.kind == .commandSucceeded(title: "已切换到 Model B", detail: nil))
+    }
+
+    /// A scoped host's toast is its own entry: the same kind for another host
+    /// is a new toast, and dismissing one host leaves another host's toast.
+    @Test func scopedHostsKeepTheirOwnToast() {
+        var queue = BottomToastQueue()
+        let kind = BottomToastKind.notice(title: "上传失败", detail: "网络已断开", isFailure: true)
+        let scoped = queue.post(kind, host: "router-a", now: 100)
+        #expect(scoped.entry.host == "router-a")
+
+        let otherHost = queue.post(kind, host: "router-b", now: 100.5)
+        #expect(otherHost.isNew)
+        #expect(!queue.dismiss(host: "router-a"))
+        #expect(queue.current?.host == "router-b")
+        #expect(!queue.dismiss(host: nil))
+        #expect(queue.dismiss(host: "router-b"))
+        #expect(queue.current == nil)
+    }
 }

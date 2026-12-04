@@ -128,9 +128,8 @@ struct InputNoticeView: View {
     @ViewBuilder private var dismissButton: some View {
         if notice.isDismissible, let onDismiss {
             Button(action: onDismiss) {
-                InputNoticeDismissGlyph()
-                    .stroke(detailColor, style: StrokeStyle(lineWidth: 1.2, lineCap: .round))
-                    .frame(width: 11, height: 11)
+                AnthropiconView(name: "anthropicon.x", size: .medium)
+                    .foregroundStyle(detailColor)
                     .frame(width: 32, height: 32)
                     .contentShape(Rectangle())
             }
@@ -203,24 +202,6 @@ extension InputNoticeKind {
         case .rateLimited: "anthropicon.clock"
         case .needsUpgrade, .unsavedWork, .notification: "anthropicon.info"
         }
-    }
-}
-
-/// Stand-in for the official dismiss glyph. The official `InputNotice` uses
-/// `DismissXButton(.plain)` with Anthropicon `x` (R24
-/// `dismiss-x-button.md`: two round-capped diagonals, ~11 pt at the medium
-/// facet, ~1 pt stroke), but `anthropicon.x.imageset` is not in the app's
-/// asset catalog yet. Replace this shape with
-/// `AnthropiconView(name: "anthropicon.x", size: .medium)` once the asset is
-/// imported (R24 `asset-extraction.md` §2.2 has the extraction steps).
-private struct InputNoticeDismissGlyph: Shape {
-    func path(in rect: CGRect) -> Path {
-        var path = Path()
-        path.move(to: CGPoint(x: rect.minX, y: rect.minY))
-        path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
-        path.move(to: CGPoint(x: rect.maxX, y: rect.minY))
-        path.addLine(to: CGPoint(x: rect.minX, y: rect.maxY))
-        return path
     }
 }
 

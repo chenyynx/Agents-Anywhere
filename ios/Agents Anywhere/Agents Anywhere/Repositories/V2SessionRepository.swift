@@ -1958,7 +1958,11 @@ final class V2SessionRepository {
                 dedupe: false
             )
             try requireCurrent(entry, version: version)
-            guard snapshot.session.id == entry.id else { throw CacheError.invalidated }
+            // A snapshot for another session is a server/data fault, not a
+            // displaced read: its own case keeps it off the supersession
+            // silence (`silencesCacheSupersession`) while every other check
+            // and its copy treat it exactly like `.invalidated`.
+            guard snapshot.session.id == entry.id else { throw CacheError.snapshotMismatch }
             // A snapshot replaces the projection, so the merge guard cannot
             // protect rows the reader already completed; the deferred snapshot
             // carries summaries for them. Carry those rows across the
@@ -2870,7 +2874,9 @@ final class V2SessionRepository {
     /// round, because the newer read owns the projection now.
     private func isRebuildSuperseded(_ error: Error) -> Bool {
         if isSuperseded(error) { return true }
-        if let cache = error as? CacheError, cache == .invalidated { return true }
+        // `.snapshotMismatch` was thrown as `.invalidated` before it had its
+        // own case; this pre-existing rebuild guard keeps treating it alike.
+        if let cache = error as? CacheError, cache == .invalidated || cache == .snapshotMismatch { return true }
         return false
     }
 
@@ -2878,6 +2884,8 @@ final class V2SessionRepository {
     /// (`CacheError.invalidated` / `.superseded`, bare or inside a recovery
     /// apply failure) and the kill switch keeps such failures off the error
     /// channel. Cancellation is not covered here; callers already guard it.
+    /// `.snapshotMismatch` (a snapshot for another session id) is a real
+    /// fault and is deliberately not silenced.
     private func silencesCacheSupersession(_ error: Error) -> Bool {
         let cause = (error as? V2SessionRecoveryApplyFailure)?.underlying ?? error
         let isSupersession: Bool
@@ -3244,10 +3252,15 @@ private enum CacheError: LocalizedError, Equatable {
     case invalidated
     case superseded
     case connectionClosed
+    /// The hydrate snapshot names another session id. Until the notice
+    /// redesign it was thrown as `.invalidated`; it keeps that copy so the
+    /// error users see is unchanged, but it is never silenced as a displaced
+    /// read.
+    case snapshotMismatch
 
     var errorDescription: String? {
         switch self {
-        case .invalidated: String(localized: "The session request no longer belongs to the active cache.")
+        case .invalidated, .snapshotMismatch: String(localized: "The session request no longer belongs to the active cache.")
         case .superseded: String(localized: "The session recovery was superseded by a newer connection lifecycle.")
         case .connectionClosed: String(localized: "The session connection closed.")
         }

@@ -839,6 +839,10 @@ private struct ChatTabDrawer<Header: View, Sidebar: View, Content: View>: View {
             presentation: .drawer,
             configuration: .chat,
             initiallyOpen: { [sidebar] in sidebar.untrackedState.isOpen(in: .drawer) },
+            // The tab shell's card is always `ShellTabsHost`, which attaches
+            // its UIKit surface; seat the card in that mode from the first
+            // frame so the attach never re-parents (and remounts) the pages.
+            cardHostAttaches: true,
             sidebarHeader: header,
             sidebar: sidebarContent,
             content: content)

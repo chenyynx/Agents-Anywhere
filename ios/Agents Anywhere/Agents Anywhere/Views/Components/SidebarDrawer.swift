@@ -132,6 +132,9 @@ struct SidebarDrawer<SidebarHeader: View, SidebarContent: View, MainContent: Vie
     private let sidebarContent: (EdgeInsets) -> SidebarContent
     private let mainContent: (EdgeInsets) -> MainContent
     private let initiallyOpen: (() -> Bool)?
+    /// The card's content is always a UIKit host that attaches to the card
+    /// driver (the tab shell). See `SidebarDrawerCardDriver.isAttached`.
+    private let cardHostAttaches: Bool
 
     /// `initiallyOpen` seeds the drawer's first position without reading the
     /// binding: that read runs inside a page body and subscribes it to every
@@ -141,12 +144,14 @@ struct SidebarDrawer<SidebarHeader: View, SidebarContent: View, MainContent: Vie
         presentation: SidebarDrawerPresentation,
         configuration: SidebarDrawerConfiguration,
         initiallyOpen: (() -> Bool)? = nil,
+        cardHostAttaches: Bool = false,
         @ViewBuilder sidebarHeader: @escaping (EdgeInsets) -> SidebarHeader,
         @ViewBuilder sidebar: @escaping (EdgeInsets) -> SidebarContent,
         @ViewBuilder content: @escaping (EdgeInsets) -> MainContent
     ) {
         _isOpen = isOpen
         self.initiallyOpen = initiallyOpen
+        self.cardHostAttaches = cardHostAttaches
         self.presentation = presentation
         self.configuration = configuration
         self.sidebarHeader = sidebarHeader
@@ -172,6 +177,7 @@ struct SidebarDrawer<SidebarHeader: View, SidebarContent: View, MainContent: Vie
                 SidebarDrawerPages(
                     isOpen: $isOpen,
                     initiallyOpen: initiallyOpen,
+                    cardHostAttaches: cardHostAttaches,
                     configuration: configuration,
                     safeAreaInsets: geometry.safeAreaInsets,
                     sidebarHeader: sidebarHeader,
@@ -188,6 +194,7 @@ struct SidebarDrawer<SidebarHeader: View, SidebarContent: View, MainContent: Vie
 private struct SidebarDrawerPages<SidebarHeader: View, SidebarContent: View, MainContent: View>: View {
     @Binding var isOpen: Bool
     let initiallyOpen: (() -> Bool)?
+    let cardHostAttaches: Bool
     let configuration: SidebarDrawerConfiguration
     let safeAreaInsets: EdgeInsets
     let sidebarHeader: (EdgeInsets) -> SidebarHeader
@@ -203,6 +210,7 @@ private struct SidebarDrawerPages<SidebarHeader: View, SidebarContent: View, Mai
         SidebarDrawerInteractive(
             isOpen: $isOpen,
             initiallyOpen: initiallyOpen,
+            cardHostAttaches: cardHostAttaches,
             configuration: configuration,
             safeAreaInsets: safeAreaInsets,
             sidebarHeader: SidebarDrawerFactorySlot(insets: safeAreaInsets, build: sidebarHeader),
@@ -242,7 +250,7 @@ private struct SidebarDrawerInteractive<
     @State private var feedbackTrigger = 0
     /// Moves the card in Core Animation once a UIKit host inside the card
     /// attaches (see `SidebarDrawerCardDriver`).
-    @State private var cardDriver = SidebarDrawerCardDriver()
+    @State private var cardDriver: SidebarDrawerCardDriver
     /// The drawer's motion for the covered pages (see `DrawerMotionState`).
     @State private var drawerMotion = DrawerMotionState()
     /// The last open/closed target this drawer committed. `isOpen` is
@@ -254,6 +262,7 @@ private struct SidebarDrawerInteractive<
     init(
         isOpen: Binding<Bool>,
         initiallyOpen: (() -> Bool)?,
+        cardHostAttaches: Bool,
         configuration: SidebarDrawerConfiguration,
         safeAreaInsets: EdgeInsets,
         sidebarHeader: SidebarHeader,
@@ -271,6 +280,7 @@ private struct SidebarDrawerInteractive<
         let startsOpen = initiallyOpen?() ?? isOpen.wrappedValue
         _motion = State(initialValue: SidebarDrawerMotion(progress: startsOpen ? 1 : 0))
         _committedOpen = State(initialValue: startsOpen)
+        _cardDriver = State(initialValue: SidebarDrawerCardDriver(hostAttaches: cardHostAttaches))
         self.configuration = configuration
         self.safeAreaInsets = safeAreaInsets
         self.sidebarHeader = sidebarHeader

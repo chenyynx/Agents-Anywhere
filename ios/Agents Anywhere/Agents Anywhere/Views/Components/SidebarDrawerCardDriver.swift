@@ -33,9 +33,19 @@ import UIKit
 /// sample is a single layer transform. SwiftUI keeps only the sidebar shade.
 @MainActor @Observable
 final class SidebarDrawerCardDriver {
-    /// Flips once, when a host attaches. The drawer reads it to stop drawing
-    /// the card's translation, fill, seam and shadow itself.
-    private(set) var isAttached = false
+    /// True once the card belongs to a UIKit host. The drawer reads it to
+    /// stop drawing the card's translation, fill, seam and shadow itself.
+    ///
+    /// It decides which branch `SidebarDrawerMainCard` / `SidebarDrawerCardMotion`
+    /// build around the page, so it must never flip under a mounted page: a
+    /// flip moves the content into the other `if` branch, and SwiftUI tears
+    /// the whole tab host down and builds it again (b1968/b1939: every cold
+    /// launch mounted the session page twice, the second mount at the top of
+    /// the window, paged older history there and restored the first mount's
+    /// anchor). A drawer whose card always hosts UIKit (the tab shell) says
+    /// so up front with `hostAttaches`; the surface still arrives one
+    /// main-queue turn later through `attach`.
+    private(set) var isAttached: Bool
 
     @ObservationIgnored private weak var surface: SidebarDrawerCardSurfaceView?
     @ObservationIgnored private var animator: UIViewPropertyAnimator?
@@ -44,7 +54,9 @@ final class SidebarDrawerCardDriver {
     /// The progress the card should show when nothing animates it.
     @ObservationIgnored private var restingProgress: CGFloat = 0
 
-    init() {}
+    init(hostAttaches: Bool = false) {
+        isAttached = hostAttaches
+    }
 
     func attach(_ view: SidebarDrawerCardSurfaceView) {
         surface = view
@@ -207,7 +219,7 @@ final class SidebarDrawerCardSurfaceView: UIView {
 final class SidebarDrawerCardDriver {
     private(set) var isAttached = false
     @ObservationIgnored private(set) var revealWidth: CGFloat = 0
-    init() {}
+    init(hostAttaches: Bool = false) { _ = hostAttaches }
     func noteRevealWidth(_ width: CGFloat) { revealWidth = width }
     func move(toProgress progress: CGFloat) {}
     func interrupt() -> CGFloat? { nil }

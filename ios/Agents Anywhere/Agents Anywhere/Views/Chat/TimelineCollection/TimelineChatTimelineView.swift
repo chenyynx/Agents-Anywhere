@@ -597,6 +597,12 @@ final class TimelineChatBridge: ObservableObject {
     private var reduceMotion = false
     private var openingPending = false
     private var openingSettled = false
+    /// A saved-anchor restore is in flight. The controller may attach after
+    /// the restore was asked for; it must start with the near-top trigger
+    /// held, or the rebuilt page (which sits at the top of the window until
+    /// the anchor lands) pages older history first (b1968 line 68: fire at
+    /// top=0 one tick before `timeline.anchor.restore.start`).
+    private var anchorRestorePending = false
     private var historyGeneration = 0
     private var isLoadingOlder = false
     private var isLoadingLatest = false
@@ -667,6 +673,7 @@ final class TimelineChatBridge: ObservableObject {
         adapter.onLoadLatest = { [weak self] in self?.loadLatest() }
         controller.setNavigationSuspended(navigationSuspended)
         controller.setPageHidden(pageHidden)
+        if anchorRestorePending { controller.holdOlderAutoLoadForPlacement() }
         controller.setReduceMotion(reduceMotion)
         controller.setInteractionPresented(hasInteractions)
         updateHistoryAvailability()
@@ -739,8 +746,14 @@ final class TimelineChatBridge: ObservableObject {
     /// store window is already present (the model stayed open), so this is a
     /// placement, not a history request.
     func restoreScrollAnchor(_ anchor: ChatScrollAnchor) {
+        // Hold synchronously: the retry loop below starts a main-actor turn
+        // later, and the first snapshot apply in between already judged the
+        // near-top band at the window's top.
+        anchorRestorePending = true
+        controller?.holdOlderAutoLoadForPlacement()
         Task { @MainActor [weak self] in
             guard let self else { return }
+            defer { self.anchorRestorePending = false }
             ClientDiagnosticsLog.shared.record(
                 kind: "timeline.anchor.restore.start",
                 sessionID: self.model.session.id,

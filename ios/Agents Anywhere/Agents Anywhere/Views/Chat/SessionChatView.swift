@@ -190,6 +190,24 @@ struct SessionChatView: View, Equatable {
                 renderMode: renderMode,
                 paneRole: paneRole)
                 .equatable()
+                // Official `SessionBandSlot`: a bottom-aligned floating row
+                // inside the transcript's base, not the composer's. The
+                // timeline fills the screen, so this base owns the hit area —
+                // the same reason the command card below lives here. A band
+                // overlaid on the composer renders but sits outside its
+                // bounds, so taps never reach it.
+                .overlay(alignment: .bottom) {
+                    ZStack {
+                        turnSummaryBand(model.turnDiffStat)
+                            .frame(maxWidth: .infinity)
+                    }
+                    // The overlay base ends at the screen bottom; the page
+                    // inset lifts the band's 8 pt bottom gap onto the
+                    // composer top.
+                    .padding(.bottom, timelineSafeAreaInsets(proxy).bottom)
+                    .animation(turnBandAnimationArmed ? .easeInOut(duration: 0.15) : nil,
+                               value: model.turnDiffStat)
+                }
                 // The command card floats over the page, not inside the
                 // composer's overlay: an overlay drawn outside its base frame
                 // renders but cannot be tapped. The timeline fills the screen,
@@ -573,8 +591,7 @@ struct SessionChatView: View, Equatable {
 
     private func composerDockArea(maximumEditorHeight: CGFloat,
                                   maximumCardHeight: CGFloat) -> some View {
-        let turnStat = model.turnDiffStat
-        return VStack(spacing: 0) {
+        VStack(spacing: 0) {
             // The SubAgent entry is no longer a dock row: it moved to the
             // navigation bar as its own circular item (pp 2026-11-18,
             // `SubAgentToolbarButton`), so the composer keeps every point of
@@ -606,28 +623,16 @@ struct SessionChatView: View, Equatable {
                 onSteerSend: { await model.steerComposer() },
                 onOpenAnimationLab: { sheet = .animationLab })
                 .traceChatLayout("composer-dock")
-                // The band floats above the composer; it must not resize the
-                // safeAreaBar, or opening a session shifts the transcript when
-                // the band appears. The overlay also keeps the composer's
-                // horizontal layout untouched.
-                .overlay(alignment: .top) {
-                    turnSummaryBand(turnStat)
-                        .frame(maxWidth: .infinity)
-                        .offset(y: -TurnSummaryBand.rowHeight)
-                        .zIndex(1)
-                }
                 // The official question card replaces the composer while it
                 // is up (pp 2026-11-20); the card slides in from below.
                 .transition(.opacity)
             }
         }
         .animation(.smooth(duration: 0.32), value: showsQuestionCard)
-        // The official pill band enters/leaves on easeInOut(0.15); an
-        // unrelated dock change must not animate it. Disarm the first 1.2 s
-        // so a session open places the rebuilt band without a pop; a live
-        // turn-end after that keeps the animation.
-        .animation(turnBandAnimationArmed ? .easeInOut(duration: 0.15) : nil,
-                   value: turnStat)
+        // The band itself lives in the timeline's bottom overlay, but its
+        // entry animation is armed here: disarm the first 1.2 s so a session
+        // open places the rebuilt band without a pop; a live turn-end after
+        // that keeps the easeInOut(0.15) entry.
         .task {
             guard !turnBandAnimationArmed else { return }
             try? await Task.sleep(for: .seconds(1.2))

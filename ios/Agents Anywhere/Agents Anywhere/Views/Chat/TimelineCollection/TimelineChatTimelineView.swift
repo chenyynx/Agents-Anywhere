@@ -22,6 +22,10 @@ struct TimelineChatTimelineView: View, Equatable {
     /// the single inset source (official formula); no keyboard notifications
     /// are involved.
     let safeAreaInsets: EdgeInsets
+    /// Extra transcript bottom inset for the floating end-of-turn band.
+    /// Official `SessionBandTranscriptInset`: reserved space is the band row
+    /// only, so the scroll-down control keeps its own bottom anchor.
+    let turnBandInset: CGFloat
     @StateObject private var bridge: TimelineChatBridge
     /// The outline's outstanding "scroll to this message" request. The sheet
     /// posts targets here; the bridge owns the paging and the scroll.
@@ -79,10 +83,12 @@ struct TimelineChatTimelineView: View, Equatable {
          onSubAgent: @escaping (String) -> Void,
          jumpRequest: ConversationOutlineJumpRequest,
          safeAreaInsets: EdgeInsets = EdgeInsets(),
+         turnBandInset: CGFloat = 0,
          renderMode: TimelineRenderMode = .merged,
          paneRole: ChatPaneRole = .chat) {
         self.model = model
         self.safeAreaInsets = safeAreaInsets
+        self.turnBandInset = turnBandInset
         self.renderModeName = renderMode.rawValue
         self.paneRole = paneRole
         _jumpRequest = ObservedObject(wrappedValue: jumpRequest)
@@ -103,6 +109,7 @@ struct TimelineChatTimelineView: View, Equatable {
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.model === rhs.model
             && lhs.safeAreaInsets == rhs.safeAreaInsets
+            && lhs.turnBandInset == rhs.turnBandInset
             && lhs.renderModeName == rhs.renderModeName
             && lhs.paneRole == rhs.paneRole
             && lhs.jumpRequest === rhs.jumpRequest
@@ -169,6 +176,15 @@ struct TimelineChatTimelineView: View, Equatable {
             guard !Task.isCancelled else { return }
             if settledPhase != phase { settledPhase = phase }
         }
+    }
+
+    /// The transcript's content inset: the page safe area plus the band row.
+    /// The scroll-down control keeps the un-expanded `safeAreaInsets` so it
+    /// rides the same row as the band instead of sitting above it.
+    private var contentInsets: EdgeInsets {
+        var insets = safeAreaInsets
+        insets.bottom += turnBandInset
+        return insets
     }
 
     private var typography: TimelineTypographySnapshot {
@@ -244,7 +260,7 @@ struct TimelineChatTimelineView: View, Equatable {
             content: bridge.adapter,
             measurer: bridge.adapter.measurer,
             typography: typography,
-            safeAreaInsets: safeAreaInsets,
+            safeAreaInsets: contentInsets,
             onPhaseChanged: { transition in
                 if transition.gestureBegan {
                     bridge.readerDidTakeOver()
@@ -259,16 +275,18 @@ struct TimelineChatTimelineView: View, Equatable {
             // collection view also sets its own top edge style; this covers
             // the page-level bar treatment.
             .scrollEdgeEffectStyle(.soft, for: .top)
-            // Official `ScrollDownIndicator` above the composer. The official
-            // Code page hosts it on the leading side of its pills bar; AA has
-            // no pills bar, and pp chose the centred position on device
-            // (2026-10-27). `safeAreaInsets.bottom` is bar + home + keyboard;
-            // the list is full-bleed, so this lifts the control clear of the
-            // bar. Eight points also keeps the whole 44 pt target clear of
-            // the composer bar's hit region; the old 2 pt gap was tight, and
-            // pp reported the keyboard rising on a return tap (whether the
-            // tap reached the composer is unconfirmed [I]).
-            .overlay(alignment: .bottom) {
+            // Official `ScrollDownIndicator` above the composer. It rides the
+            // same row as the end-of-turn pills band; the official pills bar
+            // puts it leading, but pp asked for the trailing edge beside the
+            // AA band (2026-12-04). Without a band AA keeps the centred
+            // position (2026-10-27). `safeAreaInsets.bottom` is
+            // bar + home + keyboard; the list is full-bleed, so this lifts the
+            // control clear of the bar. Eight points also keeps the whole
+            // 44 pt target clear of the composer bar's hit region; the old
+            // 2 pt gap was tight, and pp reported the keyboard rising on a
+            // return tap (whether the tap reached the composer is
+            // unconfirmed [I]).
+            .overlay(alignment: turnBandInset > 0 ? Alignment.bottomTrailing : Alignment.bottom) {
                 CodeScrollDownIndicator(state: bridge.scrollDownIndicator) {
                     // The indicator is the reader's explicit return: a
                     // follow-only request would refuse a page in `.reading`
@@ -288,6 +306,7 @@ struct TimelineChatTimelineView: View, Equatable {
                     bridge.controller?.allowLatestAfterHistoryGesture()
                     bridge.controller?.requestBottom(animated: true, forced: true, source: "pill")
                 }
+                .padding(.trailing, turnBandInset > 0 ? 16 : 0)
                 .padding(.bottom, safeAreaInsets.bottom + 8)
             }
             .opacity(model.openingPositionSettled ? 1 : 0)

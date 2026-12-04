@@ -31,6 +31,10 @@ MAX_UNTRACKED_FILES = 200
 #: added; it is the only base that exists before the first commit.
 EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 MAX_LS_FILES_BYTES = 1_000_000
+#: The Changes endpoint may pass the turn's edited paths so a session whose
+#: cwd is not itself a repository (a worktree opened from a parent directory)
+#: can still resolve the repository that holds those files.
+MAX_FALLBACK_PATHS = 64
 
 _REVISION_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_./~^@{}-]{0,199}$")
 _CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
@@ -258,10 +262,29 @@ def _parse_patch(text: str) -> list[dict[str, Any]]:
 
 
 def _default_base(root: Path) -> str:
+    """The branch's fork point, for a pushed feature branch.
+
+    `@{upstream}` alone is wrong once the branch has been pushed: its
+    upstream is itself, so the merge-base is HEAD and the sheet shows only
+    uncommitted work — every commit the session made disappears. AA's
+    integration line is `core`; `main`/`master` cover other repositories.
+    When HEAD is already the integration branch, the uncommitted worktree is
+    the only new state, so `HEAD` is the right base.
+    """
+
+    head = _run_text(root, ["rev-parse", "HEAD"])
+    for name in ("origin/core", "origin/main", "origin/master"):
+        exists = _run_text(root, ["rev-parse", "--verify", "--quiet", name])
+        if not exists:
+            continue
+        merge_base = _run_text(root, ["merge-base", "HEAD", name])
+        if merge_base and merge_base != head:
+            return merge_base
+        return "HEAD"
     upstream = _run_text(root, ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"])
     if upstream:
         merge_base = _run_text(root, ["merge-base", "HEAD", upstream])
-        if merge_base:
+        if merge_base and merge_base != head:
             return merge_base
     return "HEAD"
 
@@ -385,6 +408,47 @@ def _append_untracked(
     return truncated
 
 
+def _fallback_repo_root(root: Path, raw_paths: Any) -> Path | None:
+    """The repository that owns the turn's edited files.
+
+    A session's cwd is not always a repository: Claude Code can be launched
+    from a parent directory and edit files inside a git worktree below it.
+    ``root`` is the workspace boundary; a path outside it is ignored (the
+    timeline content is model output, not trusted input). A worktree's
+    ``.git`` is a file, so the marker is ``exists()`` rather than a directory
+    check.
+    """
+
+    if not isinstance(raw_paths, list):
+        return None
+    root = root.resolve(strict=False)
+    counts: dict[Path, int] = {}
+    for raw in raw_paths[:MAX_FALLBACK_PATHS]:
+        if not isinstance(raw, str) or not raw.strip():
+            continue
+        candidate = Path(raw).expanduser()
+        if not candidate.is_absolute():
+            candidate = root / candidate
+        try:
+            candidate = candidate.resolve(strict=False)
+            candidate.relative_to(root)
+        except (OSError, ValueError):
+            continue
+        current = candidate if candidate.is_dir() else candidate.parent
+        while True:
+            if (current / ".git").exists():
+                counts[current] = counts.get(current, 0) + 1
+                break
+            if current == root or current.parent == current:
+                break
+            current = current.parent
+    if not counts:
+        return None
+    # A turn normally touches one repository; if it touched several, the one
+    # with the most edited paths wins (ties go to the deeper root).
+    return max(counts, key=lambda path: (counts[path], len(path.parts)))
+
+
 class GitBackend:
     """A fixed-subcommand, read-only view of one workspace's git diff."""
 
@@ -407,6 +471,10 @@ class GitBackend:
         max_files = min(max_files, DEFAULT_MAX_FILES)
 
         top = _run_text(root, ["rev-parse", "--show-toplevel"])
+        if not top:
+            fallback = _fallback_repo_root(root, params.get("paths"))
+            if fallback is not None:
+                top = _run_text(fallback, ["rev-parse", "--show-toplevel"])
         if not top:
             return {
                 "isGit": False,

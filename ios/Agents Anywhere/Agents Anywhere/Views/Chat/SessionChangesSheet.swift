@@ -32,15 +32,18 @@ struct SessionChangesSheet: View {
                     loadedState(payload)
                 }
             }
-            .navigationTitle(String(localized: "Changes"))
+            .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItem(placement: .principal) {
+                    changesTitle
+                }
+                ToolbarItem(placement: .topBarLeading) {
                     Button {
                         dismiss()
                     } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 15, weight: .semibold))
+                        AppSymbol("xmark", size: 20)
+                            .foregroundStyle(.primary)
                     }
                     .accessibilityLabel(String(localized: "关闭"))
                 }
@@ -50,6 +53,24 @@ struct SessionChangesSheet: View {
         .presentationDragIndicator(.visible)
         .presentationBackground(Color(uiColor: CodePageTheme.pageBackgroundUIColor))
         .task { await changes.reload() }
+    }
+
+    /// Official `DiffChangesPageTitle`: the title IS the summary
+    /// ("N files changed +A −D"), not the word "Changes".
+    @ViewBuilder private var changesTitle: some View {
+        switch changes.phase {
+        case let .loaded(payload):
+            HStack(spacing: 8) {
+                Text(String(localized: "\(payload.fileCount) 个文件已变更"))
+                    .font(.system(size: 15, weight: .semibold))
+                if payload.added > 0 || payload.removed > 0 {
+                    DiffCountLabel(added: payload.added, removed: payload.removed)
+                }
+            }
+        default:
+            Text(String(localized: "Changes"))
+                .font(.system(size: 15, weight: .semibold))
+        }
     }
 
     @ViewBuilder private func loadedState(_ payload: V2SessionChanges) -> some View {
@@ -73,7 +94,6 @@ struct SessionChangesSheet: View {
     private func changeList(_ payload: V2SessionChanges) -> some View {
         ScrollView {
             LazyVStack(spacing: 0, pinnedViews: [.sectionHeaders]) {
-                summary(payload)
                 ForEach(payload.files) { file in
                     ChangesFileSection(file: file)
                         .id("\(changes.revision)-\(file.path)")
@@ -90,20 +110,6 @@ struct SessionChangesSheet: View {
         }
     }
 
-    private func summary(_ payload: V2SessionChanges) -> some View {
-        HStack(spacing: 8) {
-            Text(String(localized: "\(payload.fileCount) 个文件已变更"))
-                .font(.system(size: 14, weight: .medium))
-                .foregroundStyle(.secondary)
-            Spacer(minLength: 8)
-            if payload.added > 0 || payload.removed > 0 {
-                DiffCountLabel(added: payload.added, removed: payload.removed)
-            }
-        }
-        .padding(.horizontal, 16)
-        .padding(.top, 4)
-        .padding(.bottom, 8)
-    }
 
     private func emptyState(icon: String, title: String, message: String) -> some View {
         VStack(spacing: 10) {
@@ -191,6 +197,9 @@ private struct ChangesFileSection: View {
             }
             kept.append(line)
         }
+        // `components(separatedBy:)` yields an empty final segment for the
+        // trailing newline; TimelineDiff renders it as a numbered blank row.
+        if kept.last == "" { kept.removeLast() }
         return kept.joined(separator: "\n")
     }
 
@@ -240,10 +249,12 @@ private struct ChangesFileHeader: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            Image(systemName: icon)
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(.secondary)
-                .frame(width: 16)
+            // Official DiffChangesHeaderIcon is a file-type icon, not a
+            // status pencil/plus; the status is the text badge on the right.
+            Image(ChangeFileIcon.resolve(file.path).assetName)
+                .resizable()
+                .scaledToFit()
+                .frame(width: 18, height: 18)
             VStack(alignment: .leading, spacing: 1) {
                 Text(file.path)
                     .font(.system(size: 13, weight: .medium, design: .monospaced))
@@ -273,13 +284,24 @@ private struct ChangesFileHeader: View {
         }
     }
 
-    private var icon: String {
-        switch file.status {
-        case "added": "plus"
-        case "deleted": "minus"
-        case "renamed": "arrow.right"
-        default: "pencil"
+    /// AA's Lucide file artwork by extension (same grouping `AppFileSymbol`
+    /// uses for the Files page), not a status glyph.
+    private var fileIcon: String {
+        let ext = file.path.lowercased().split(separator: ".").last.map(String.init) ?? ""
+        if ["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "ico"].contains(ext) {
+            return "aa-ImageFile"
         }
+        if ["zip", "tar", "gz", "7z", "rar"].contains(ext) { return "aa-FileArchive" }
+        if ["mp3", "wav", "ogg", "aac", "m4a"].contains(ext) { return "aa-FileAudio" }
+        if ["mp4", "mov", "webm", "avi"].contains(ext) { return "aa-FileVideo" }
+        if ["csv", "xlsx", "xls"].contains(ext) { return "aa-FileSpreadsheet" }
+        if ["diff", "patch"].contains(ext) { return "aa-FileDiff" }
+        if ["ts", "tsx", "js", "jsx", "json", "py", "rs", "go", "java", "c", "cpp",
+            "h", "css", "html", "vue", "sh", "yaml", "yml", "toml", "swift"].contains(ext) {
+            return "aa-FileCode"
+        }
+        if ["md", "mdx", "txt", "log", "pdf"].contains(ext) { return "aa-FileText" }
+        return "aa-File"
     }
 
     private var statusBadge: some View {

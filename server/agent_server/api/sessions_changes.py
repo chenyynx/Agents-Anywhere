@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -31,6 +32,46 @@ MAX_CHANGES_RESPONSE_BYTES = 14 * 1024 * 1024
 CHANGES_TIMEOUT_SECONDS = 60.0
 
 SUPPORTED_SCOPES = frozenset({"branch"})
+#: How far back the repo-resolution fallback looks for edited paths. The
+#: page is session-scoped, but the files that prove which repository the
+#: session is working in are the ones the recent turns touched.
+RECENT_TIMELINE_LIMIT = 200
+MAX_CHANGE_PATHS = 50
+
+logger = logging.getLogger(__name__)
+
+
+def _recent_change_paths(items: list[Any]) -> list[str]:
+    """The file positions of the latest file-change tool calls, deduped.
+
+    `content.path` is the single-file shape; multi-file calls carry
+    `content.changes[].path`. Only a bounded, order-preserving sample is
+    sent to the connector; it uses them solely to locate a repository.
+    """
+
+    paths: list[str] = []
+    seen: set[str] = set()
+    for item in items:
+        content = getattr(item, "content", None)
+        if not isinstance(content, dict) or content.get("kind") != "file_change":
+            continue
+        raw_paths: list[Any] = [content.get("path")]
+        changes = content.get("changes")
+        if isinstance(changes, list):
+            raw_paths.extend(
+                change.get("path") for change in changes if isinstance(change, dict)
+            )
+        for raw in raw_paths:
+            if not isinstance(raw, str):
+                continue
+            path = raw.strip()
+            if not path or path in seen:
+                continue
+            seen.add(path)
+            paths.append(path)
+            if len(paths) >= MAX_CHANGE_PATHS:
+                return paths
+    return paths
 
 
 @router.get("/{session_id}/changes", response_model=RpcResponsePayload)
@@ -63,6 +104,22 @@ async def get_session_changes(
         raise_connector_service_error(exc)
         raise  # unreachable; the helper always raises
 
+    # A session can run from a parent directory while editing a git worktree
+    # below it (`cwd=/home/ubuntu`, edits in `/home/ubuntu/<worktree>`). The
+    # repository is then invisible to `git rev-parse <cwd>`, so the connector
+    # also receives the recent file positions as a bounded fallback.
+    try:
+        items, _ = await store.list_timeline_latest(
+            session_id=session_id, limit=RECENT_TIMELINE_LIMIT, main_only=True
+        )
+        change_paths = _recent_change_paths(items)
+    except Exception:
+        logger.warning(
+            "recent timeline read failed while resolving change paths",
+            exc_info=True,
+        )
+        change_paths = []
+
     try:
         result: Any = await request_connector(
             manager,
@@ -75,6 +132,7 @@ async def get_session_changes(
                 "head": head,
                 "maxBytes": MAX_CHANGES_BYTES,
                 "maxFiles": MAX_CHANGES_FILES,
+                "paths": change_paths,
             },
             timeout=CHANGES_TIMEOUT_SECONDS,
         )

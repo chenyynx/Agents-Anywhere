@@ -55,6 +55,10 @@ struct SessionChatView: View, Equatable {
     @State private var replayCueTick = 0
     @State private var sheet: SessionSheet?
     @State private var expandedNoticeID: String?
+    /// The end-of-turn band is state-derived, so opening an old session
+    /// rebuilds it. Only a live turn-end should animate it in; the initial
+    /// opening presentation lands statically.
+    @State private var turnBandAnimationArmed = false
     /// Whether the transcript must ignore keyboard-driven bottom insets. The
     /// outline panel's search field raises the window keyboard, which reaches
     /// this page's safe area too; an at-bottom transcript then followed it,
@@ -182,9 +186,13 @@ struct SessionChatView: View, Equatable {
                 onSubAgent: { sheet = .subagents($0, fromCapsule: false) },
                 jumpRequest: outlineJump,
                 safeAreaInsets: timelineSafeAreaInsets(proxy),
+                turnBandInset: turnSummaryBandInset,
                 renderMode: renderMode,
                 paneRole: paneRole)
                 .equatable()
+                .overlay(alignment: .bottom) {
+                    turnSummaryBandOverlay(bottomInset: timelineSafeAreaInsets(proxy).bottom)
+                }
                 // The command card floats over the page, not inside the
                 // composer's overlay: an overlay drawn outside its base frame
                 // renders but cannot be tapped. The timeline fills the screen,
@@ -538,6 +546,32 @@ struct SessionChatView: View, Equatable {
         shellTabBarActive && !keyboardOnScreen ? ShellTabBarMetrics.composerGap : 0
     }
 
+    /// Official `SessionBandTranscriptInset`: the transcript's content end
+    /// must sit above the floating band, not under it. Without this the band
+    /// covered the last row of an at-bottom page, and the centred scroll-down
+    /// control underneath it was unreachable.
+    private var turnSummaryBandInset: CGFloat {
+        guard !showsQuestionCard, model.turnDiffStat != nil else { return 0 }
+        return TurnSummaryBand.rowHeight
+    }
+
+    /// Official `SessionBandSlot`: a bottom-aligned floating row inside the
+    /// transcript's base, not the composer's. The timeline fills the screen,
+    /// so this base owns the hit area — the same reason the command card
+    /// below lives here. A band overlaid on the composer renders but sits
+    /// outside its bounds, so taps never reach it.
+    @ViewBuilder private func turnSummaryBandOverlay(bottomInset: CGFloat) -> some View {
+        ZStack {
+            turnSummaryBand(model.turnDiffStat)
+                .frame(maxWidth: .infinity)
+        }
+        // The overlay base ends at the screen bottom; the page inset lifts
+        // the band's 8 pt bottom gap onto the composer top.
+        .padding(.bottom, bottomInset)
+        .animation(turnBandAnimationArmed ? .easeInOut(duration: 0.15) : nil,
+                   value: model.turnDiffStat)
+    }
+
     /// The official end-of-turn band sits between the reply's action row and
     /// the composer; it is data for the latest settled turn, never a timeline
     /// row. Running turns produce nil above, so it appears only after the turn
@@ -559,8 +593,7 @@ struct SessionChatView: View, Equatable {
 
     private func composerDockArea(maximumEditorHeight: CGFloat,
                                   maximumCardHeight: CGFloat) -> some View {
-        let turnStat = model.turnDiffStat
-        return VStack(spacing: 0) {
+        VStack(spacing: 0) {
             // The SubAgent entry is no longer a dock row: it moved to the
             // navigation bar as its own circular item (pp 2026-11-18,
             // `SubAgentToolbarButton`), so the composer keeps every point of
@@ -569,7 +602,6 @@ struct SessionChatView: View, Equatable {
                 onShowAll: { expandedNoticeID = $0; sheet = .notices },
                 maximumCardHeight: maximumCardHeight)
                 .traceChatLayout("interaction-dock")
-            turnSummaryBand(turnStat)
             if !showsQuestionCard {
                 ChatComposerDock(draft: session.composer, settings: model.settings,
                 maximumEditorHeight: maximumEditorHeight, controls: controls,
@@ -599,9 +631,15 @@ struct SessionChatView: View, Equatable {
             }
         }
         .animation(.smooth(duration: 0.32), value: showsQuestionCard)
-        // The official pill band enters/leaves on easeInOut(0.15); an
-        // unrelated dock change must not animate it.
-        .animation(.easeInOut(duration: 0.15), value: turnStat)
+        // The band itself lives in the timeline's bottom overlay, but its
+        // entry animation is armed here: disarm the first 1.2 s so a session
+        // open places the rebuilt band without a pop; a live turn-end after
+        // that keeps the easeInOut(0.15) entry.
+        .task {
+            guard !turnBandAnimationArmed else { return }
+            try? await Task.sleep(for: .seconds(1.2))
+            turnBandAnimationArmed = true
+        }
         .frame(maxWidth: ChatControlMetrics.maximumContentWidth).frame(maxWidth: .infinity)
         // Native safe-area layout owns both the visible scroll
         // region and the dock's space; do not add a second margin.

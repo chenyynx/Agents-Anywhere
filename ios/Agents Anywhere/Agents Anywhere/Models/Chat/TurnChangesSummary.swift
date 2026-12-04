@@ -33,6 +33,20 @@ nonisolated enum TurnSummaryGate {
     /// that is not fresh may still seal when its `updatedSeq` covers the
     /// newest row (the same coverage rule the turn footer uses); a window that
     /// knows it is behind (`hasNewerItems`) never seals.
+    /// The session metadata names the last ended turn. A match with the
+    /// newest row's turn is durable proof, independent of the runtime state
+    /// read. A running/newer window still vetoes it.
+    static func isDeclaredEnded(
+        latestTurnId: V2TurnID?,
+        newestTurnId: V2TurnID?,
+        isRunning: Bool,
+        hasNewerItems: Bool
+    ) -> Bool {
+        guard !isRunning, !hasNewerItems else { return false }
+        guard let latestTurnId, let newestTurnId else { return false }
+        return latestTurnId == newestTurnId
+    }
+
     static func isSettled(
         isRunning: Bool,
         hasNewerItems: Bool,
@@ -214,7 +228,21 @@ extension SessionChatModel {
         let newestMainSeq = timeline.rows.last {
             SubAgentProgress.parentItemID($0.snapshot) == nil
         }?.snapshot.updatedSeq ?? 0
-        let settled = TurnSummaryGate.isSettled(
+        // The session metadata is written only when a turn ends. If its id
+        // matches the newest row's turn, the turn is settled even before the
+        // runtime state read returns; a cached open can lay the band out in
+        // the first paint instead of waiting for that read.
+        let latestTurnId = session.metadata?.latestTurnId
+        let newestTurnId = timeline.rows.last {
+            $0.snapshot.turnId != nil
+        }?.snapshot.turnId
+        let declaredEnded = TurnSummaryGate.isDeclaredEnded(
+            latestTurnId: latestTurnId,
+            newestTurnId: newestTurnId,
+            isRunning: isRunning,
+            hasNewerItems: session.hasNewerItems
+        )
+        let settled = declaredEnded || TurnSummaryGate.isSettled(
             isRunning: isRunning,
             hasNewerItems: session.hasNewerItems,
             stateExists: state != nil,
@@ -225,7 +253,7 @@ extension SessionChatModel {
         guard settled else { return nil }
         _ = timeline.flushRevision
         return TurnChangesSummary.stat(in: timeline.rows,
-                                       latestTurnId: session.metadata?.latestTurnId,
+                                       latestTurnId: latestTurnId,
                                        isSettled: true)
     }
 }

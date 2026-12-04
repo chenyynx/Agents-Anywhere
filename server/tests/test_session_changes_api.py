@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import Any
 
 from fastapi import FastAPI
@@ -15,6 +16,9 @@ class FakeStore:
     def __init__(self, cwd: str | None = "/work/repo") -> None:
         self.cwd = cwd
         self.user_ids: list[str | None] = []
+        self.items: list[Any] = []
+        self.timeline_calls: list[dict[str, Any]] = []
+        self.timeline_error: Exception | None = None
 
     async def get_session(self, session_id: str, user_id: str | None = None) -> SessionView:
         self.user_ids.append(user_id)
@@ -30,6 +34,16 @@ class FakeStore:
             takeover=False,
             updatedSeq=0,
         )
+
+    async def list_timeline_latest(
+        self, *, session_id: str, limit: int, main_only: bool = False
+    ) -> tuple[list[Any], bool]:
+        self.timeline_calls.append(
+            {"session_id": session_id, "limit": limit, "main_only": main_only}
+        )
+        if self.timeline_error is not None:
+            raise self.timeline_error
+        return self.items, False
 
 
 class FakeRpc:
@@ -73,6 +87,13 @@ def test_changes_proxies_git_diff_with_the_session_workspace() -> None:
     assert response.status_code == 200
     assert response.json()["result"]["isGit"] is True
     assert store.user_ids == ["user_1"]
+    assert store.timeline_calls == [
+        {
+            "session_id": "sess_1",
+            "limit": sessions_changes.RECENT_TIMELINE_LIMIT,
+            "main_only": True,
+        }
+    ]
     assert rpc.calls == [
         (
             "git.diff",
@@ -83,10 +104,52 @@ def test_changes_proxies_git_diff_with_the_session_workspace() -> None:
                 "head": "HEAD",
                 "maxBytes": sessions_changes.MAX_CHANGES_BYTES,
                 "maxFiles": sessions_changes.MAX_CHANGES_FILES,
+                "paths": [],
             },
             sessions_changes.CHANGES_TIMEOUT_SECONDS,
         )
     ]
+
+
+def test_changes_passes_recent_file_change_paths_for_repo_fallback() -> None:
+    rpc = FakeRpc()
+    store = FakeStore()
+    store.items = [
+        SimpleNamespace(
+            content={"kind": "file_change", "path": "/home/ubuntu/wt/a.swift"}
+        ),
+        SimpleNamespace(
+            content={
+                "kind": "file_change",
+                "changes": [{"path": "/home/ubuntu/wt/b.swift"}],
+            }
+        ),
+        SimpleNamespace(content={"kind": "assistant_text", "text": "done"}),
+        SimpleNamespace(
+            content={"kind": "file_change", "path": "/home/ubuntu/wt/a.swift"}
+        ),
+    ]
+    client = _client(store, rpc)
+
+    response = client.get("/sessions/sess_1/changes")
+
+    assert response.status_code == 200
+    assert rpc.calls[0][1]["paths"] == [
+        "/home/ubuntu/wt/a.swift",
+        "/home/ubuntu/wt/b.swift",
+    ]
+
+
+def test_changes_still_works_when_the_timeline_read_fails() -> None:
+    rpc = FakeRpc()
+    store = FakeStore()
+    store.timeline_error = RuntimeError("timeline unavailable")
+    client = _client(store, rpc)
+
+    response = client.get("/sessions/sess_1/changes")
+
+    assert response.status_code == 200
+    assert rpc.calls[0][1]["paths"] == []
 
 
 def test_changes_rejects_unsupported_scopes_before_calling_the_connector() -> None:

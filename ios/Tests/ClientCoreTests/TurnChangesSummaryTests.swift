@@ -49,6 +49,24 @@ import Testing
                 == TurnDiffStat(added: 3, removed: 1, fileCount: 1, uncountedFiles: 0))
     }
 
+    @Test func aDeclaredTurnEndNeedsNoRuntimeState() {
+        #expect(TurnSummaryGate.isDeclaredEnded(
+            latestTurnId: "t1", newestTurnId: "t1",
+            isRunning: false, hasNewerItems: false))
+        #expect(!TurnSummaryGate.isDeclaredEnded(
+            latestTurnId: "t1", newestTurnId: "t2",
+            isRunning: false, hasNewerItems: false))
+        #expect(!TurnSummaryGate.isDeclaredEnded(
+            latestTurnId: "t1", newestTurnId: "t1",
+            isRunning: true, hasNewerItems: false))
+        #expect(!TurnSummaryGate.isDeclaredEnded(
+            latestTurnId: "t1", newestTurnId: "t1",
+            isRunning: false, hasNewerItems: true))
+        #expect(!TurnSummaryGate.isDeclaredEnded(
+            latestTurnId: nil, newestTurnId: "t1",
+            isRunning: false, hasNewerItems: false))
+    }
+
     @Test func settlementGateRequiresTheRuntimeNotToBeRunning() {
         #expect(!TurnSummaryGate.isSettled(isRunning: true, hasNewerItems: false,
                                            stateExists: true, isFresh: true,

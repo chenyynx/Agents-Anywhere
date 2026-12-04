@@ -39,16 +39,20 @@ public struct AttributedStringMarkdownParser: MarkupParser {
       !$0.patterns.contains { $0.tokenType == .mathBlock }
     })
     let protected = parsesMath && MathMarkdownSource.mayContainMath(input) ? MathMarkdownSource(input) : nil
+    let source = protected?.source ?? input
+    // After math protection, so TeX is never touched (see CJKEmphasisSource).
+    let cjk = CJKEmphasisSource.prepare(source)
     let document = try processor.expand(
       AttributedString(
-        markdown: protected?.source ?? input,
+        markdown: cjk ?? source,
         including: \.textual,
         options: options,
         baseURL: baseURL
       )
     )
     try Task.checkCancellation()
-    return protected?.restore(document) ?? document
+    let restored = protected?.restore(document) ?? document
+    return cjk == nil ? restored : CJKEmphasisSource.strip(restored)
   }
 }
 

@@ -2,16 +2,16 @@ import SwiftUI
 
 /// Stands in for the composer when the session cannot be written from here
 /// (notice redesign v1 §⑤): read-only, archived, or driven by another device.
-/// It replaces the old floating takeover capsule in `SessionChatView`'s
-/// `statusOverlay` (`takeoverPill`, ~1251): 「接管」 runs the same action —
+/// It replaced the old floating takeover capsule (`SessionChatView`'s top
+/// status overlay, removed in the integration pass): 「接管」 runs the same action —
 /// the caller passes `{ pendingTakeover = true }`, which opens the existing
 /// `SessionTakeoverConfirmation` alert — and is enabled by the same
 /// `model.canChangeTakeover`.
 ///
 /// Chrome follows the collapsed composer it replaces (`.glassEffect` in a
 /// continuous rounded rect at the composer's own corner radius and height),
-/// so swapping it in does not move the timeline's bottom inset. View only; the
-/// integration pass wires it into `SessionChatView`.
+/// so swapping it in does not move the timeline's bottom inset.
+/// `SessionChatView.composerInput` mounts it.
 struct ComposerReadOnlyBar: View {
     let kind: ComposerReplacementKind
     var canTakeOver = false

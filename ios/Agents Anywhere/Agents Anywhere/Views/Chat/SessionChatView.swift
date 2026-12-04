@@ -346,6 +346,8 @@ struct SessionChatView: View, Equatable {
             .safeAreaBar(edge: .bottom, spacing: 0) {
                 composerDockArea(
                     maximumEditorHeight: min(160, max(72, geometry.size.height * 0.30)),
+                    // The pending stack lines up with the transcript's user rows.
+                    stackInset: TimelineListMetrics.horizontalInset(containerWidth: geometry.size.width),
                     // The bar sits on the keyboard; the card may only use the
                     // room between the navigation bar and the keyboard. The
                     // card scrolls beyond this cap instead of running behind
@@ -361,7 +363,6 @@ struct SessionChatView: View, Equatable {
             // `#F9F9F7` / `#151515`, edge to edge.
             .background(Color(uiColor: CodePageTheme.pageBackgroundUIColor)
                 .ignoresSafeArea())
-            .overlay(alignment: .topLeading) { statusOverlay }
     }
 
     /// The card's ceiling. With the keyboard up it runs from the page's top
@@ -604,8 +605,23 @@ struct SessionChatView: View, Equatable {
     }
 
     private func composerDockArea(maximumEditorHeight: CGFloat,
+                                  stackInset: CGFloat,
                                   maximumCardHeight: CGFloat) -> some View {
+        // Bottom-up (notice redesign v1): composer (or its read-only stand-in)
+        // → the composer's single notice → approval dock → pending-send stack;
+        // the bottom toast / Diff pill float above all of it in the
+        // transcript's bottom overlay. Every leaf below reads its own state;
+        // this body only adds reads of `session.metadata` it already had.
         VStack(spacing: 0) {
+            // Empty (zero height) when nothing waits or with
+            // `PendingSendStack.enabled` off.
+            PendingSendStackView(model: model, horizontalInset: stackInset, bottomGap: 8)
+                .traceChatLayout("pending-stack")
+            // Kill-switch fallback only: with `PendingSendStack.enabled` off the
+            // paused-queue banner draws here (it renders nothing while the
+            // stack is on), so a paused queue still has its retry.
+            SendQueueBanner(model: model)
+                .traceChatLayout("send-queue-banner")
             // The SubAgent entry is no longer a dock row: it moved to the
             // navigation bar as its own circular item (pp 2026-11-18,
             // `SubAgentToolbarButton`), so the composer keeps every point of
@@ -615,7 +631,79 @@ struct SessionChatView: View, Equatable {
                 maximumCardHeight: maximumCardHeight)
                 .traceChatLayout("interaction-dock")
             if !showsQuestionCard {
-                ChatComposerDock(draft: session.composer, settings: model.settings,
+                composerNoticeSlot
+                    .traceChatLayout("input-notice")
+                    .transition(.opacity)
+                composerInput(maximumEditorHeight: maximumEditorHeight)
+                    // The official question card replaces the composer while it
+                    // is up (pp 2026-11-20); the card slides in from below.
+                    .transition(.opacity)
+            }
+        }
+        // Command / model-switch success → the bottom toast. A leaf, so the
+        // page body never observes the feedback fields.
+        .background { CommandFeedbackToastBridge(model: model, store: toasts) }
+        .animation(.smooth(duration: 0.32), value: showsQuestionCard)
+        // The band itself lives in the timeline's bottom overlay, but its
+        // entry animation is armed here: disarm the first 1.2 s so a session
+        // open places the rebuilt band without a pop; a live turn-end after
+        // that keeps the easeInOut(0.15) entry.
+        .task {
+            guard !turnBandAnimationArmed else { return }
+            try? await Task.sleep(for: .seconds(1.2))
+            turnBandAnimationArmed = true
+        }
+        .frame(maxWidth: ChatControlMetrics.maximumContentWidth).frame(maxWidth: .infinity)
+        // Native safe-area layout owns both the visible scroll
+        // region and the dock's space; do not add a second margin.
+    }
+
+    /// The composer's single notice (notice redesign v1 §④): every toast-store
+    /// source plus the device-offline fact, by the spec's priority. Retry and
+    /// dismissal are the old top toasts' code, unchanged. With
+    /// `InputNoticeSlot.enabled` off it draws the old paged `ChatErrorToasts`
+    /// here instead.
+    private var composerNoticeSlot: some View {
+        ChatToastNoticeSlot(store: toasts, isRetrying: session.isLoading,
+            onRetry: { _ in await session.refresh() },
+            extra: session.metadata?.connectorStatus == .offline
+                ? [InputNoticeSources.deviceOffline(deviceName: deviceName)] : [],
+            onDismiss: { source in
+                // A closed notification is one-shot for this open
+                // episode: record the acknowledgement so the same
+                // notice cannot replay on the next visit. A later
+                // episode at the same id (after it resolves and
+                // re-opens) surfaces again.
+                guard let notification = toasts.notification(for: source) else { return }
+                session.acknowledgeNotification(noticeId: notification.id)
+            },
+            horizontalInset: controls.horizontalInset(expanded: false))
+    }
+
+    /// What stands in for the composer (notice redesign v1 §⑤). A session
+    /// driven elsewhere always gets the read-only bar: it is the only
+    /// successor of the removed takeover pill, and its 「接管」 still opens
+    /// `SessionTakeoverConfirmation`. The archived stand-in is new behaviour
+    /// and follows `InputNoticeSlot.enabled`.
+    private var composerReplacement: ComposerReplacementKind? {
+        let archived = InputNoticeSlotSettings.enabled && (session.metadata?.archived ?? false)
+        return ComposerReplacementKind.resolve(archived: archived, takeover: session.metadata?.takeover)
+    }
+
+    /// The composer or its read-only stand-in. Its own method: the composer's
+    /// initializer inline in `composerDockArea` is past the type checker's
+    /// budget. The composer itself (send / stop-on-sync) is unchanged.
+    @ViewBuilder private func composerInput(maximumEditorHeight: CGFloat) -> some View {
+        if let replacement = composerReplacement {
+            ComposerReadOnlyBar(kind: replacement, canTakeOver: model.canChangeTakeover,
+                onTakeOver: { pendingTakeover = true },
+                cornerRadius: controls.collapsedCornerRadius, minHeight: controls.collapsedHeight)
+                .padding(.horizontal, controls.horizontalInset(expanded: false))
+                .padding(.top, controls.topMargin)
+                .padding(.bottom, controls.bottomMargin(expanded: false))
+                .traceChatLayout("composer-read-only")
+        } else {
+            ChatComposerDock(draft: session.composer, settings: model.settings,
                 maximumEditorHeight: maximumEditorHeight, controls: controls,
                 editor: composerEditor, showsCommandMenu: $showsCommandMenu,
                 canSend: session.canSend, canAttach: model.canAttach,
@@ -649,24 +737,15 @@ struct SessionChatView: View, Equatable {
                         "mount": pageMountToken,
                     ])
                 }
-                // The official question card replaces the composer while it
-                // is up (pp 2026-11-20); the card slides in from below.
-                .transition(.opacity)
-            }
+                // A composer-area notice routed by `NoticeRouter`
+                // (`.inputNotice`: a rejected attachment) lands in this page's
+                // notice slot instead of an alert.
+                .environment(\.inputNoticePoster, InputNoticePoster { [toasts] title, detail in
+                    toasts.update(source: "attachment",
+                                  failure: V2ClientFailure(kind: .rejected, message: detail ?? ""),
+                                  title: title, force: true)
+                })
         }
-        .animation(.smooth(duration: 0.32), value: showsQuestionCard)
-        // The band itself lives in the timeline's bottom overlay, but its
-        // entry animation is armed here: disarm the first 1.2 s so a session
-        // open places the rebuilt band without a pop; a live turn-end after
-        // that keeps the easeInOut(0.15) entry.
-        .task {
-            guard !turnBandAnimationArmed else { return }
-            try? await Task.sleep(for: .seconds(1.2))
-            turnBandAnimationArmed = true
-        }
-        .frame(maxWidth: ChatControlMetrics.maximumContentWidth).frame(maxWidth: .infinity)
-        // Native safe-area layout owns both the visible scroll
-        // region and the dock's space; do not add a second margin.
     }
 
     /// A blocking questionnaire is on screen: the official card takes the
@@ -749,9 +828,7 @@ struct SessionChatView: View, Equatable {
     /// card under the composer (pp 2026-11-15).
     @State private var panelBaseTop: CGFloat?
     @State private var panelBaseBottom: CGFloat?
-    @Environment(\.colorScheme) private var colorScheme
     @ScaledMetric(relativeTo: .body) private var bodyLineHeight: CGFloat = 22
-    @ScaledMetric(relativeTo: .footnote) private var takeoverPillHeight: CGFloat = 32
 
     init(model: SessionChatModel, services: V2ClientServices, deviceName: String?,
          fallbackTitle: String? = nil, fallbackRuntimeName: String? = nil,
@@ -805,9 +882,9 @@ struct SessionChatView: View, Equatable {
         .init(bodyLineHeight: bodyLineHeight, profile: composerProfile,
               keyboardVisible: keyboardOnScreen)
     }
-    /// Default hint, mid-turn queue hint, or the takeover gate.
+    /// Default hint or mid-turn queue hint. (A session driven elsewhere shows
+    /// the read-only stand-in instead of the composer.)
     private var composerPlaceholder: String {
-        if requiresTakeover { return String(localized: "请先接管") }
         if model.isComposerStreaming,
            session.composer.isFocused, !session.composer.hasSendableContent {
             // The hint must match what this tap will actually do: steering
@@ -825,7 +902,6 @@ struct SessionChatView: View, Equatable {
         return String(localized: "输入或长按说话")
     }
     private var session: V2SessionModel { model.session }
-    private var requiresTakeover: Bool { session.metadata?.takeover == false }
     // Sidebar motion changes the containing card, not the session. Observable
     // model changes and real size/environment changes still update this subtree.
     static func == (lhs: Self, rhs: Self) -> Bool {
@@ -1211,43 +1287,6 @@ struct SessionChatView: View, Equatable {
         Label(title, menuSymbol: icon)
     }
 
-    /// Same reason as `trailingToolbar`: this builder block resolves on its
-    /// own instead of inside the page's single `body` expression.
-    private var statusOverlay: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            // Metadata can arrive after history. Transient controls
-            // float below the header instead of resizing its inset.
-            if requiresTakeover {
-                takeoverPill.frame(maxWidth: .infinity, alignment: .center)
-            }
-            // The queue's own failure surface: first under the takeover
-            // pill, above the general error toasts, so a paused queue
-            // never duplicates its reason as a toast (§7.6) and stays
-            // the only place the queue resumes from.
-            SendQueueBanner(model: model)
-                .traceChatLayout("send-queue-banner")
-            ChatErrorToasts(store: toasts, isRetrying: session.isLoading,
-                onRetry: { _ in await session.refresh() },
-                onDismiss: { source in
-                    // A closed notification is one-shot for this open
-                    // episode: record the acknowledgement so the same
-                    // notice cannot replay on the next visit. A later
-                    // episode at the same id (after it resolves and
-                    // re-opens) surfaces again.
-                    guard let notification = toasts.notification(for: source) else { return }
-                    session.acknowledgeNotification(noticeId: notification.id)
-                })
-            if let success = model.commandSuccess {
-                CommandSuccessToast(feedback: success) { model.commandSuccess = nil }
-                    .frame(maxWidth: .infinity, alignment: .center)
-            }
-            if let switched = model.switchFeedback {
-                CommandSuccessToast(feedback: switched) { model.switchFeedback = nil }
-                    .frame(maxWidth: .infinity, alignment: .center)
-            }
-        }.padding(.top, 8)
-    }
-
     private var openingMask: some View {
         ZStack {
             Color(uiColor: CodePageTheme.pageBackgroundUIColor)
@@ -1262,20 +1301,6 @@ struct SessionChatView: View, Equatable {
             .padding(24).frame(maxWidth: 320)
         }
         .transition(.identity)
-    }
-
-    private var takeoverPill: some View {
-        Button { pendingTakeover = true } label: {
-            Label(String(localized: "接管会话以继续交互"), appSymbol: "hand.raised")
-                .font(.footnote.weight(.medium))
-                .foregroundStyle(AppTheme.primaryText(colorScheme))
-                .padding(.horizontal, 14).frame(minHeight: takeoverPillHeight)
-                .glassEffect(.regular.interactive(), in: .capsule)
-                .frame(minHeight: 44).contentShape(Rectangle())
-        }
-        .buttonStyle(.plain).disabled(!model.canChangeTakeover)
-        .accessibilityIdentifier("chat.session.takeover")
-        .padding(.horizontal, 20).padding(.bottom, 4)
     }
 
     private func openFile(_ path: String) {
@@ -1377,32 +1402,44 @@ private extension View {
     }
 }
 
-/// Command success is transient, like the Web/Desktop toast; failures use the
-/// dismissible error toasts instead.
-private struct CommandSuccessToast: View {
-    let feedback: CommandFeedback
-    let onDismiss: () -> Void
+/// Command and model-switch success are transient, like the Web/Desktop
+/// toast; failures use the composer notice instead. This leaf hands each
+/// success to the bottom toast (notice redesign v1 §⑥, one light impact
+/// through `HapticGate`) and clears the model field, so the page body never
+/// observes it. With `BottomToast.enabled` off (or no slot mounted) the
+/// success falls back to a neutral notice in the composer slot for the 4 s
+/// the old top toast stayed, so it is never silent.
+private struct CommandFeedbackToastBridge: View {
+    let model: SessionChatModel
+    let store: ChatToastStore
 
     var body: some View {
-        Button(action: onDismiss) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                AppSymbol("checkmark.circle", size: 14).foregroundStyle(.secondary)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(feedback.title).font(.subheadline.weight(.medium))
-                    if let message = feedback.message, !message.isEmpty {
-                        Text(message).font(.footnote).foregroundStyle(.secondary).lineLimit(3)
-                    }
-                }
+        Color.clear
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+            .onChange(of: model.commandSuccess?.id, initial: true) { _, _ in
+                guard let feedback = model.commandSuccess else { return }
+                model.commandSuccess = nil
+                forward(feedback, source: "command-success")
             }
-            .padding(.horizontal, 16).padding(.vertical, 10)
-            .glassEffect(.regular, in: .rect(cornerRadius: 20))
+            .onChange(of: model.switchFeedback?.id, initial: true) { _, _ in
+                guard let feedback = model.switchFeedback else { return }
+                model.switchFeedback = nil
+                forward(feedback, source: "switch-success")
+            }
+    }
+
+    private func forward(_ feedback: CommandFeedback, source: String) {
+        if BottomToastCenter.shared.post(.commandSucceeded(title: feedback.title, detail: feedback.message)) {
+            return
         }
-        .buttonStyle(.plain)
-        .padding(.horizontal, ChatControlMetrics.collapsedHorizontalInset)
-        .accessibilityHint(String(localized: "轻点关闭"))
-        .task(id: feedback.id) {
-            try? await Task.sleep(for: .seconds(4))
-            if !Task.isCancelled { onDismiss() }
+        store.showInfo(source: source, title: feedback.title, message: feedback.message ?? "")
+        let store = store
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(BottomToastQueue.textDisplayDuration))
+            if store.items.contains(where: { $0.id == source && $0.title == feedback.title }) {
+                store.dismiss(source)
+            }
         }
     }
 }

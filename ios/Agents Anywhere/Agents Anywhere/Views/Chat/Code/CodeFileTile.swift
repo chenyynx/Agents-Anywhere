@@ -82,8 +82,16 @@ struct CodeFileTile: View {
         .overlay {
             // One overlay only: an overflow tile owns the +N overlay, which
             // carries its own status child (CodeAttachmentCountOverlay).
+            // The official file overflow tile (device screenshot 2026-12-04):
+            // the whole card under a black 0.4 scrim (white 255 -> 153, mat
+            // -> 140 sampled), glyph and footer gone, white +N centered (the
+            // image tile uses the same 0.4 scrim). Without it the white +N
+            // vanished on the white card and cut through the glyph.
             if let overflow {
-                CodeAttachmentCountOverlay(count: overflow, state: state)
+                ZStack {
+                    Color.black.opacity(0.4)
+                    CodeAttachmentCountOverlay(count: overflow, state: state)
+                }
             } else if state == .failed || state == .unopenable {
                 // A file card is not an image tile: while the upload is in
                 // flight the row's own spinner already reports the send, and
@@ -149,6 +157,7 @@ struct CodeFileTile: View {
                         // center (measured 0.7 pt above it), not on the
                         // shorter preview well's center.
                         .offset(y: iconCenterOffset)
+                        .opacity(overflow == nil ? 1 : 0)
                 )
                 .padding(.horizontal, 14)
                 .padding(.top, Self.previewTopInset)
@@ -178,6 +187,9 @@ struct CodeFileTile: View {
         .padding(.top, Self.footerTopPadding)
         .padding(.bottom, Self.footerBottomPadding)
         .frame(maxWidth: .infinity, alignment: .leading)
+        // The overflow tile shows only +N (official screenshot 2026-12-04);
+        // the footer keeps its layout so the card height stays fixed.
+        .opacity(overflow == nil ? 1 : 0)
     }
 
     private var matHeight: CGFloat {

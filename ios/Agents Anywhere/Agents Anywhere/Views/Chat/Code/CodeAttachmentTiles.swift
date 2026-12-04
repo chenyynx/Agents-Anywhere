@@ -319,8 +319,14 @@ struct CodeAttachmentImageTile: View {
                 // The official tile chooses one overlay: a grid that
                 // overflows uses `TileCountOverlay` (which carries its own
                 // status child), not the state overlay plus a separate +N.
+                // Official device screenshots 2026-12-04: the overflow tile
+                // sits under a black 0.4 scrim (page 248 -> 149 sampled),
+                // uploading or not; the ring (in flight) stacks above +N.
                 if let overflow = placement.overflow {
-                    CodeAttachmentCountOverlay(count: overflow, state: state)
+                    ZStack {
+                        Color.black.opacity(0.4)
+                        CodeAttachmentCountOverlay(count: overflow, state: state)
+                    }
                 } else {
                     CodeAttachmentStateOverlay(state: state)
                 }
@@ -411,8 +417,9 @@ struct CodeAttachmentImageTile: View {
 /// (`attachment-tiles-overlay.md` §一屏: `VStack<TupleView<
 /// _ConditionalContent<ProgressView…, Anthropicon…>, Text>>`, spacing 4.0).
 /// The count text is white, 20 pt / 500 / 28 pt line height in Anthropic
-/// Sans, always signed through `IntegerFormatStyle`, and the overlay has no
-/// scrim of its own (CLOSURE.md §1, CORRECTIONS #78).
+/// Sans, always signed through `IntegerFormatStyle`. The overlay has no
+/// scrim of its own (CLOSURE.md §1, CORRECTIONS #78); the tile under it puts
+/// the black 0.4 scrim (device screenshots 2026-12-04).
 ///
 /// The non-in-flight status child is U; this client keeps the ring for
 /// `.inFlight`, the warning glyph for `.failed`, and leaves the other states

@@ -922,6 +922,62 @@ final class SessionChatModel {
     /// message can actually be drained when its turn comes.
     var canQueueSend: Bool { session.permitsQueuedSend && session.isValid }
 
+    // MARK: Pending-send stack (PendingSendStack)
+
+    /// The composer's send key is live while offline because the send will be
+    /// queued, not sent (`send` routes it). Always false with the kill switch
+    /// off, so the composer keeps its old disabled-offline key.
+    var acceptsOfflineSend: Bool { session.permitsOfflineQueuedSend }
+
+    /// The waiting messages the pending stack draws, oldest first: queue items
+    /// that have not taken the wire. From `.sending` on, a drained message is
+    /// the normal optimistic pending bubble in the timeline (same id), so it
+    /// leaves the stack in the same apply that stages that bubble. Empty with
+    /// the kill switch off (the timeline tail draws the queue then).
+    var pendingStackItems: [V2QueuedMessage] {
+        guard PendingSendStack.enabled else { return [] }
+        let items = session.sendQueue.items
+        guard !items.isEmpty else { return [] }
+        let staged = Set(session.pendingMessages.map(\.id))
+        return items.filter { $0.state == .queued && !staged.contains($0.id) }
+    }
+
+    /// Bumped when a recall is refused; the stack plays a warning haptic on it.
+    private(set) var recallRefusalTick = 0
+
+    /// The pending stack's 撤回发送. Returns whether the message came back to
+    /// the composer; a refusal is explained on the page's error channel.
+    @discardableResult func recallQueuedMessage(id: String) -> Bool {
+        switch session.recallQueuedMessage(id: id) {
+        case .recalled:
+            return true
+        case .inFlight, .alreadySent:
+            recallRefusalTick += 1
+            refuse(String(localized: "这条消息已在发送，无法撤回。"))
+            return false
+        case .notFound:
+            return false
+        }
+    }
+
+    /// Commits the composer to the queue because the send path is down: the
+    /// composer clears and the message waits in the pending stack. Attachments
+    /// are not uploaded while offline (the attempt could only fail and pause
+    /// the queue with a sticky reason); the stack finishes them on reconnect
+    /// through `completeQueuedUploads`.
+    private func enqueueOfflineDraft() {
+        guard let item = session.enqueueDraft() else {
+            surfaceBlockedSendIfNeeded()
+            return
+        }
+        queueEnqueueTick += 1
+        guard !item.isUploadComplete, !session.isSendPathOffline else { return }
+        Task {
+            _ = await uploadQueuedAttachments(item)
+            session.evaluateSendQueue()
+        }
+    }
+
     /// Whether the running turn can take this draft as a steering message.
     /// Text alone is always steerable; a draft carrying attachments only when
     /// the runtime declares its steer path accepts them
@@ -1099,7 +1155,11 @@ final class SessionChatModel {
             await runCommand(command, raw: text)
             return
         }
-        guard !isWorking, session.canSend, !session.composer.isComposing else { return }
+        // PendingSendStack: with the send path down, a send the queue can hold
+        // is committed to it instead of being refused. Off by kill switch, in
+        // which case this is exactly the old `canSend` gate.
+        let queuesOffline = !session.canSend && session.permitsOfflineQueuedSend
+        guard !isWorking, session.canSend || queuesOffline, !session.composer.isComposing else { return }
         let draft = session.composer
         var outgoingText = text
         // A paste converted while delivery was unknown, on a runtime that
@@ -1138,8 +1198,15 @@ final class SessionChatModel {
             return
         }
         let selected = draft.attachments
-        guard selected.isEmpty || canAttach else {
+        // Offline, `canAttach` is false only because the facts are stale; the
+        // queue uploads on reconnect, and a runtime that said it cannot take
+        // files (`attachmentDelivery == .unavailable`) is still refused.
+        guard selected.isEmpty || canAttach || (queuesOffline && attachmentDelivery != .unavailable) else {
             refuse(String(localized: "当前无法发送带附件的消息，请稍后再试。"))
+            return
+        }
+        if queuesOffline {
+            enqueueOfflineDraft()
             return
         }
         isWorking = true

@@ -808,7 +808,10 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
             // bubble; otherwise the row keeps the bubble's height until the
             // cell self-reports and the bottom drops a bubble late (device
             // 2026-11-14: the page jumped when a queued message was sent).
-            if model.session.sendQueue.items.isEmpty {
+            // With the pending stack on, the tail never draws queued
+            // messages (they wait above the composer), so its height is the
+            // spacer alone whatever the queue holds.
+            if model.session.sendQueue.items.isEmpty || PendingSendStack.enabled {
                 return .fixed(TimelineHeightEstimateKind.tail(
                     statusLine: tailStatusLineVisible).height)
             }
@@ -4377,6 +4380,8 @@ private struct TimelineCollectionTailRow: View {
         // `snapshot` is outside Observation; this body is a SwiftUI view, so
         // it depends on the flush revision instead (one dependency, bumped on
         // every row write) rather than on each of ~1,700 rows' `value`.
+        // PendingSendStack: waiting messages are drawn above the composer.
+        guard !PendingSendStack.enabled else { return [] }
         let queued = model.session.sendQueue.items
         guard !queued.isEmpty else { return [] }
         _ = model.timeline.flushRevision

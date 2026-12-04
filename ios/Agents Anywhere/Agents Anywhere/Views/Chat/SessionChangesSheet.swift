@@ -9,6 +9,9 @@ struct SessionChangesSheet: View {
 
     @State private var changes: SessionChangesModel
     @State private var showsCommitList = false
+    /// The out-of-repo group's fold. Open by default so nothing is missed;
+    /// kept across scope switches while the sheet is up.
+    @State private var outsideCollapsed = false
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
 
@@ -302,6 +305,28 @@ struct SessionChangesSheet: View {
         }
     }
 
+    private func outsideGroupHeader(count: Int) -> some View {
+        Button {
+            outsideCollapsed.toggle()
+        } label: {
+            HStack(spacing: 6) {
+                Text(String(localized: "仓库外 · \(count) 个文件"))
+                    .font(SettingsStyle.text(13))
+                Spacer(minLength: 8)
+                Image(systemName: "chevron.down")
+                    .font(.caption.weight(.semibold))
+                    .rotationEffect(.degrees(outsideCollapsed ? -90 : 0))
+            }
+            .foregroundStyle(SettingsStyle.secondary(colorScheme))
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityValue(outsideCollapsed
+            ? String(localized: "已折叠") : String(localized: "已展开"))
+    }
+
     @ViewBuilder private func loadedState(_ payload: V2SessionChanges) -> some View {
         if !payload.isGit {
             emptyState(
@@ -327,9 +352,23 @@ struct SessionChangesSheet: View {
         ScrollView {
             LazyVStack(spacing: 0, pinnedViews: [.sectionHeaders]) {
                 sourceNoteRow(payload)
-                ForEach(payload.files) { file in
+                let repoFiles = payload.files.filter { $0.outsideRepo != true }
+                let outsideFiles = payload.files.filter { $0.outsideRepo == true }
+                ForEach(repoFiles) { file in
                     ChangesFileSection(file: file)
                         .id("\(changes.revision)-\(file.path)")
+                }
+                // Out-of-repo files (M4b part 1) go last, under a header that
+                // folds them away. A list of only those has nothing to fold
+                // them away from, so it gets no header.
+                if !outsideFiles.isEmpty, !repoFiles.isEmpty {
+                    outsideGroupHeader(count: outsideFiles.count)
+                }
+                if !outsideCollapsed || repoFiles.isEmpty {
+                    ForEach(outsideFiles) { file in
+                        ChangesFileSection(file: file)
+                            .id("\(changes.revision)-\(file.path)")
+                    }
                 }
                 if payload.truncated {
                     Text(String(localized: "变更过多，仅显示前面这些文件。"))

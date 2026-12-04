@@ -582,7 +582,8 @@ final class V2SessionModel: Identifiable {
     func withdrawQueuedMessage(id: String) {
         guard let item = sendQueue.items.first(where: { $0.id == id }), item.state == .queued else { return }
         sendQueue.remove(id: id)
-        repository?.localWorkDidChange(sessionID: id)
+        // `id` is the queue item's here; the repository wants the session's.
+        repository?.localWorkDidChange(sessionID: self.id)
         evaluateSendQueue()
     }
 
@@ -603,8 +604,9 @@ final class V2SessionModel: Identifiable {
         }
         composer.attachments.append(contentsOf: item.attachments)
         draftAttachmentIDs = composer.attachments.compactMap { $0.uploaded?.fileId }
-        repository?.draftDidChange(sessionID: id)
-        repository?.localWorkDidChange(sessionID: id)
+        // `id` is the queue item's here; the repository wants the session's.
+        repository?.draftDidChange(sessionID: self.id)
+        repository?.localWorkDidChange(sessionID: self.id)
         evaluateSendQueue()
     }
 
@@ -618,7 +620,7 @@ final class V2SessionModel: Identifiable {
     /// either runs first (the drain then finds the next head, or nothing) or
     /// sees `.sending` / `.awaitingEcho` and reports instead of acting. A drain
     /// whose send fails rolls the head back to `.queued`, after which a recall
-    /// is legal again. Unlike `editQueuedMessage` this writes the draft and
+    /// is legal again. Like `editQueuedMessage` it writes the draft and
     /// local-work marks under the session's own id.
     @discardableResult func recallQueuedMessage(id itemID: String) -> V2QueueRecallResult {
         guard let item = sendQueue.items.first(where: { $0.id == itemID }) else {

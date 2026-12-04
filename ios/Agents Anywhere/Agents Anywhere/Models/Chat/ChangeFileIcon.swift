@@ -16,8 +16,12 @@ enum ChangeFileIcon: String, CaseIterable {
 
     static func resolve(_ nameOrPath: String) -> ChangeFileIcon {
         var basename = nameOrPath.split(separator: "/").last.map(String.init) ?? nameOrPath
-        if let match = basename.firstMatch(of: /:\d+(?::\d+)?$/) {
-            basename = String(basename[..<match.range.lowerBound])
+        // Strip a `:line` / `:line:column` suffix without a regex literal:
+        // the ClientCore target compiles in Swift 5 mode.
+        while let colon = basename.lastIndex(of: ":") {
+            let suffix = basename[basename.index(after: colon)...]
+            guard !suffix.isEmpty, suffix.allSatisfy(\.isNumber) else { break }
+            basename = String(basename[..<colon])
         }
         basename = basename.lowercased()
 

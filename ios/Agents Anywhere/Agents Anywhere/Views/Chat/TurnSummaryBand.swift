@@ -8,6 +8,12 @@ import SwiftUI
 /// one). The counts are the turn's tool-call contributions, not the whole
 /// branch diff the Changes sheet will show.
 struct TurnSummaryBand: View {
+    /// The row's layout height: the 44 pt hit target plus the 8 pt gap under
+    /// the capsule. The chat page reserves exactly this at the transcript's
+    /// bottom (`SessionBandTranscriptInset`), so the floating band never
+    /// covers the last row when the reader is at the bottom.
+    static let rowHeight: CGFloat = 52
+
     let stat: TurnDiffStat
 
     @Environment(\.colorScheme) private var colorScheme

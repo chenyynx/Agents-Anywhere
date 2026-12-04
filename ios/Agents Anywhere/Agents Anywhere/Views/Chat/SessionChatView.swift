@@ -186,6 +186,7 @@ struct SessionChatView: View, Equatable {
                 onSubAgent: { sheet = .subagents($0, fromCapsule: false) },
                 jumpRequest: outlineJump,
                 safeAreaInsets: timelineSafeAreaInsets(proxy),
+                turnBandInset: turnSummaryBandInset,
                 renderMode: renderMode,
                 paneRole: paneRole)
                 .equatable()
@@ -542,6 +543,15 @@ struct SessionChatView: View, Equatable {
         shellTabBarActive && !keyboardOnScreen ? ShellTabBarMetrics.composerGap : 0
     }
 
+    /// Official `SessionBandTranscriptInset`: the transcript's content end
+    /// must sit above the floating band, not under it. Without this the band
+    /// covered the last row of an at-bottom page, and the centred scroll-down
+    /// control underneath it was unreachable.
+    private var turnSummaryBandInset: CGFloat {
+        guard !showsQuestionCard, model.turnDiffStat != nil else { return 0 }
+        return TurnSummaryBand.rowHeight
+    }
+
     /// The official end-of-turn band sits between the reply's action row and
     /// the composer; it is data for the latest settled turn, never a timeline
     /// row. Running turns produce nil above, so it appears only after the turn
@@ -603,7 +613,7 @@ struct SessionChatView: View, Equatable {
                 .overlay(alignment: .top) {
                     turnSummaryBand(turnStat)
                         .frame(maxWidth: .infinity)
-                        .offset(y: -52)
+                        .offset(y: -TurnSummaryBand.rowHeight)
                         .zIndex(1)
                 }
                 // The official question card replaces the composer while it

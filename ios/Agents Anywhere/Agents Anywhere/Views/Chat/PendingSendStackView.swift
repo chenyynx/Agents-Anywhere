@@ -244,10 +244,11 @@ struct PendingSendBubble: View {
     }
 }
 
-/// The status line under the pending bubble, in the shared official
-/// `PillChrome` (fill + 1 px hairline + soft shadow) at its 33 pt visual
-/// height inside a 44 pt row. The retry keeps a 44 pt hit area that reaches
-/// outside the capsule, so offering it never grows the capsule.
+/// The official Chat line (`QueuedMessagesLine`): a full-width, flat
+/// `userBubbleFill` capsule with centred 13 pt text, not the small floating
+/// `PillChrome` the Code page uses (pp 2026-12-05). The retry keeps a 44 pt
+/// hit area that reaches outside the capsule, so offering it never grows the
+/// capsule.
 struct PendingSendStatusCapsule: View {
     let capsule: PendingSendCapsule
     let onOpen: () -> Void
@@ -271,6 +272,8 @@ struct PendingSendStatusCapsule: View {
                     .foregroundStyle(AppTheme.composerControlGlyph(colorScheme))
                     .lineLimit(1)
                     .truncationMode(.tail)
+                    // The official line centres its text across the column.
+                    .frame(maxWidth: .infinity, alignment: .center)
             }
             .buttonStyle(.plain)
             // One message has nothing more to show: the capsule is a label.

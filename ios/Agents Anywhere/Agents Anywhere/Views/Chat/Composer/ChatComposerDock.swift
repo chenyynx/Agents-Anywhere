@@ -106,13 +106,20 @@ struct ChatComposerDock: View {
             // Enabled exactly when the tap has an action (see `midTurnAction`).
             canQueue: midTurnAction != .unavailable,
             canStop: canStop,
-            canSend: canSend && draft.canAttemptSend)
+            canSend: effectiveCanSend && draft.canAttemptSend)
+    }
+
+    /// PendingSendStack: offline, the send key stays live because the send
+    /// is queued (`SessionChatModel.send` routes it). Equals `canSend` when
+    /// the kill switch is off or no session chat is attached.
+    private var effectiveCanSend: Bool {
+        canSend || (sessionChat?.acceptsOfflineSend ?? false)
     }
 
     var body: some View {
         VStack(spacing: 0) {
             ChatComposer(draft: draft, editor: editor, isStreaming: isStreaming,
-                canSend: canSend, isBusy: isBusy || isSending || importCount > 0,
+                canSend: effectiveCanSend, isBusy: isBusy || isSending || importCount > 0,
                 placeholder: speechError ?? placeholder,
                 maximumEditorHeight: maximumEditorHeight, controls: controls,
                 onSend: send, onStop: {

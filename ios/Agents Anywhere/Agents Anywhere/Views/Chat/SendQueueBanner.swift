@@ -12,7 +12,10 @@ struct SendQueueBanner: View {
     @ScaledMetric(relativeTo: .footnote) private var pillHeight: CGFloat = 32
 
     var body: some View {
-        if model.session.isSendQueuePaused, !model.session.sendQueue.isEmpty {
+        // PendingSendStack replaces this banner: its status capsule carries
+        // the pause reason and the retry. With the kill switch off the banner
+        // is exactly as before.
+        if !PendingSendStack.enabled, model.session.isSendQueuePaused, !model.session.sendQueue.isEmpty {
             let count = model.session.sendQueue.count
             HStack(spacing: 12) {
                 Label(message(count: count), appSymbol: "exclamationmark.circle")

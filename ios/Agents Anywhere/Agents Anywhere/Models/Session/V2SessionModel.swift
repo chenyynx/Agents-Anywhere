@@ -516,6 +516,29 @@ final class V2SessionModel: Identifiable {
     var isSendQueuePaused: Bool {
         sendQueue.explicitPause != nil || (network.availability == .offline && !sendQueue.isEmpty)
     }
+    /// The send path is down on this side: the phone has no network, or the
+    /// session link reports offline. Mirrors `SessionChatModel.responseBlock`'s
+    /// `.network` case. The computer being offline is not included: the
+    /// pending stack's copy («您已离线») speaks about the phone.
+    var isSendPathOffline: Bool {
+        network.availability == .offline || connection == .offline
+    }
+
+    /// PendingSendStack: whether a composer send may commit to the queue
+    /// because the send path is down. Facts are stale by definition while
+    /// offline, so this refuses only what the runtime last said no to (the
+    /// capability unsupported or not allowed) and what a notice blocks; the
+    /// drain still re-checks every live gate before anything leaves.
+    /// False whenever the kill switch is off, which keeps the old send gate.
+    var permitsOfflineQueuedSend: Bool {
+        guard PendingSendStack.enabled, isValid, isSendPathOffline else { return false }
+        guard !notices.notices.contains(where: { $0.blocks(id) }) else { return false }
+        if let send = runtime.capabilities?.capability(id: "session.send_message") {
+            return send.supported && send.allowed
+        }
+        return true
+    }
+
     /// What the paused banner prints. An explicit failure wins over the derived
     /// offline reason, so a send that failed while the path was up still names
     /// its failure; a purely offline pause reads as a connection problem.
@@ -583,6 +606,42 @@ final class V2SessionModel: Identifiable {
         repository?.draftDidChange(sessionID: id)
         repository?.localWorkDidChange(sessionID: id)
         evaluateSendQueue()
+    }
+
+    /// Recalls (撤回发送) a waiting message: it leaves the queue and its text
+    /// returns to the composer (appended on a fresh line to any draft already
+    /// there), attachments included.
+    ///
+    /// Race safety: the queue, the drain and this method all run on the main
+    /// actor, and the drain moves the head to `.sending` synchronously — no
+    /// suspension point between its gates and that state change. So a recall
+    /// either runs first (the drain then finds the next head, or nothing) or
+    /// sees `.sending` / `.awaitingEcho` and reports instead of acting. A drain
+    /// whose send fails rolls the head back to `.queued`, after which a recall
+    /// is legal again. Unlike `editQueuedMessage` this writes the draft and
+    /// local-work marks under the session's own id.
+    @discardableResult func recallQueuedMessage(id itemID: String) -> V2QueueRecallResult {
+        guard let item = sendQueue.items.first(where: { $0.id == itemID }) else {
+            return pendingMessages.contains(where: { $0.id == itemID }) ? .alreadySent : .notFound
+        }
+        switch item.state {
+        case .sending: return .inFlight
+        case .awaitingEcho: return .alreadySent
+        case .queued: break
+        }
+        // Defensive: a staged pending bubble with this id means a drain owns
+        // the message even if its state has not caught up.
+        guard !pendingMessages.contains(where: { $0.id == itemID }) else { return .inFlight }
+        sendQueue.remove(id: itemID)
+        // The retry chain travels back with the text, as in `editQueuedMessage`.
+        if let origin = item.supersededPendingIDs.first { draftRestoredFromPendingID = origin }
+        draft = composer.text.isEmpty ? item.content : composer.text + "\n" + item.content
+        composer.attachments.append(contentsOf: item.attachments)
+        draftAttachmentIDs = composer.attachments.compactMap { $0.uploaded?.fileId }
+        repository?.draftDidChange(sessionID: self.id)
+        repository?.localWorkDidChange(sessionID: self.id)
+        evaluateSendQueue()
+        return .recalled
     }
 
     /// Binds one eager upload to its queued message. Kept on the session so the

@@ -190,23 +190,8 @@ struct SessionChatView: View, Equatable {
                 renderMode: renderMode,
                 paneRole: paneRole)
                 .equatable()
-                // Official `SessionBandSlot`: a bottom-aligned floating row
-                // inside the transcript's base, not the composer's. The
-                // timeline fills the screen, so this base owns the hit area —
-                // the same reason the command card below lives here. A band
-                // overlaid on the composer renders but sits outside its
-                // bounds, so taps never reach it.
                 .overlay(alignment: .bottom) {
-                    ZStack {
-                        turnSummaryBand(model.turnDiffStat)
-                            .frame(maxWidth: .infinity)
-                    }
-                    // The overlay base ends at the screen bottom; the page
-                    // inset lifts the band's 8 pt bottom gap onto the
-                    // composer top.
-                    .padding(.bottom, timelineSafeAreaInsets(proxy).bottom)
-                    .animation(turnBandAnimationArmed ? .easeInOut(duration: 0.15) : nil,
-                               value: model.turnDiffStat)
+                    turnSummaryBandOverlay(bottomInset: timelineSafeAreaInsets(proxy).bottom)
                 }
                 // The command card floats over the page, not inside the
                 // composer's overlay: an overlay drawn outside its base frame
@@ -568,6 +553,23 @@ struct SessionChatView: View, Equatable {
     private var turnSummaryBandInset: CGFloat {
         guard !showsQuestionCard, model.turnDiffStat != nil else { return 0 }
         return TurnSummaryBand.rowHeight
+    }
+
+    /// Official `SessionBandSlot`: a bottom-aligned floating row inside the
+    /// transcript's base, not the composer's. The timeline fills the screen,
+    /// so this base owns the hit area — the same reason the command card
+    /// below lives here. A band overlaid on the composer renders but sits
+    /// outside its bounds, so taps never reach it.
+    @ViewBuilder private func turnSummaryBandOverlay(bottomInset: CGFloat) -> some View {
+        ZStack {
+            turnSummaryBand(model.turnDiffStat)
+                .frame(maxWidth: .infinity)
+        }
+        // The overlay base ends at the screen bottom; the page inset lifts
+        // the band's 8 pt bottom gap onto the composer top.
+        .padding(.bottom, bottomInset)
+        .animation(turnBandAnimationArmed ? .easeInOut(duration: 0.15) : nil,
+                   value: model.turnDiffStat)
     }
 
     /// The official end-of-turn band sits between the reply's action row and

@@ -13539,6 +13539,78 @@
         }
       }
     },
+    "已复制会话 ID": {
+      "comment": "Notice redesign v1 (bottom toast / full-screen empty state).",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Session ID copied"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已复制会话 ID"
+          }
+        }
+      }
+    },
+    "已复制消息": {
+      "comment": "Notice redesign v1 (bottom toast / full-screen empty state).",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Message copied"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已复制消息"
+          }
+        }
+      }
+    },
+    "您已离线": {
+      "comment": "Notice redesign v1 (bottom toast / full-screen empty state).",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "You're offline"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "您已离线"
+          }
+        }
+      }
+    },
+    "请检查您的网络连接。": {
+      "comment": "Notice redesign v1 (bottom toast / full-screen empty state).",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Check your network connection."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请检查您的网络连接。"
+          }
+        }
+      }
+    },
     "复制回复": {
       "comment": "Shared with Web: dashboard.session.copyReply. Sync with ios/scripts/web_copy.py.",
       "extractionState": "manual",

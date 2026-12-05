@@ -116,6 +116,10 @@ protocol TimelineCollectionContentProviding: AnyObject {
     /// product adapter's implementation.
     func prepareForUpdate()
     func applyTypography(_ snapshot: TimelineTypographySnapshot)
+    /// The stage split of the refresh that ran since the last call, then
+    /// cleared; nil when no refresh ran. Diagnostics only
+    /// (`timeline.reload.cost`).
+    func takeRefreshCost() -> [String: String]?
 }
 
 extension TimelineCollectionContentProviding {
@@ -168,4 +172,5 @@ extension TimelineCollectionContentProviding {
     /// Typography changes every height key. The C3 gate's synthetic rows keep
     /// one fixed scale and use this default; the product adapter overrides it.
     func applyTypography(_ snapshot: TimelineTypographySnapshot) {}
+    func takeRefreshCost() -> [String: String]? { nil }
 }

@@ -332,6 +332,27 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
     private var lastWidth: CGFloat = 0
     /// Reuses the chat profile's units across stream ticks.
     private var chatGroupingCache = TimelineChatGroupingCache()
+    /// The frozen prefix of the presented window: rows whose object and
+    /// snapshot version are unchanged since the previous refresh. Updated
+    /// exactly when `chatGroupingCache` is called, so its count always
+    /// describes the cache's previous input.
+    private var rowPrefixTracker = TimelineRowPrefixTracker()
+    /// Row id → row, first occurrence wins; kept across refreshes and
+    /// patched from the frozen prefix (`refreshRowIndex`).
+    private var rowIndexByID: [String: ChatTimelineRowModel] = [:]
+    private var rowIndexRows: [ChatTimelineRowModel] = []
+    /// `userOrderPrefixMax[i]`: the newest `orderSeq` of a turn-opening user
+    /// row among `rowIndexRows[0...i]` (`Int.min` when none).
+    private var userOrderPrefixMax: [Int] = []
+    private var rowIndexHadDuplicates = false
+    /// Stage split of the last `refresh()`, for `timeline.reload.cost`;
+    /// handed out once by `takeRefreshCost()`.
+    private var lastRefreshCost: [String: String]?
+
+    func takeRefreshCost() -> [String: String]? {
+        defer { lastRefreshCost = nil }
+        return lastRefreshCost
+    }
     /// The carried-id count last written to `timeline.group.identity`.
     private var lastLoggedCarriedCount = 0
     /// The last grouping shape written to diagnostics. A live turn changes it
@@ -2321,6 +2342,8 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
         guard !isRefreshing else { return }
         isRefreshing = true
         defer { isRefreshing = false }
+        var stageClock = RefreshStageClock()
+        var frozenRowCount = -1
         controller?.diagnosticSessionID = model.session.id
 #if AA_TIMELINE_PROBE
         let probeRefreshStart = CACurrentMediaTime()
@@ -2399,7 +2422,10 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
 #endif
             // Incremental: a stream tick replaces the tail, so the units
             // before the change are reused (see TimelineChatGroupingCache).
-            let timelineRows = model.timeline.rows.map(\.snapshot)
+            let presentedRows = model.timeline.rows
+            let timelineRows = presentedRows.map(\.snapshot)
+            let frozenRows = rowPrefixTracker.update(presentedRows)
+            frozenRowCount = frozenRows
             // Step-group ids stay stable when history paging prepends older
             // steps to a group that straddled the page edge. The map lives in
             // the per-session memo, not this adapter: the saved scroll anchor
@@ -2410,7 +2436,9 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
                 profile: profile,
                 interactionTargets: interactionTargets,
                 standaloneTargets: standaloneTargets,
-                cwd: model.session.metadata?.cwd))
+                cwd: model.session.metadata?.cwd,
+                frozenPrefix: frozenRows))
+            stageClock.mark("groupMs")
             let carried = heightMemo.groupIdentity.lastCarriedCount
             if carried != lastLoggedCarriedCount {
                 // Carried ids persist, so log only when the count moves (a
@@ -2486,12 +2514,10 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
             TimelineProbeStore.shared.noteStage(
                 "adapter.group", seconds: CACurrentMediaTime() - probeGroupStart)
 #endif
-            for row in model.timeline.rows {
-                if rowsByID[row.id] == nil { rowsByID[row.id] = row }
-                if row.snapshot.startsVisibleTurn {
-                    chatLastUserOrder = max(chatLastUserOrder, row.snapshot.orderSeq)
-                }
-            }
+            refreshRowIndex(presentedRows, frozen: frozenRows)
+            rowsByID = rowIndexByID
+            chatLastUserOrder = userOrderPrefixMax.last ?? Int.min
+            stageClock.mark("indexMs")
             let turnGroupIDs = TimelineRunningTurnStepGroups.ids(
                 units: chatUnits,
                 orderSeq: { rowsByID[$0]?.snapshot.orderSeq },
@@ -2574,10 +2600,9 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
            latest.delivery != .sending, !publishedPendingIDs.contains(latest.id) {
             // The echo retires the pending row from the presentation on the
             // same transition; its timeline row is the published send frame.
-            echoedPendingIDs = Set(model.timeline.rows.compactMap { row -> String? in
-                guard row.snapshot.role == .user else { return nil }
-                return row.snapshot.source["clientMessageId"]?.stringValue
-            }.filter { $0 == latest.id })
+            echoedPendingIDs = model.timeline.rows.contains {
+                $0.scanFacts.userClientMessageID == latest.id
+            } ? [latest.id] : []
         }
         let runtimeIsInFlight = model.session.runtime.state?.status.isTurnInFlight == true
         let hasWorkingStatus = SendFramePresentation.showsWorkingRow(
@@ -2855,6 +2880,7 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
                 groups.append(group)
             }
         }
+        stageClock.mark("buildMs")
         // While a working status row narrates the turn, the compaction marker
         // draws nothing (round31 §5: the official transcript has one working
         // row, not a second progress line). Dropping the group keeps its
@@ -2907,9 +2933,8 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
         if pendingRecords.isEmpty {
             pending = []
         } else {
-            let echoedClientIDs = Set(model.timeline.rows.compactMap { row -> String? in
-                guard row.snapshot.role == .user else { return nil }
-                return row.snapshot.source["clientMessageId"]?.stringValue
+            let echoedClientIDs = Set(model.timeline.rows.compactMap {
+                $0.scanFacts.userClientMessageID
             })
             pending = pendingRecords.filter { !echoedClientIDs.contains($0.id) }
         }
@@ -3012,10 +3037,7 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
         // longer opening a new turn; it must not force the previous turn's
         // commit or the new turn's footer.
         let submittingPendingHasEcho = submittingPendingID.map { id in
-            model.timeline.rows.contains { row in
-                row.snapshot.role == .user
-                    && row.snapshot.source["clientMessageId"]?.stringValue == id
-            }
+            model.timeline.rows.contains { $0.scanFacts.userClientMessageID == id }
         } ?? false
         let latestTurnOpen = turnFooterGate.update(
             userKey: submittingPendingID ?? latestUserRowID,
@@ -3063,10 +3085,14 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
 #if AA_TIMELINE_PROBE
         let probeFooterStart = CACurrentMediaTime()
 #endif
+        stageClock.mark("routeMs")
+        // Per-row probes come from the row's cached facts (computed once per
+        // row version), so a settled window costs a field read per row.
         let footerScan = TimelineTurnActions.footerScan(
-            rows: model.timeline.rows.lazy.map(\.snapshot),
+            entries: model.timeline.rows.lazy.map { $0.scanFacts.footerEntry(for: $0.snapshot) },
             existing: backgroundDispatchedItemIDs,
             stateSeq: model.session.runtime.state?.updatedSeq ?? 0)
+        stageClock.mark("footerMs")
 #if AA_TIMELINE_PROBE
         TimelineProbeStore.shared.noteStage(
             "adapter.index.footer", seconds: CACurrentMediaTime() - probeFooterStart)
@@ -3257,6 +3283,7 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
         TimelineProbeStore.shared.noteStage(
             "adapter.index.turnActions", seconds: CACurrentMediaTime() - probeTurnActionsStart)
 #endif
+        stageClock.mark("actionsMs")
         // A userless episode must not take the finished turn's footer away:
         // the build suppresses the latest bucket, but the bucket on screen is
         // already finished, so the closed state's footers stay. Browsing an
@@ -3375,6 +3402,7 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
             "adapter.index", seconds: CACurrentMediaTime() - probeIndexStart)
 #endif
 
+        stageClock.mark("streamMs")
         var signatures: [TimelineListItem: TimelineContentSignature] = [:]
         var entries: [TimelineContentEntry] = []
         entries.reserveCapacity(identity.items.count)
@@ -3390,6 +3418,7 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
         TimelineProbeStore.shared.noteStage(
             "adapter.signature", seconds: CACurrentMediaTime() - probeSignatureStart)
 #endif
+        stageClock.mark("signMs")
         // Send-frame probe (pp 2026-11-16): the standalone working row and the
         // pending bubble come from two sources — `session.pendingMessages`
         // (synchronous) and the presentation's `pendingMessages` (published on
@@ -3496,6 +3525,52 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
         }
 #endif
         noteQueueHandoffIfNeeded()
+        stageClock.mark("tailMs")
+        var cost: [String: String] = [:]
+        for (name, ms) in stageClock.stages { cost[name] = String(format: "%.1f", ms) }
+        cost["rows"] = String(model.timeline.rows.count)
+        if frozenRowCount >= 0 { cost["frozen"] = String(frozenRowCount) }
+        cost["regroupUnits"] = renderMode == .steps
+            ? String(chatUnits.count - min(chatGroupingCache.reusableUnitCount, chatUnits.count))
+            : "-"
+        lastRefreshCost = cost
+    }
+
+    /// Patches the row index from the frozen prefix: only rows at or after
+    /// `frozen` are removed and re-inserted. `frozen` comes from the same
+    /// `rowPrefixTracker.update` call, whose previous input is
+    /// `rowIndexRows`. A window that had duplicate ids rebuilds in full,
+    /// because removing a tail row could then drop the prefix's entry for
+    /// the same id.
+    private func refreshRowIndex(_ rows: [ChatTimelineRowModel], frozen: Int) {
+        var keep = min(frozen, rowIndexRows.count, rows.count)
+        if rowIndexHadDuplicates { keep = 0 }
+        var index: [String: ChatTimelineRowModel] = [:]
+        swap(&index, &rowIndexByID)
+        var orders: [Int] = []
+        swap(&orders, &userOrderPrefixMax)
+        if keep == 0 {
+            index.removeAll(keepingCapacity: true)
+            orders.removeAll(keepingCapacity: true)
+        } else {
+            for row in rowIndexRows[keep...] where index[row.id] === row {
+                index.removeValue(forKey: row.id)
+            }
+            orders.removeSubrange(keep...)
+        }
+        orders.reserveCapacity(rows.count)
+        var newest = keep > 0 ? orders[keep - 1] : Int.min
+        for row in rows[keep...] {
+            if index[row.id] == nil { index[row.id] = row }
+            if row.scanFacts.startsVisibleTurn {
+                newest = max(newest, row.snapshot.orderSeq)
+            }
+            orders.append(newest)
+        }
+        rowIndexHadDuplicates = index.count != rows.count
+        rowIndexByID = index
+        userOrderPrefixMax = orders
+        rowIndexRows = rows
     }
 
     /// Viewport numbers are logged with `-1` when unmeasured. A NaN can slip
@@ -4504,4 +4579,22 @@ final class TimelineAdapterHeightMemo {
             }
         }
     }
+}
+
+/// Wall-clock split of one adapter refresh. Ten `CACurrentMediaTime` reads
+/// per refresh; the result rides on `timeline.reload.cost` so a slow refresh
+/// names its stage on a release build (the probe build's stage store is not
+/// compiled into the IPA the reader runs).
+struct RefreshStageClock {
+    private var last = CACurrentMediaTime()
+    private let start = CACurrentMediaTime()
+    private(set) var stages: [(String, Double)] = []
+
+    mutating func mark(_ name: String) {
+        let now = CACurrentMediaTime()
+        stages.append((name, (now - last) * 1000))
+        last = now
+    }
+
+    var totalMilliseconds: Double { (CACurrentMediaTime() - start) * 1000 }
 }

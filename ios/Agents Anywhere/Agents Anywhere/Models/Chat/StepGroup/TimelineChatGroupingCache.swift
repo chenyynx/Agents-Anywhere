@@ -87,12 +87,47 @@ nonisolated struct TimelineChatGroupingCache {
     /// adapter skip `CodeMessageBuilder.rows` for unchanged messages.
     private(set) var reusableUnitCount = 0
 
+    /// Ids of the last input, kept only while that input had no duplicate
+    /// ids; the frozen-prefix path updates it in place.
+    private var inputIDs: Set<String> = []
+    /// Whether the last input arrived already in wire order (so `rows` is the
+    /// input itself and a caller's frozen prefix indexes it directly).
+    private var inputWasSorted = false
+    private var inputHadDuplicates = false
+    /// How many leading rows the last call took from the frozen-prefix hint
+    /// without fingerprinting them; `0` when it scanned the whole input.
+    /// Diagnostics and tests only.
+    private(set) var lastFrozenRows = 0
+
+    /// - Parameter frozenPrefix: the caller's promise that
+    ///   `items[0..<frozenPrefix]` is exactly the previous call's
+    ///   `items[0..<frozenPrefix]` (same values, same order). The adapter
+    ///   proves it with `TimelineRowPrefixTracker`. Those rows are not
+    ///   fingerprinted, sort-checked or id-checked again, so a stream tick on
+    ///   a 3,000-row window only pays for its changed tail. The result is the
+    ///   same as without the hint; a hint the cache cannot use (the previous
+    ///   input was unsorted or had duplicates) falls back to the full scan.
     mutating func units(items: [V2TimelineItem],
                         profile: CodeRuntimeProfile,
                         interactionTargets: Set<String>,
                         standaloneTargets: Set<String>? = nil,
-                        cwd: String? = nil) -> [TimelineChatUnit] {
+                        cwd: String? = nil,
+                        frozenPrefix: Int = 0) -> [TimelineChatUnit] {
         let standalone = standaloneTargets ?? interactionTargets
+        let inputsMatch = hasInput
+            && self.profile == profile
+            && self.cwd == cwd
+            && self.interactionTargets == interactionTargets
+            && self.standaloneTargets == standalone
+        let frozen = min(frozenPrefix, items.count, rows.count)
+        if inputsMatch, frozen > 0, inputWasSorted, !inputHadDuplicates,
+           let result = frozenPrefixUnits(items: items, frozen: frozen,
+                                          profile: profile,
+                                          interactionTargets: interactionTargets,
+                                          standaloneTargets: standalone, cwd: cwd) {
+            return result
+        }
+        lastFrozenRows = 0
         // The repository keeps the window in wire order. A stream tick appends
         // or rewrites the tail, so the input is already sorted in the common
         // case; a monotonic scan is cheaper than sorting ~1,700 rows on every
@@ -108,19 +143,18 @@ nonisolated struct TimelineChatGroupingCache {
         var fingerprints: [RowFingerprint] = []
         fingerprints.reserveCapacity(sorted.count)
         var seen = Set<String>()
+        seen.reserveCapacity(sorted.count)
         var hasDuplicates = false
         for item in sorted {
             fingerprints.append(RowFingerprint(item))
             if !seen.insert(item.id).inserted { hasDuplicates = true }
         }
+        inputWasSorted = alreadySorted
+        inputHadDuplicates = hasDuplicates
+        inputIDs = hasDuplicates ? [] : seen
         // Duplicate ids keep the first occurrence. Reusing a prefix would hide
         // whether the prefix already consumed the id, so duplicates rebuild.
-        guard hasInput,
-              self.profile == profile,
-              self.cwd == cwd,
-              self.interactionTargets == interactionTargets,
-              self.standaloneTargets == standalone,
-              !hasDuplicates else {
+        guard inputsMatch, !hasDuplicates else {
             return rebuild(sorted, fingerprints: fingerprints,
                            profile: profile, interactionTargets: interactionTargets,
                            standaloneTargets: standalone, cwd: cwd)
@@ -131,9 +165,76 @@ nonisolated struct TimelineChatGroupingCache {
         while firstDiff < common, old[firstDiff] == fingerprints[firstDiff] {
             firstDiff += 1
         }
-        if firstDiff == old.count, firstDiff == fingerprints.count {
+        return merge(sorted: sorted, fingerprints: fingerprints, firstDiff: firstDiff,
+                     profile: profile, interactionTargets: interactionTargets,
+                     standaloneTargets: standalone, cwd: cwd)
+    }
+
+    /// The frozen-prefix path: only `items[frozen...]` is fingerprinted and
+    /// checked. Returns nil when the tail breaks an assumption the prefix
+    /// relies on (out of wire order, a duplicate id); the caller then runs
+    /// the full scan, which handles both.
+    private mutating func frozenPrefixUnits(items: [V2TimelineItem],
+                                            frozen: Int,
+                                            profile: CodeRuntimeProfile,
+                                            interactionTargets: Set<String>,
+                                            standaloneTargets: Set<String>,
+                                            cwd: String?) -> [TimelineChatUnit]? {
+        // The previous input was sorted, so its first `frozen` rows (equal to
+        // these) are; only the tail and its boundary need the order check.
+        let checkFrom = max(frozen, 1)
+        if checkFrom < items.count {
+            for index in checkFrom..<items.count
+            where TimelineChatGrouping.wireOrder(items[index], items[index - 1]) {
+                return nil
+            }
+        }
+        // Id set: drop the previous tail's ids, add the new tail's. The
+        // previous input had no duplicates, so every dropped id belonged to
+        // the tail alone. Mutated in place (moved out first) so the
+        // 3,000-entry set is never copied.
+        var ids = Set<String>()
+        swap(&ids, &inputIDs)
+        for index in frozen..<rows.count { ids.remove(rows[index].id) }
+        for index in frozen..<items.count where !ids.insert(items[index].id).inserted {
+            // A duplicate: the full scan rebuilds and resets the id set.
+            return nil
+        }
+        var tail: [RowFingerprint] = []
+        tail.reserveCapacity(items.count - frozen)
+        for index in frozen..<items.count { tail.append(RowFingerprint(items[index])) }
+        var firstDiff = frozen
+        while firstDiff - frozen < tail.count, firstDiff < fingerprints.count,
+              fingerprints[firstDiff] == tail[firstDiff - frozen] {
+            firstDiff += 1
+        }
+        var nextFingerprints: [RowFingerprint] = []
+        swap(&nextFingerprints, &self.fingerprints)
+        nextFingerprints.removeSubrange(frozen...)
+        nextFingerprints.append(contentsOf: tail)
+        inputIDs = ids
+        inputWasSorted = true
+        inputHadDuplicates = false
+        lastFrozenRows = frozen
+        return merge(sorted: items, fingerprints: nextFingerprints, firstDiff: firstDiff,
+                     profile: profile, interactionTargets: interactionTargets,
+                     standaloneTargets: standaloneTargets, cwd: cwd)
+    }
+
+    /// Re-groups from the unit that holds the first changed row. `self.rows`
+    /// and `self.fingerprints` must still describe the previous input (the
+    /// frozen path has moved `fingerprints` out; it only reads `rows`).
+    private mutating func merge(sorted: [V2TimelineItem],
+                                fingerprints: [RowFingerprint],
+                                firstDiff: Int,
+                                profile: CodeRuntimeProfile,
+                                interactionTargets: Set<String>,
+                                standaloneTargets standalone: Set<String>,
+                                cwd: String?) -> [TimelineChatUnit] {
+        if firstDiff == rows.count, firstDiff == fingerprints.count {
             // Same input, new array: keep the units, refresh the stored copy.
             self.rows = sorted
+            self.fingerprints = fingerprints
             reusableUnitCount = units.count
             return self.units
         }
@@ -166,8 +267,11 @@ nonisolated struct TimelineChatGroupingCache {
                 before: start, in: sorted, interactionTargets: interactionTargets))
         // Only the replaced tail moves in the row→unit index. Rebuilding the
         // whole index here walked all ~1,700 rows on every stream tick.
+        // Moved out, not copied: a `var` copy of the stored dictionary
+        // duplicated all ~3,000 entries on the first mutation.
         let removedUnits = units[unitIndex...]
-        var nextRowUnitIndex = rowUnitIndex
+        var nextRowUnitIndex: [String: Int] = [:]
+        swap(&nextRowUnitIndex, &rowUnitIndex)
         for (offset, unit) in removedUnits.enumerated() {
             let removedIndex = unitIndex + offset
             for rowID in unit.rowIDs where nextRowUnitIndex[rowID] == removedIndex {

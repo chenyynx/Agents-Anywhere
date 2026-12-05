@@ -1257,6 +1257,11 @@ final class TimelineCollectionController: UIViewController {
 
     // MARK: - Snapshot
 
+    /// The reload cost waiting for the end of this main-queue turn
+    /// (`noteReloadCost`).
+    private var pendingReloadCost: (start: CFTimeInterval, applied: CFTimeInterval,
+                                    detail: [String: String], epoch: Int)?
+
     func reloadFromContent(animating: Bool = false) {
         guard let content else { return }
         // Reading `contentGeneration` is what runs the adapter's refresh
@@ -1278,7 +1283,8 @@ final class TimelineCollectionController: UIViewController {
         let refreshed = CACurrentMediaTime()
         guard generation != lastReloadGeneration else {
             noteReloadCost(start: costStart, refreshed: refreshed, built: refreshed,
-                           applied: refreshed, items: currentItems.count, changed: 0, reused: true)
+                           applied: refreshed, items: currentItems.count, changed: 0,
+                           reused: true, noOp: true)
             return
         }
         lastReloadGeneration = generation
@@ -1293,12 +1299,28 @@ final class TimelineCollectionController: UIViewController {
     /// Logs one reload's split when it cost a frame or more. `turnMs` is the
     /// wait until the main queue runs again: the layout pass, new cells and
     /// the commit that the apply scheduled.
+    ///
+    /// b2035 review (2026-12-06):
+    /// - Every reload logged twice: the same-generation re-read that follows
+    ///   an apply in the same main-queue turn measured that same turn again
+    ///   (refresh 0.0). Reloads in one turn now coalesce into one line, and a
+    ///   same-generation re-read is only reported when its refresh itself
+    ///   cost 4 ms or more.
+    /// - A turn that spans the app's suspension measured the time in the
+    ///   background (667–895 ms entries). A reload that starts in the
+    ///   background, or whose turn ends after a background transition, is
+    ///   dropped.
     private func noteReloadCost(start: CFTimeInterval, refreshed: CFTimeInterval,
                                 built: CFTimeInterval, applied: CFTimeInterval,
-                                items: Int, changed: Int, reused: Bool) {
+                                items: Int, changed: Int, reused: Bool,
+                                noOp: Bool = false) {
+        let refreshStages = content?.takeRefreshCost()
         guard ClientDiagnosticsLog.shared.isEnabled else { return }
+        guard UIApplication.shared.applicationState != .background else { return }
+        let refreshMilliseconds = (refreshed - start) * 1000
+        if noOp, refreshMilliseconds < 4 { return }
         let ms = Self.costMilliseconds
-        let base: [String: String] = [
+        var base: [String: String] = [
             "refreshMs": ms(start, refreshed),
             "buildMs": ms(refreshed, built),
             "applyMs": ms(built, applied),
@@ -1308,13 +1330,34 @@ final class TimelineCollectionController: UIViewController {
             "hidden": pageHidden ? "1" : "0",
             "parked": pendingApply == nil ? "0" : "1",
         ]
+        if noOp { base["noop"] = "1" }
+        for (name, value) in refreshStages ?? [:] { base["r." + name] = value }
+        if var pending = pendingReloadCost {
+            // A second reload in the same main-queue turn: one line, with the
+            // first reload's split and this one's added to `moreMs`.
+            let more = Double(pending.detail["moreMs"] ?? "0") ?? 0
+            pending.detail["moreMs"] = String(format: "%.1f", more + (applied - start) * 1000)
+            pending.detail["reloads"] = String((Int(pending.detail["reloads"] ?? "1") ?? 1) + 1)
+            for (name, value) in base where name.hasPrefix("r.") && pending.detail[name] == nil {
+                pending.detail[name] = value
+            }
+            pending.applied = applied
+            pendingReloadCost = pending
+            return
+        }
+        pendingReloadCost = (start: start, applied: applied, detail: base,
+                             epoch: TimelineAppLifecycleEpoch.current)
         let sessionID = diagnosticSessionID
-        DispatchQueue.main.async {
-            var detail = base
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let pending = self.pendingReloadCost else { return }
+            self.pendingReloadCost = nil
+            guard pending.epoch == TimelineAppLifecycleEpoch.current,
+                  UIApplication.shared.applicationState != .background else { return }
+            var detail = pending.detail
             let now = CACurrentMediaTime()
-            let total = (now - start) * 1000
+            let total = (now - pending.start) * 1000
             guard total >= 16 else { return }
-            detail["turnMs"] = ms(applied, now)
+            detail["turnMs"] = ms(pending.applied, now)
             detail["totalMs"] = String(format: "%.1f", total)
             ClientDiagnosticsLog.shared.record(
                 kind: "timeline.reload.cost",
@@ -5221,5 +5264,28 @@ enum TimelineHistoryAnchorKeep {
 enum TimelineTopSpinnerPlacement {
     static var enabled: Bool {
         UserDefaults.standard.object(forKey: "TimelineTopSpinnerPlacement.enabled") as? Bool ?? true
+    }
+}
+
+/// Counts the app's transitions to the background. A diagnostics interval
+/// that starts in one epoch and ends in another spanned a suspension, so its
+/// wall time is not main-thread work.
+@MainActor
+enum TimelineAppLifecycleEpoch {
+    private static var value = 0
+    private static var observer: NSObjectProtocol?
+
+    static var current: Int {
+        installIfNeeded()
+        return value
+    }
+
+    private static func installIfNeeded() {
+        guard observer == nil else { return }
+        observer = NotificationCenter.default.addObserver(
+            forName: UIApplication.didEnterBackgroundNotification,
+            object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { value &+= 1 }
+        }
     }
 }

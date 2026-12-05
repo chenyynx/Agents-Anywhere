@@ -128,6 +128,7 @@ enum AppSymbolAssets {
         "anthropicon.camera": "anthropicon-camera",
         "anthropicon.caretDown": "anthropicon.caretDown",
         "anthropicon.caretRight": "anthropicon.caretRight",
+        "anthropicon.check": "anthropicon.check",
         "anthropicon.clock": "anthropicon.clock",
         "anthropicon.cloud": "anthropicon.cloud",
         "anthropicon.computer": "anthropicon.computer",

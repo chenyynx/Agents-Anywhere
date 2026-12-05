@@ -101,9 +101,6 @@ nonisolated enum ChatPalette {
     /// Line-number gutter ink. The 2026-12-05 side-by-side read the light
     /// capture's core as #525150, not the earlier edge-pixel #91908D.
     static let codeSheetLineNumber = Token(light: 0x525150, dark: 0xC3C2B7)
-    /// Overflow-menu panel. Only the light panel was captured; the dark value
-    /// is inferred from the surrounding dark chrome.
-    static let codeSheetMenuFill = Token(light: 0xFFFFFF, dark: 0x2C2C2B)
 
     // MARK: Table (moonveil's borderless Claude style)
 

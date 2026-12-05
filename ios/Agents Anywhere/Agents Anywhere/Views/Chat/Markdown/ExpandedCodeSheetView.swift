@@ -214,14 +214,13 @@ struct ExpandedCodeSheetView: View {
         .padding(.horizontal, 20)
         .padding(.vertical, 10)
         .frame(width: 248, alignment: .leading)
-        .background {
-            RoundedRectangle(cornerRadius: 40, style: .continuous)
-                .fill(ChatPalette.codeSheetMenuFill.color)
-                .shadow(
-                    color: .black.opacity(colorScheme == .dark ? 0.5 : 0.16),
-                    radius: 24,
-                    y: 10)
-        }
+        // iOS 26 system menus are Liquid Glass: the code behind the panel
+        // stays visible through it. The opaque white fill was wrong.
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 40, style: .continuous))
+        .shadow(
+            color: .black.opacity(colorScheme == .dark ? 0.5 : 0.16),
+            radius: 24,
+            y: 10)
         // Keep taps inside the panel from reaching the header capsule that
         // the panel covers (the official menu overlays the control).
         .contentShape(RoundedRectangle(cornerRadius: 40, style: .continuous))
@@ -233,10 +232,11 @@ struct ExpandedCodeSheetView: View {
             dismissMenu()
         } label: {
             HStack(spacing: 13) {
-                Image("anthropicon.check")
-                    .resizable()
-                    .scaledToFit()
-                    .frame(width: 9, height: 9)
+                // The official menu check is the system checkmark (thin,
+                // nearly square), not the wide Anthropicon check.
+                Image(systemName: "checkmark")
+                    .font(.system(size: 14, weight: .regular))
+                    .frame(width: 10, height: 10)
                     .foregroundStyle(ChatPalette.codeSheetInk.color)
                     .opacity(isOn ? 1 : 0)
                     .accessibilityHidden(true)

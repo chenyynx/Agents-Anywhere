@@ -3,14 +3,12 @@ import UIKit
 
 /// The official Claude iOS expanded-code page — what the code card's ↗ opens.
 ///
-/// Everything here is measured from the 2026-12-05 device captures (light,
-/// dark, wrap on/off, overflow menu); the type-level source is
-/// `ClaudeTranscriptUI.ExpandedCodeView` in 1.261123.51:
-/// `NavigationStack` + `DocumentView` + `CopyButton` + `CodeDocumentMenu`.
-///
-/// The page is composition only: the Liquid Glass controls, fixed official
-/// artwork, checkable glass menu and line-numbered document live in shared
-/// components, so this page never re-derives icon/font/glass details.
+/// The type-level source is `ClaudeTranscriptUI.ExpandedCodeView` in
+/// 1.261123.51: `NavigationStack` + `DocumentView` + `navigationTitle` +
+/// `ToolbarItem { CopyButton }` + `CodeDocumentMenu`. The header is therefore
+/// the *system* toolbar — the system supplies the Liquid Glass controls and
+/// the menu's pop animation. Colours, fonts and the document metrics come
+/// from the 2026-12-05 device captures.
 struct ExpandedCodeSheetView: View {
     let code: String
     let language: String?
@@ -31,8 +29,11 @@ struct ExpandedCodeSheetView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            header
+        // The official page is a NavigationStack whose header is the system
+        // toolbar (`navigationTitle` + `ToolbarItem { CopyButton }` +
+        // `CodeDocumentMenu`). The system supplies the Liquid Glass controls
+        // and the menu's pop animation; a hand-drawn header never gets them.
+        NavigationStack {
             ScrollView(.vertical) {
                 CodeDocumentView(
                     code: code,
@@ -42,9 +43,40 @@ struct ExpandedCodeSheetView: View {
                     .padding(.bottom, 24)
             }
             .scrollIndicators(.hidden)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .background(ChatPalette.codeSheetBackground.color)
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(ChatPalette.codeSheetBackground.color, for: .navigationBar)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button(action: onClose) {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 17, weight: .regular))
+                    }
+                    .accessibilityLabel(String(localized: "关闭"))
+                }
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    Button(action: copyCode) {
+                        AnthropiconArtwork(
+                            copied ? "anthropicon.check" : "anthropicon.copy",
+                            side: copied ? 15 : 18)
+                    }
+                    .accessibilityLabel(copied
+                        ? String(localized: "已复制")
+                        : String(localized: "复制代码"))
+                    Menu {
+                        Toggle(isOn: $wrapsLines) { Text("自动换行") }
+                        Toggle(isOn: $showsLineNumbers) { Text("行号") }
+                    } label: {
+                        AnthropiconArtwork("anthropicon.dotsHorizontal", side: 18)
+                    }
+                    .menuOrder(.fixed)
+                    .accessibilityLabel(String(localized: "更多"))
+                }
+            }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .background(ChatPalette.codeSheetBackground.color)
+        .tint(ChatPalette.codeSheetInk.color)
         .sensoryFeedback(.selection, trigger: copyTick)
         .task(id: copyTick) {
             guard copyTick > 0 else { return }
@@ -57,72 +89,6 @@ struct ExpandedCodeSheetView: View {
         .presentationCornerRadius(36)
         .presentationDragIndicator(.hidden)
         .presentationBackground(ChatPalette.codeSheetBackground.color)
-    }
-
-    // MARK: Header
-
-    private var header: some View {
-        ZStack {
-            Text(title)
-                .font(.system(size: 17, weight: .semibold))
-                .foregroundStyle(ChatPalette.codeSheetInk.color)
-                .lineLimit(1)
-                .padding(.horizontal, 128)
-
-            HStack(spacing: 0) {
-                GlassCircleIconButton(systemName: "xmark", diameter: 44, iconSize: 17) {
-                    onClose()
-                }
-                .foregroundStyle(ChatPalette.codeSheetInk.color)
-                .accessibilityLabel(String(localized: "关闭"))
-                Spacer(minLength: 0)
-                actionCapsule
-            }
-            .padding(.horizontal, 16)
-        }
-        .frame(height: 44)
-        .padding(.top, 16)
-    }
-
-    private var actionCapsule: some View {
-        ZStack(alignment: .trailing) {
-            GlassActionCapsule {
-                Button(action: copyCode) {
-                    AnthropiconArtwork(
-                        copied ? "anthropicon.check" : "anthropicon.copy",
-                        side: copied ? 15 : 18)
-                        .foregroundStyle(ChatPalette.codeSheetInk.color)
-                        .frame(width: 49.5, height: 44)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(copied
-                    ? String(localized: "已复制")
-                    : String(localized: "复制代码"))
-            } trailing: {
-                Color.clear.frame(width: 49.5, height: 44)
-            }
-
-            // Same shape as every other ⋯ in the app (RootView, the session
-            // menu, the sidebar): a Menu whose label IS the visible dots
-            // icon, so the system pops the menu from that icon. The Menu is a
-            // sibling of the glass capsule, not a descendant, because
-            // presenting a Menu from inside a `.glassEffect` subtree flattens
-            // the glass (2026-11-18).
-            Menu {
-                Toggle(isOn: $wrapsLines) { Text("自动换行") }
-                Toggle(isOn: $showsLineNumbers) { Text("行号") }
-            } label: {
-                AnthropiconArtwork("anthropicon.dotsHorizontal", side: 18)
-                    .foregroundStyle(ChatPalette.codeSheetInk.color)
-                    .frame(width: 49.5, height: 44)
-                    .contentShape(Rectangle())
-            }
-            .menuOrder(.fixed)
-            .menuIndicator(.hidden)
-            .accessibilityLabel(String(localized: "更多"))
-        }
-        .frame(width: 99, height: 44)
     }
 
     // MARK: Actions

@@ -3,7 +3,11 @@ import UIKit
 
 struct ChatShellView: View {
     @Environment(AppState.self) private var appState
-    @Environment(\.scenePhase) private var scenePhase
+    // No `scenePhase` here: an `@Environment` value invalidates this body on
+    // every change, read or not, and each trip to the background and back is
+    // four phase changes (2026-12-06 log: 130 shell rebuilds on
+    // `_scenePhase`, app.hang 2762 ms at a background transition). The one
+    // consumer, `ShellSessionVisibilitySync`, reads it itself.
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     /// The tab page's visibility; the root conversation also needs it off
     /// while the list or a pushed page covers it.
@@ -76,7 +80,6 @@ struct ChatShellView: View {
         inputs.append(("services", appState.nativeChatServices.map { ObjectIdentifier($0).hashValue } ?? 0))
         inputs.append(("me", appState.me?.userId.hashValue ?? 0))
         inputs.append(("tabVisible", shellTabVisible ? 1 : 0))
-        inputs.append(("scene", scenePhase.hashValue))
         inputs.append(("size", horizontalSizeClass.hashValue))
         inputs.append(("pairing", showsPairing ? 1 : 0))
         inputs.append(("newSession", newSessionPresentationID.hashValue))
@@ -186,7 +189,6 @@ struct ChatShellView: View {
                 selection: tabSelection,
                 panes: panes,
                 sidebar: sidebarBox,
-                sceneActive: scenePhase == .active,
                 tabShellActive: tabShellActive,
                 legacySessionID: selectedSessionId,
                 onVisible: { appState.setVisibleSession($0) },
@@ -257,8 +259,6 @@ struct ChatShellView: View {
                 return nil
             }(),
             selectedSessionId: selectedSessionId,
-            isLoadingDevices: appState.isDashboardLoading && !appState.hasLoadedConnectors,
-            isLoadingSessions: appState.isDashboardLoading && !appState.hasLoadedSessions,
             onNewSession: startNewSession,
             onOpenDevice: openDevice,
             onOpenSession: openSession,
@@ -926,12 +926,13 @@ private struct ShellSessionVisibilitySync: View {
     let selection: ShellTabSelection
     let panes: ShellPanesModel
     let sidebar: ChatSidebarBox
-    let sceneActive: Bool
     let tabShellActive: Bool
     let legacySessionID: V2SessionID?
     let onVisible: (V2SessionID?) -> Void
     let onWatched: (V2SessionID?) -> Void
     let onTabChanged: (ShellTab) -> Void
+    @Environment(\.scenePhase) private var scenePhase
+    private var sceneActive: Bool { scenePhase == .active }
 
     var body: some View {
         let tab = selection.tab

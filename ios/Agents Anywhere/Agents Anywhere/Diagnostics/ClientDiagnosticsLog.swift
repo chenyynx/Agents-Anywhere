@@ -124,6 +124,25 @@ nonisolated final class ClientDiagnosticsLog: @unchecked Sendable {
         "timeline.turnfacts.reset", "timeline.layout.prepare",
         "timeline.history.anchor",
         "timeline.settle.offset",
+        // Routine trail, not anomalies (2026-12-06 log: 2068 of 7654 lines
+        // were `warn`, almost all of them these). Real failures keep their
+        // own kinds (`app.hang`, `keepalive.continued.register` ok=false,
+        // `*.failed`) and stay `warn`.
+        "notification.longpoll", "notification.catchup", "notification.snapshot",
+        "notification.settings", "notification.posted", "notification.deferred",
+        "notification.consumed",
+        "keepalive.level", "keepalive.audio.start", "keepalive.audio.stop",
+        "keepalive.continued.end", "keepalive.location.authorization",
+        "keepalive.probe.button",
+        "dashboard.ws.connect", "dashboard.ws.disconnect",
+        "app.bundleId", "phone.bridge.connect",
+        "session.open.pace", "session.pane.release",
+        "timeline.history.autoOlder", "timeline.history.turnComplete",
+        "timeline.group.identity", "timeline.queue.handoff", "timeline.ws.state",
+        "timeline.scrollToTop",
+        "send.flight.begin", "send.flight.target.final", "send.flight.post_source",
+        "send.flight.land",
+        "composer.paste",
     ]
 
     static func severity(for kind: String) -> String {

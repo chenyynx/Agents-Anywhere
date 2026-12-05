@@ -87,6 +87,19 @@ final class TabSwitchProbe: NSObject {
                     duration: Self.scrollWindow)
     }
 
+    /// The return to the foreground (`foreground.frame`): the 2026-12-06 log
+    /// had the reader feel a stall on every return but no window measured
+    /// it. 1.5 s covers the scene's own transition plus the reconnect and
+    /// dashboard refresh that follow it.
+    func beginForeground() {
+        guard ClientDiagnosticsLog.shared.isEnabled else { return }
+        if link != nil { finish(partial: true) }
+        idleWorkItem?.cancel()
+        idleWorkItem = nil
+        startWindow(tab: "foreground", kind: "foreground.frame", idle: false,
+                    duration: 1.5)
+    }
+
     /// Mark a phase inside the current switch window. No-op when no switch is
     /// in flight, so call sites can mark unconditionally (page appear also
     /// fires on a session open).

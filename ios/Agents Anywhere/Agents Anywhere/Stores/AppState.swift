@@ -83,6 +83,14 @@ final class AppState {
     /// The product (not the Settings probe) started the keep-alive ladder for
     /// the current background window; only that instance is auto-stopped.
     @ObservationIgnored private var autoKeepAlive = false
+    /// The ladder's stop, held back after a return to the foreground. Its
+    /// `AVAudioEngine.stop` + `AVAudioSession.setActive(false)` are
+    /// synchronous on the main thread (2026-12-06 log: up to 118 ms, p50
+    /// 18 ms) and used to land inside the very first frames after the user
+    /// came back; a quick trip out and back again now keeps the ladder
+    /// running instead of a stop/start pair (104 restarts that day).
+    @ObservationIgnored private var keepAliveStopTask: Task<Void, Never>?
+    nonisolated static let keepAliveForegroundStopDelay: Duration = .seconds(2)
     /// While the app is backgrounded the ladder and the long poll stay up for
     /// the whole window (P3 常驻), so a turn that starts after the user leaves
     /// still reaches them. The loop reads the server's records directly.
@@ -1224,6 +1232,14 @@ final class AppState {
                 && (cachedServices?.phoneBridge.isFatalError ?? false) == false
             let keepAlive = notificationsKeepAlive || phoneBridgeKeepAlive
             cancelDashboardUpdates()
+            // A stop still pending from the last foreground: the ladder is
+            // still up, so `start()` below keeps it as is.
+            let pendingKeepAliveStop = keepAliveStopTask != nil
+            keepAliveStopTask?.cancel()
+            keepAliveStopTask = nil
+            if !keepAlive, pendingKeepAliveStop {
+                KeepAliveCoordinator.shared.stop()
+            }
             if keepAlive {
                 KeepAliveCoordinator.shared.start()
                 autoKeepAlive = true
@@ -1252,8 +1268,14 @@ final class AppState {
                 startForegroundNotificationCatchUp(services: services)
             }
             if autoKeepAlive {
-                KeepAliveCoordinator.shared.stop()
                 autoKeepAlive = false
+                keepAliveStopTask?.cancel()
+                keepAliveStopTask = Task { @MainActor [weak self] in
+                    try? await Task.sleep(for: Self.keepAliveForegroundStopDelay)
+                    guard !Task.isCancelled, let self, !self.isInBackground else { return }
+                    self.keepAliveStopTask = nil
+                    KeepAliveCoordinator.shared.stop()
+                }
             }
             cachedServices?.sessionRepository.resume()
             startDashboardUpdates()

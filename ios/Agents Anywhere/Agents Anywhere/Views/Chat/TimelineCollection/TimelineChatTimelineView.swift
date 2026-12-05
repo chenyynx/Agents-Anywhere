@@ -37,7 +37,6 @@ struct TimelineChatTimelineView: View, Equatable {
     /// Freezes the reveal while the app is not frontmost (the official frame
     /// source stops with the app), so a background return resumes instead of
     /// jumping to the end.
-    @Environment(\.scenePhase) private var scenePhase
     /// The drawer's motion: a stable reference. This body never reads its
     /// tracked properties (that re-ran it 2–8 times per drawer motion); the
     /// suspension leaf below observes it, and closures read the untracked
@@ -121,8 +120,12 @@ struct TimelineChatTimelineView: View, Equatable {
     /// The reveal advances only while the page is on screen and the app is
     /// frontmost; a hidden page or a backgrounded app freezes it and resumes
     /// from the same point (official: the display link stops with the app).
-    private var revealActive: Bool {
-        shellTabVisible && !shellTabTransitioning && scenePhase == .active
+    /// The page half of the reveal gate; the scene half is read by
+    /// `TimelineRevealSceneGate`, a zero-size leaf, so a phase change re-runs
+    /// that leaf instead of this body (2026-12-06 log: every return to the
+    /// foreground re-ran it twice through `@Environment(\.scenePhase)`).
+    private var revealPageActive: Bool {
+        shellTabVisible && !shellTabTransitioning
     }
     /// Hidden tab pages park their snapshot applies (the first presented
     /// snapshot must land regardless — the controller enforces that). The
@@ -251,7 +254,6 @@ struct TimelineChatTimelineView: View, Equatable {
             // Untracked read: counts a drawer flip only when something else
             // re-ran this body across it; drawer motion itself no longer does.
             ("drawer", drawerMotion?.untrackedBits ?? 0),
-            ("scene", scenePhase.hashValue),
             ("inset", Int(safeAreaInsets.bottom * 10) &+ Int(safeAreaInsets.top * 10) &* 31),
             ("type", Int(typography.body * 100)),
         ] })
@@ -354,8 +356,10 @@ struct TimelineChatTimelineView: View, Equatable {
             // Reveal progress (official `RevealDriver`): advance only while
             // this page is on screen, freeze while hidden or switching, and
             // resume from the frozen character count when the reader returns.
-            .onChange(of: revealActive, initial: true) { _, active in
-                bridge.setPageRevealVisible(active)
+            .background {
+                TimelineRevealSceneGate(pageActive: revealPageActive) { [bridge] active in
+                    bridge.setPageRevealVisible(active)
+                }
             }
             // Hidden pages park their snapshot applies so the backlog lands
             // in one coalesced apply after the switch settles, not inside the
@@ -1284,5 +1288,22 @@ final class TimelineBodyCauseProbe {
         counts.removeAll(keepingCapacity: true)
         passes = 0
         windowStart = now
+    }
+}
+
+/// Combines the page's reveal gate with the scene phase in a leaf, so the
+/// timeline page itself never depends on `scenePhase`.
+private struct TimelineRevealSceneGate: View {
+    let pageActive: Bool
+    let onChange: (Bool) -> Void
+    @Environment(\.scenePhase) private var scenePhase
+
+    var body: some View {
+        let active = pageActive && scenePhase == .active
+        Color.clear
+            .frame(width: 0, height: 0)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+            .onChange(of: active, initial: true) { _, value in onChange(value) }
     }
 }

@@ -108,6 +108,7 @@ struct AgentsAnywhereApp: App {
                         ClientDiagnosticsLog.shared.record(
                             kind: "app.background", dedupe: false)
                     } else if phase == .active {
+                        TabSwitchProbe.shared.beginForeground()
                         appState.setAppInBackground(false)
                         ClientDiagnosticsLog.shared.record(
                             kind: "app.foreground", dedupe: false)

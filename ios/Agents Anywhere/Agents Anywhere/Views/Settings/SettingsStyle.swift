@@ -1,5 +1,4 @@
 import SwiftUI
-import UIKit
 
 /// Geometry and chrome for the settings screens, measured from the official
 /// app's 3x screenshots (2026-11-11; re-measured 2026-12-06 on IMG_0185/
@@ -26,12 +25,10 @@ nonisolated enum SettingsStyle {
     /// Official row icons are drawn at their own artwork size, not fitted to
     /// one box: ink = viewBox × 1.5727 pt (globe / notification / lockShield
     /// 12.72 → 48 px, connectors 11.28 → 43 px, logout 11.16 → 43 px on
-    /// IMG_0185/0190), and they do not follow Dynamic Type.
+    /// IMG_0185/0190), and they do not follow Dynamic Type. Sizes come from
+    /// `SettingsIconMetrics` (the viewBox), never `UIImage.size`.
     static func rowIconSize(_ name: String) -> CGFloat {
-        guard let asset = AppSymbolAssets.names[name],
-              let image = UIImage(named: asset) else { return iconSize }
-        let side = max(image.size.width, image.size.height)
-        return side > 0 ? side * 1.5727 : iconSize
+        SettingsIconMetrics.side[name] ?? iconSize
     }
     /// Text sizes (IMG_0190): label glyph 33 px ⇒ 17 pt, value glyph 29-30 px
     /// ⇒ 15.5 pt, header 27 px ⇒ 15 pt, footnote 24 px ⇒ 13 pt.

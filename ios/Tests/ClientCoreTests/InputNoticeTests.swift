@@ -16,9 +16,9 @@ import Testing
     }
 
     @Test func thePriorityOrderMatchesTheRedesign() {
-        let order: [InputNoticeKind] = [.sessionFailure, .deviceOffline, .needsSignIn, .sendRejected,
-                                        .commandFailed, .rateLimited, .needsUpgrade, .unsavedWork,
-                                        .general, .notification]
+        let order: [InputNoticeKind] = [.sessionFailure, .networkOffline, .deviceOffline, .needsSignIn,
+                                        .sendRejected, .commandFailed, .rateLimited, .needsUpgrade,
+                                        .unsavedWork, .general, .notification]
         #expect(InputNoticeKind.allCases == order)
         #expect(order.map(\.rank) == order.map(\.rank).sorted())
     }

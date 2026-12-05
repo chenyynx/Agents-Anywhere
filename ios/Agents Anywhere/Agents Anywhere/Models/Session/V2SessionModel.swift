@@ -997,20 +997,27 @@ final class V2SessionModel: Identifiable {
             pending.update(!didSubmit || V2ClientFailure.isDefiniteWriteRejection(error) ? .rejected(failure) : .uncertain(failure))
             if pending.delivery == .confirmed { clearDraft(ifMatching: pending) }
             else {
+                let rejected: Bool
+                if case .rejected = pending.delivery { rejected = true } else { rejected = false }
                 let restoresDraft = draft.isEmpty && composer.attachments.isEmpty && !composer.isComposing
                 if restoresDraft {
                     draft = pending.content; composer.attachments = pending.attachments; draftAttachmentIDs = pending.attachmentIDs
                     pending.didRestoreDraft = true
                     draftRestoredFromPendingID = pending.id
-                    // The draft is now the single copy: leaving the failed
-                    // bubble in the timeline shows the same message twice
-                    // (pp 2026-12-05).
-                    pendingMessages.removeAll { $0.id == pending.id }
-                    if awaitingReplyID == pending.id { awaitingReplyID = nil }
+                    // Only a definite rejection never reached the server: the
+                    // draft is the single copy, so that bubble must leave the
+                    // timeline. An uncertain write (timeout) keeps its record:
+                    // it blocks an identical resend, a retry supersedes it, and
+                    // the echo may still confirm it (core's no-replay contract).
+                    if rejected {
+                        pendingMessages.removeAll { $0.id == pending.id }
+                    }
                 }
                 // The official restored-draft notice says the message came
-                // back, not the transport error (pp 2026-12-05).
-                self.failure = restoresDraft
+                // back, not the transport error (pp 2026-12-05). Only a
+                // definite rejection reached that state; a timeout may still
+                // land, so it keeps core's transport copy.
+                self.failure = restoresDraft && rejected
                     ? V2ClientFailure(kind: failure.kind,
                                       message: String(localized: "您的消息未能发送。消息内容已放回输入框中。"))
                     : failure
@@ -1438,10 +1445,6 @@ final class V2SessionModel: Identifiable {
         }
         pending.didRestoreDraft = true
         draftRestoredFromPendingID = pending.id
-        // The bubble's single copy is the composer draft now; the failed
-        // record must leave the timeline (pp 2026-12-05).
-        pendingMessages.removeAll { $0.id == pending.id }
-        if awaitingReplyID == pending.id { awaitingReplyID = nil }
         composer.isFocused = true
         repository?.draftDidChange(sessionID: id)
         return true

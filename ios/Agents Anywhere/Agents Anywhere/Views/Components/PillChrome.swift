@@ -8,14 +8,14 @@ import SwiftUI
 /// Values are the Diff pill's, moved here unchanged (notice redesign v1):
 /// 12 pt horizontal / 6 pt vertical padding around the label, a 33 pt
 /// minimum height (the official `CodePillLabel`: 6 pt padding around a
-/// 21 pt line box), `systemBackground` fill and a 1 px hairline. A caller
+/// 21 pt line box), `bg000` fill and a 1 px hairline. A caller
 /// may override the fill with a design token (the pending-send capsule uses
 /// the user-bubble fill).
 struct PillChrome: ViewModifier {
     /// The capsule's minimum height. The Diff pill keeps the official 33 pt;
     /// the toast measures ~44 pt in the official capture.
     var minHeight: CGFloat = 33
-    /// Nil keeps the official pill's `systemBackground`; the pending-send
+    /// Nil keeps the official pill's `bg000` surface; the pending-send
     /// status capsule passes the user-bubble fill from the design's token
     /// table so it reads as part of the waiting bubble above it.
     var fillOverride: Color? = nil
@@ -54,8 +54,15 @@ struct PillChrome: ViewModifier {
 
     /// The shared surface/hairline/shadow of the Diff pill and the floating
     /// notice card (pp 2026-12-05).
+    ///
+    /// Official `bg000` (`AppTheme.composerTileBackground`): light #FFFFFF,
+    /// dark #20201F. `systemBackground` matched in light mode but resolves
+    /// to pure #000000 on the non-elevated dark page, so our dark Diff pill
+    /// read as a black hole. The official dark capsule samples #202020 in
+    /// the user's capture IMG_0175 (「已复制消息」 toast, 2026-12-06) over the
+    /// #151515 page; ours sampled #000000 in IMG_0176.
     static func surfaceFill(_ scheme: ColorScheme) -> Color {
-        Color(uiColor: .systemBackground)
+        AppTheme.composerTileBackground(scheme)
     }
 
     /// The official white pill's hairline measures #BBBBBB (186,186,186) in a

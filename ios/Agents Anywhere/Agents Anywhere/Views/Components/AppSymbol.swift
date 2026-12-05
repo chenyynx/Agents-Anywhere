@@ -28,9 +28,22 @@ struct AppSymbol: View {
         else { Image("aa-CircleHelp") }
     }
 
+    /// Ink share of the frame for artwork whose mapping moved to a tighter
+    /// viewBox. `stop.fill` was Lucide `aa-SquareFilled` (an 18-unit square in
+    /// a 24 viewBox: ink = 0.75 of the frame) until 087c4a03 (2026-12-05)
+    /// mapped it to `anthropicon.stopFilled`, whose square fills its whole
+    /// 9.52 viewBox. Every caller's size was tuned on the Lucide ink (the
+    /// composer's 18 → 13.5 pt square, a8229752), so the new artwork draws at
+    /// the old ink inside the same frame: no caller's layout moves.
+    private static let inkScale: [String: CGFloat] = ["stop.fill": 0.75]
+
     var body: some View {
         let side = fixedSize ?? size
-        return image.resizable().scaledToFit().frame(width: side, height: side).accessibilityHidden(true)
+        let ink = side * (Self.inkScale[name] ?? 1)
+        return image.resizable().scaledToFit()
+            .frame(width: ink, height: ink)
+            .frame(width: side, height: side)
+            .accessibilityHidden(true)
     }
 
     func resizable() -> Image { image.resizable() }

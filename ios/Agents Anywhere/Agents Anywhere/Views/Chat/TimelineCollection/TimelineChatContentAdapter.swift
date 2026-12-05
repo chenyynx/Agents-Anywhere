@@ -330,12 +330,22 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
     /// after it in the layout's prepare loop, so this is the column the
     /// estimate must use without threading a width through the provider.
     private var lastWidth: CGFloat = 0
-    /// Reuses the chat profile's units across stream ticks.
-    private var chatGroupingCache = TimelineChatGroupingCache()
+    /// Reuses the chat profile's units across stream ticks — and, through
+    /// `TimelineChatGroupingCacheStore`, across adapters: a reopened session
+    /// starts from the cache its previous adapter left behind. Always read
+    /// through `ownedGroupingLease()`, which drops a lease another adapter
+    /// for the same session has taken over.
+    private var groupingLease: TimelineChatGroupingCacheLease?
+    /// The lease arrived with a previous adapter's input; the first refresh
+    /// with rows reports `seeded` on `timeline.reload.cost`.
+    private var groupingSeedPending = false
     /// The frozen prefix of the presented window: rows whose object and
     /// snapshot version are unchanged since the previous refresh. Updated
-    /// exactly when `chatGroupingCache` is called, so its count always
-    /// describes the cache's previous input.
+    /// on every steps refresh; the grouping cache is called on every one with
+    /// rows, and a refresh without rows leaves the tracker empty, so the
+    /// count it returns never promises more than the cache's previous input
+    /// (a lease that changed hands ignores the hint: its new cache has no
+    /// input, or the new owner's tracker starts empty).
     private var rowPrefixTracker = TimelineRowPrefixTracker()
     /// Row id → row, first occurrence wins; kept across refreshes and
     /// patched from the frozen prefix (`refreshRowIndex`).
@@ -681,8 +691,30 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
         heightMemo = TimelineAdapterHeightMemo.memo(for: model.session.id)
         typography = Self.currentTypography()
         codeTypography = Self.currentTypography(scale: CodePageTheme.markdownScale)
+        // Only the steps profile groups with the cache. A Code-mode adapter
+        // for the same session must not take the lease away from a steps
+        // adapter (it would force that one onto a private cache for nothing).
+        if renderMode == .steps, TimelineChatGroupingCacheStore.enabled {
+            TimelineChatGroupingCacheMemoryPressure.installIfNeeded()
+            let lease = TimelineChatGroupingCacheStore.shared.checkout(
+                sessionID: model.session.id, owner: self)
+            groupingLease = lease
+            groupingSeedPending = lease.cache.hasPriorInput
+        }
         refresh()
         needsRefresh = false
+    }
+
+    /// This adapter's grouping cache. A lease the store handed to a newer
+    /// adapter for the same session is no longer ours: continue on a private
+    /// cache, which regroups once (its empty state ignores the frozen-prefix
+    /// hint and advertises no reusable units).
+    private func ownedGroupingLease() -> TimelineChatGroupingCacheLease {
+        if let lease = groupingLease, lease.isOwned(by: self) { return lease }
+        let lease = TimelineChatGroupingCacheLease(owner: self)
+        groupingLease = lease
+        groupingSeedPending = false
+        return lease
     }
 
     var measurer: TimelineHostingHeightMeasurer {
@@ -2344,6 +2376,10 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
         defer { isRefreshing = false }
         var stageClock = RefreshStageClock()
         var frozenRowCount = -1
+        /// `reusableUnitCount` of this refresh's grouping-cache call; 0 when
+        /// the cache was not called. Read once, right after the call.
+        var cacheReusableUnits = 0
+        var seededReuse: Int?
         controller?.diagnosticSessionID = model.session.id
 #if AA_TIMELINE_PROBE
         let probeRefreshStart = CACurrentMediaTime()
@@ -2426,18 +2462,38 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
             let timelineRows = presentedRows.map(\.snapshot)
             let frozenRows = rowPrefixTracker.update(presentedRows)
             frozenRowCount = frozenRows
-            // Step-group ids stay stable when history paging prepends older
-            // steps to a group that straddled the page edge. The map lives in
-            // the per-session memo, not this adapter: the saved scroll anchor
-            // (`g:<id>`) and cached heights outlive a view rebuild (tab
-            // switch), and a fresh map would rename the group back.
-            chatUnits = heightMemo.groupIdentity.stabilize(chatGroupingCache.units(
-                items: timelineRows,
-                profile: profile,
-                interactionTargets: interactionTargets,
-                standaloneTargets: standaloneTargets,
-                cwd: model.session.metadata?.cwd,
-                frozenPrefix: frozenRows))
+            if timelineRows.isEmpty {
+                // An empty window groups to nothing. Skip the cache and the
+                // identity pass: a cached open builds its adapter before the
+                // presentation has published (b2036: `r.rows 0` reload, then
+                // the 3,000-row build in the same turn), and feeding them the
+                // empty input would wipe the previous adapter's grouping and
+                // the carried step-group ids the reopen is about to reuse.
+                // The tracker was just emptied, so the next call promises no
+                // frozen prefix and the cache compares the whole window.
+                chatUnits = []
+                cacheReusableUnits = 0
+            } else {
+                let lease = ownedGroupingLease()
+                // Step-group ids stay stable when history paging prepends
+                // older steps to a group that straddled the page edge. The
+                // map lives in the per-session memo, not this adapter: the
+                // saved scroll anchor (`g:<id>`) and cached heights outlive a
+                // view rebuild (tab switch), and a fresh map would rename the
+                // group back.
+                chatUnits = heightMemo.groupIdentity.stabilize(lease.cache.units(
+                    items: timelineRows,
+                    profile: profile,
+                    interactionTargets: interactionTargets,
+                    standaloneTargets: standaloneTargets,
+                    cwd: model.session.metadata?.cwd,
+                    frozenPrefix: frozenRows))
+                cacheReusableUnits = lease.cache.reusableUnitCount
+                if groupingSeedPending {
+                    groupingSeedPending = false
+                    seededReuse = cacheReusableUnits
+                }
+            }
             stageClock.mark("groupMs")
             let carried = heightMemo.groupIdentity.lastCarriedCount
             if carried != lastLoggedCarriedCount {
@@ -2700,7 +2756,7 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
             // refresh's values instead of re-projecting their rows. The three
             // arrays all come from the same cache call; the min is only a
             // bounds guard so no future path can index past either.
-            let reusableUnits = min(chatGroupingCache.reusableUnitCount,
+            let reusableUnits = min(cacheReusableUnits,
                                     lastChatUnits.count,
                                     lastChatBuilds.count,
                                     chatUnits.count)
@@ -3335,7 +3391,12 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
         // cache exists to avoid).
         // Shared across remounts: an empty or partial first refresh must
         // not wipe it, so prune only once it outgrows the live window.
-        if heightMemo.heightRevision.count > max(400, groupsByID.count * 2) {
+        // An empty window is never a reason: a cached open's first refresh
+        // runs before the presentation publishes (b2036, `r.rows 0`), and with
+        // more than 400 memo entries the bound alone (`max(400, 0)`) cleared
+        // every row's revision the reopen was about to reuse.
+        if !model.timeline.rows.isEmpty,
+           heightMemo.heightRevision.count > max(400, groupsByID.count * 2) {
             heightMemo.heightRevision = heightMemo.heightRevision.filter { key, _ in
                 guard key.hasPrefix("g:") else { return false }
                 return groupsByID[String(key.dropFirst(2))] != nil
@@ -3531,8 +3592,12 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
         cost["rows"] = String(model.timeline.rows.count)
         if frozenRowCount >= 0 { cost["frozen"] = String(frozenRowCount) }
         cost["regroupUnits"] = renderMode == .steps
-            ? String(chatUnits.count - min(chatGroupingCache.reusableUnitCount, chatUnits.count))
+            ? String(chatUnits.count - min(cacheReusableUnits, chatUnits.count))
             : "-"
+        // First refresh with rows on a cache a previous adapter left: how
+        // many units the reopen took over (all of them when the window is
+        // unchanged).
+        if let seededReuse { cost["seeded"] = String(seededReuse) }
         lastRefreshCost = cost
     }
 
@@ -4576,6 +4641,24 @@ final class TimelineAdapterHeightMemo {
             MainActor.assumeIsolated {
                 bySession.removeAll()
                 order.removeAll()
+            }
+        }
+    }
+}
+
+/// Empties `TimelineChatGroupingCacheStore` on a memory warning; adapters
+/// that hold a lease keep theirs.
+@MainActor
+enum TimelineChatGroupingCacheMemoryPressure {
+    private static var observer: NSObjectProtocol?
+
+    static func installIfNeeded() {
+        guard observer == nil else { return }
+        observer = NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification,
+            object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated {
+                TimelineChatGroupingCacheStore.shared.removeAll()
             }
         }
     }

@@ -99,6 +99,13 @@ nonisolated struct TimelineChatGroupingCache {
     /// Diagnostics and tests only.
     private(set) var lastFrozenRows = 0
 
+    /// Whether a previous call fed this cache. A cache handed to a new
+    /// adapter (`TimelineChatGroupingCacheStore`) is "seeded" when true.
+    var hasPriorInput: Bool { hasInput }
+
+    /// Row count of the previous call's input (diagnostics and tests).
+    var priorRowCount: Int { rows.count }
+
     /// - Parameter frozenPrefix: the caller's promise that
     ///   `items[0..<frozenPrefix]` is exactly the previous call's
     ///   `items[0..<frozenPrefix]` (same values, same order). The adapter

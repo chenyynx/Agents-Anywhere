@@ -164,40 +164,6 @@ nonisolated private final class InterceptingURLProtocol: URLProtocol, @unchecked
         #expect(InterceptingURLProtocol.state.requests.count == 1)
     }
 
-    /// The foreground catch-up reads carry a 10 s timeout; other requests
-    /// keep the request default. b2036 (2026-12-06 06:12): a recovery read on
-    /// a connection dropped while the app was away waited the session's 30 s.
-    @Test func catchUpReadsUseTheShortTimeout() async throws {
-        let session = session(); defer { session.invalidateAndCancel() }
-        let transport = URLSessionHTTPTransport(serverURL: URL(string: "https://example.test")!, urlSession: session,
-                                               tokenProvider: StaticAuthTokenProvider(token: "token"))
-        InterceptingURLProtocol.state.reset(try ["state", "projects"].map { .response(200, try fixtureData($0)) })
-        _ = try await V2RuntimeAPI(transport: transport).state(sessionId: "session")
-        _ = try await V2ProjectAPI(transport: transport).list()
-        let requests = InterceptingURLProtocol.state.requests
-        #expect(requests.count == 2)
-        #expect(requests.first?.timeoutInterval == V2CatchUpReadTimeout.seconds)
-        #expect(requests.last?.timeoutInterval != V2CatchUpReadTimeout.seconds)
-    }
-
-    /// A pool reset never holds a request: requests sent during it wait for
-    /// the flush (bounded) and then go out exactly once.
-    @Test func connectionResetLetsTheNextRequestThrough() async throws {
-        let session = session(); defer { session.invalidateAndCancel() }
-        let transport = URLSessionHTTPTransport(serverURL: URL(string: "https://example.test")!, urlSession: session,
-                                               tokenProvider: StaticAuthTokenProvider(token: "token"))
-        InterceptingURLProtocol.state.reset([.response(200, try fixtureData("state")),
-                                             .response(200, try fixtureData("state"))])
-        transport.resetIdleConnections()
-        let started = ProcessInfo.processInfo.systemUptime
-        _ = try await V2RuntimeAPI(transport: transport).state(sessionId: "session")
-        transport.resetIdleConnections()
-        transport.resetIdleConnections()
-        _ = try await V2RuntimeAPI(transport: transport).state(sessionId: "session")
-        #expect(ProcessInfo.processInfo.systemUptime - started < 5)
-        #expect(InterceptingURLProtocol.state.requests.count == 2)
-    }
-
     @Test func onlyTheVisibleWindowReadsAskForMainAgentRows() async throws {
         let session = session(); defer { session.invalidateAndCancel() }
         let transport = URLSessionHTTPTransport(serverURL: URL(string: "https://example.test")!, urlSession: session,

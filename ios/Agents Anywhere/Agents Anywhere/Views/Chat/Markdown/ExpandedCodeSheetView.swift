@@ -22,7 +22,6 @@ struct ExpandedCodeSheetView: View {
     @AppStorage("aa.codeSheet.wrapsLines") private var wrapsLines = false
     @AppStorage("aa.codeSheet.showsLineNumbers") private var showsLineNumbers = true
 
-    @State private var menuOpen = false
     @State private var copied = false
     @State private var copyTick = 0
 
@@ -46,9 +45,6 @@ struct ExpandedCodeSheetView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(ChatPalette.codeSheetBackground.color)
-        .overlay(alignment: .topTrailing) {
-            if menuOpen { menuLayer }
-        }
         .sensoryFeedback(.selection, trigger: copyTick)
         .task(id: copyTick) {
             guard copyTick > 0 else { return }
@@ -89,69 +85,46 @@ struct ExpandedCodeSheetView: View {
     }
 
     private var actionCapsule: some View {
-        GlassActionCapsule {
-            Button(action: copyCode) {
-                AnthropiconArtwork(
-                    copied ? "anthropicon.check" : "anthropicon.copy",
-                    side: copied ? 15 : 18)
-                    .foregroundStyle(ChatPalette.codeSheetInk.color)
-                    .frame(width: 49.5, height: 44)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(copied
-                ? String(localized: "已复制")
-                : String(localized: "复制代码"))
-        } trailing: {
-            Button(action: toggleMenu) {
+        ZStack(alignment: .trailing) {
+            GlassActionCapsule {
+                Button(action: copyCode) {
+                    AnthropiconArtwork(
+                        copied ? "anthropicon.check" : "anthropicon.copy",
+                        side: copied ? 15 : 18)
+                        .foregroundStyle(ChatPalette.codeSheetInk.color)
+                        .frame(width: 49.5, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(copied
+                    ? String(localized: "已复制")
+                    : String(localized: "复制代码"))
+            } trailing: {
                 AnthropiconArtwork("anthropicon.dotsHorizontal", side: 18)
                     .foregroundStyle(ChatPalette.codeSheetInk.color)
                     .frame(width: 49.5, height: 44)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+
+            // The system Menu is the official overflow menu (system
+            // checkmarks, glass panel and pop animation). Per the 2026-11-18
+            // glass/Menu lesson it must stay *outside* the capsule's
+            // glassEffect subtree; the transparent label is the hit target
+            // over the visible ellipsis, so presenting the menu never
+            // captures and flattens the glass.
+            Menu {
+                Toggle(isOn: $wrapsLines) { Text("自动换行") }
+                Toggle(isOn: $showsLineNumbers) { Text("行号") }
+            } label: {
+                Color.clear
+                    .frame(width: 49.5, height: 44)
                     .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .menuOrder(.fixed)
             .accessibilityLabel(String(localized: "更多"))
         }
-    }
-
-    // MARK: Overflow menu
-
-    private var menuLayer: some View {
-        ZStack(alignment: .topTrailing) {
-            Color.black.opacity(0.001)
-                .ignoresSafeArea()
-                .onTapGesture(perform: dismissMenu)
-
-            menuPanel
-                .padding(.top, 16)
-                .padding(.trailing, 16)
-                .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .topTrailing)))
-        }
-    }
-
-    private var menuPanel: some View {
-        CheckableGlassMenu(items: [
-            CheckableGlassMenuItem(title: String(localized: "自动换行"), isOn: wrapsLines) {
-                wrapsLines.toggle()
-                dismissMenu()
-            },
-            CheckableGlassMenuItem(title: String(localized: "行号"), isOn: showsLineNumbers) {
-                showsLineNumbers.toggle()
-                dismissMenu()
-            },
-        ])
-    }
-
-    private func toggleMenu() {
-        withAnimation(.snappy(duration: 0.16)) {
-            menuOpen.toggle()
-        }
-    }
-
-    private func dismissMenu() {
-        withAnimation(.snappy(duration: 0.16)) {
-            menuOpen = false
-        }
+        .frame(width: 99, height: 44)
     }
 
     // MARK: Actions

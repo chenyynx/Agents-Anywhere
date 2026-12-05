@@ -238,7 +238,6 @@ struct ChatShellView: View {
     private func sidebarContent(safeAreaInsets: EdgeInsets) -> some View {
         let services = appState.nativeChatServices
         return ChatSidebarView(
-            appState: appState,
             agentSetup: services?.agentSetup,
             safeAreaInsets: safeAreaInsets,
             library: appState.activeDashboardLibrary,
@@ -283,7 +282,7 @@ struct ChatShellView: View {
                     Group {
                         if let services = appState.nativeChatServices {
                             DevicePageHost(
-                                appState: appState, library: appState.activeDashboardLibrary,
+                                library: appState.activeDashboardLibrary,
                                 connectorId: panes.chatDevice ?? defaultDeviceID,
                                 showsMenuButton: true,
                                 onMenu: toggleSidebar,
@@ -313,7 +312,7 @@ struct ChatShellView: View {
                             switch route {
                             case let .session(id):
                                 SessionPageHost(
-                                    appState: appState, services: services, chatPane: chatPane,
+                                    services: services, chatPane: chatPane,
                                     library: appState.activeDashboardLibrary, sessionID: id,
                                     paneRole: .chat, showsMenuButton: false,
                                     onMenu: toggleSidebar,
@@ -322,7 +321,7 @@ struct ChatShellView: View {
                                     })
                             case .newSession:
                                 NewSessionPageHost(
-                                    appState: appState, services: services,
+                                    services: services,
                                     library: appState.activeDashboardLibrary,
                                     onMenu: toggleSidebar, showsMenuButton: false,
                                     onOpenDevice: openDevice,
@@ -346,7 +345,7 @@ struct ChatShellView: View {
                         case let .session(id):
                             if let services = appState.nativeChatServices {
                                 SessionPageHost(
-                                    appState: appState, services: services, chatPane: chatPane,
+                                    services: services, chatPane: chatPane,
                                     library: appState.activeDashboardLibrary, sessionID: id,
                                     paneRole: .chat, showsMenuButton: true,
                                     onMenu: toggleSidebar,
@@ -359,7 +358,7 @@ struct ChatShellView: View {
                         case .newSession:
                             if let services = appState.nativeChatServices {
                                 NewSessionPageHost(
-                                    appState: appState, services: services,
+                                    services: services,
                                     library: appState.activeDashboardLibrary,
                                     onMenu: toggleSidebar, onOpenDevice: openDevice,
                                     onCreated: { session in
@@ -400,7 +399,7 @@ struct ChatShellView: View {
     @ViewBuilder private var mainContent: some View {
         if case let .device(connectorId) = selection {
             DevicePageHost(
-                appState: appState, library: appState.activeDashboardLibrary,
+                library: appState.activeDashboardLibrary,
                 connectorId: connectorId, showsMenuButton: true,
                 onMenu: toggleSidebar, onOpenDevice: openDevice,
                 onCopyDeviceId: copyDeviceId, onOpenSession: openSession,
@@ -419,14 +418,14 @@ struct ChatShellView: View {
         } else if let services = appState.nativeChatServices {
             if case let .session(id) = selection {
                 SessionPageHost(
-                    appState: appState, services: services, chatPane: chatPane,
+                    services: services, chatPane: chatPane,
                     library: appState.activeDashboardLibrary, sessionID: id,
                     paneRole: .chat, showsMenuButton: true,
                     onMenu: toggleSidebar,
                     onTogglePinned: { pinned in setSessionPinned(id, pinned: pinned) })
             } else {
                 NewSessionPageHost(
-                    appState: appState, services: services,
+                    services: services,
                     library: appState.activeDashboardLibrary,
                     onMenu: toggleSidebar, onOpenDevice: openDevice,
                     onCreated: { session in

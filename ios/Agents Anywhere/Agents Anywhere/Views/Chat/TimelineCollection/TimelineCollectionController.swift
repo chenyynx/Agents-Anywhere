@@ -2425,6 +2425,16 @@ final class TimelineCollectionController: UIViewController {
 
     /// No legitimate timeline row is shorter than a text line. A value below
     /// this is the hosting probe or a pre-parse stack spacing, never a row.
+    ///
+    /// 8 is only the last resort, not the gate: the two pre-apply paths that
+    /// write a `.measured` tier (`measureSynchronously`'s document and
+    /// offscreen passes) pass `plausibleFloor(for:)` as their minimum, the
+    /// same floor the visible-cell fit uses, because a row whose content has
+    /// not laid out yet answers with its stack spacing — 10 pt on b2039
+    /// (2026-12-06 07:29:39, six rows drawn into a 10 pt frame). Written as a
+    /// measurement that value is self-locking: `set(.measured)` records the
+    /// width, `resolvedHeight` returns the measured tier first, and
+    /// `preferredLayoutAttributesFitting` then refuses to fit the cell again.
     private static let minimumPlausibleHeight: CGFloat = 8
     private static let pendingMeasurementAttempts = 6
     private static let pendingMeasurementInterval = Duration.milliseconds(150)
@@ -2463,6 +2473,29 @@ final class TimelineCollectionController: UIViewController {
     private func plausibleFloor(for item: TimelineListItem) -> CGFloat {
         guard let content else { return Self.minimumPlausibleHeight }
         return max(Self.minimumPlausibleHeight, content.estimateKind(for: item).height * 0.2)
+    }
+
+    /// A pre-apply measurement was refused by the row's floor, so the estimate
+    /// stands until the visible cell fits. One line per refusal, throttled by
+    /// the log's own dedupe: b2039 (2026-12-06 07:29:39) named six rows drawn
+    /// into a 10 pt frame but not which pass wrote that height, and this says
+    /// it. `path` is `document` or `offscreen`.
+    private func notePreApplyHeightRejected(item: TimelineListItem, raw: CGFloat,
+                                            floor: CGFloat, path: String) {
+        notePreApplyHeightRejected(itemID: item.itemID, raw: raw, floor: floor, path: path)
+    }
+
+    private func notePreApplyHeightRejected(itemID: String, raw: CGFloat,
+                                            floor: CGFloat, path: String) {
+        guard ClientDiagnosticsLog.shared.isEnabled else { return }
+        ClientDiagnosticsLog.shared.record(
+            kind: "timeline.measure.rejected",
+            sessionID: diagnosticSessionID,
+            detail: ["item": itemID,
+                     "path": path,
+                     "raw": String(format: "%.1f", raw),
+                     "floor": String(format: "%.1f", floor)],
+            dedupe: false)
     }
 
     private func measureSynchronously(_ items: [TimelineListItem], width: CGFloat) {
@@ -2598,7 +2631,17 @@ final class TimelineCollectionController: UIViewController {
             let raw = AssistantMarkdownTextLayout.measure(
                 document, width: width, displayScale: traitCollection.displayScale)
                 + footerHeight
-            guard let height = validatedHeight(raw) else { continue }
+            // A document whose blocks have not laid out yet measures to its
+            // stack spacing, not to a row. `validatedHeight` alone accepted
+            // 10 pt (b2039: six rows drawn into a 10 pt frame, self-locking
+            // through the measured tier); the row's own floor rejects it and
+            // the estimate stands until the visible cell fits.
+            let floor = plausibleFloor(for: item)
+            guard let height = validatedHeight(raw, minimum: floor) else {
+                notePreApplyHeightRejected(item: item, raw: raw, floor: floor,
+                                           path: "document")
+                continue
+            }
             layout.heights.set(height, for: key, tier: .measured)
             documentHeights[item.itemID] = height
         }
@@ -2628,13 +2671,29 @@ final class TimelineCollectionController: UIViewController {
         }
         guard !requests.isEmpty else { return }
         let plan = measurementPipeline.plan(requests)
+        // Built one by one: `Dictionary(uniqueKeysWithValues:)` traps on a
+        // duplicate key, and a window with a repeated item id must not crash
+        // the measurement pass.
+        var floors: [String: CGFloat] = [:]
+        floors.reserveCapacity(items.count)
+        for item in items { floors[item.itemID] = plausibleFloor(for: item) }
         for request in plan.measureBeforeApply {
             // Async Markdown answers an offscreen pass with its pre-parse
-            // stack spacing (measured 2.0pt for a 1471pt group). Never write
+            // stack spacing (measured 2.0pt for 1471pt of content). Never write
             // that as a row height; the estimate stands until the visible
-            // cell reports its real fitting height.
-            guard let raw = measurer.measure(itemID: request.itemID, width: width),
-                  let height = validatedHeight(raw) else { continue }
+            // cell reports its real fitting height. The measurer's own guard
+            // only rejects `<= 1` (TimelineHostingHeightMeasurer.measure), so
+            // the row's floor is what keeps a spacing answer out of the
+            // measured tier, which self-locks once written.
+            let floor = floors[request.itemID] ?? Self.minimumPlausibleHeight
+            guard let raw = measurer.measure(itemID: request.itemID, width: width) else {
+                continue
+            }
+            guard let height = validatedHeight(raw, minimum: floor) else {
+                notePreApplyHeightRejected(itemID: request.itemID, raw: raw,
+                                           floor: floor, path: "offscreen")
+                continue
+            }
             layout.heights.set(height, for: request.key, tier: .measured)
         }
     }

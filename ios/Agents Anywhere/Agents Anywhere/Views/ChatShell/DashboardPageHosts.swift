@@ -10,7 +10,12 @@ import SwiftUI
 /// that shows the list.
 
 struct SessionPageHost: View {
-    let appState: AppState
+    /// Read here, not passed in by the shell: the shell constructing this
+    /// host with its own `appState` subscribed `ChatShellView` (and the
+    /// drawer and tab pages under it) to every property this body touches,
+    /// because SwiftUI records the dependency on the view that *reads* the
+    /// observable. The page's own body now owns that subscription.
+    @Environment(AppState.self) private var appState
     let services: V2ClientServices
     let chatPane: ChatPaneStore
     let library: DashboardLibrary?
@@ -41,7 +46,12 @@ struct SessionPageHost: View {
 }
 
 struct NewSessionPageHost: View {
-    let appState: AppState
+    /// Read here, not passed in by the shell: the shell constructing this
+    /// host with its own `appState` subscribed `ChatShellView` (and the
+    /// drawer and tab pages under it) to every property this body touches,
+    /// because SwiftUI records the dependency on the view that *reads* the
+    /// observable. The page's own body now owns that subscription.
+    @Environment(AppState.self) private var appState
     let services: V2ClientServices
     let library: DashboardLibrary?
     let onMenu: () -> Void
@@ -70,7 +80,16 @@ struct NewSessionPageHost: View {
 }
 
 struct DevicePageHost: View {
-    let appState: AppState
+    /// Read here, not passed in by the shell: the shell constructing this
+    /// host with its own `appState` subscribed `ChatShellView` (and the
+    /// drawer and tab pages under it) to every property this body touches,
+    /// because SwiftUI records the dependency on the view that *reads* the
+    /// observable. `isDashboardLoading` flips on each return to the
+    /// foreground, so every return rebuilt the shell once (b2039 log,
+    /// 2026-12-06: `body.changes` showed `ChatShellView:
+    /// \AppState.isDashboardLoading changed.` in 8 of 11 returns). The
+    /// page's own body now owns that subscription.
+    @Environment(AppState.self) private var appState
     let library: DashboardLibrary?
     /// nil opens the tab root: the first online device, else the first device.
     let connectorId: V2ConnectorID?

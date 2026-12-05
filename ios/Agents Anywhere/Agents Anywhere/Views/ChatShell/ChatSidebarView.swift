@@ -2,11 +2,16 @@ import QuartzCore
 import SwiftUI
 
 struct ChatSidebarView: View {
-    /// Passed as plain values: the sidebar must not re-evaluate for every
-    /// published AppState change. The session lists are read here instead of
-    /// being passed down, so a dashboard snapshot re-evaluates the sidebar —
-    /// not the shell root that owns this view.
-    let appState: AppState
+    /// Read here, not passed in by the shell: the shell constructing this
+    /// sidebar with its own `appState` subscribed `ChatShellView` (and the
+    /// drawer and tab pages under it) to every property this body touches,
+    /// because SwiftUI records the dependency on the view that *reads* the
+    /// observable. `isDashboardLoading` flips on each return to the
+    /// foreground, so every return rebuilt the shell once (b2039 log,
+    /// 2026-12-06: `body.changes` showed `ChatShellView:
+    /// \AppState.isDashboardLoading changed.` in 8 of 11 returns). The
+    /// sidebar's own body now owns that subscription.
+    @Environment(AppState.self) private var appState
     let agentSetup: AgentSetupCoordinator?
     let safeAreaInsets: EdgeInsets
     /// The local-database dashboard source; nil falls back to the legacy

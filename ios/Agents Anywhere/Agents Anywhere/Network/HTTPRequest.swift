@@ -34,19 +34,27 @@ nonisolated struct HTTPRequest<Body: Encodable, Response: Decodable> {
     let queryItems: [URLQueryItem]
     let body: Body?
     let requiresAuth: Bool
+    /// Per-request timeout (`URLRequest.timeoutInterval`); nil keeps the
+    /// session's 30 s. The foreground catch-up reads use a short one: a read
+    /// that landed on a connection the network silently dropped while the app
+    /// was away waited the full 30 s before its retry (b2036 device log
+    /// 2026-12-06 06:12: `timeline.recovery durationMs=32140`, 10 events).
+    let timeout: TimeInterval?
 
     init(
         method: HTTPMethod,
         path: String,
         queryItems: [URLQueryItem] = [],
         body: Body? = nil,
-        requiresAuth: Bool = true
+        requiresAuth: Bool = true,
+        timeout: TimeInterval? = nil
     ) {
         self.method = method
         self.path = path
         self.queryItems = queryItems
         self.body = body
         self.requiresAuth = requiresAuth
+        self.timeout = timeout
     }
 }
 
@@ -55,12 +63,14 @@ nonisolated extension HTTPRequest where Body == EmptyRequestBody {
         method: HTTPMethod,
         path: String,
         queryItems: [URLQueryItem] = [],
-        requiresAuth: Bool = true
+        requiresAuth: Bool = true,
+        timeout: TimeInterval? = nil
     ) {
         self.method = method
         self.path = path
         self.queryItems = queryItems
         self.body = nil
         self.requiresAuth = requiresAuth
+        self.timeout = timeout
     }
 }

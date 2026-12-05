@@ -44,7 +44,8 @@ nonisolated struct V2RealtimeAPI: V2RealtimeAPIProtocol {
         let request = HTTPRequest<V2WebSocketTicketRequest, V2WebSocketTicket>(
             method: .post,
             path: "/ws-ticket",
-            body: body
+            body: body,
+            timeout: V2CatchUpReadTimeout.seconds
         )
         return try await transport.send(request)
     }
@@ -53,7 +54,8 @@ nonisolated struct V2RealtimeAPI: V2RealtimeAPIProtocol {
         let request = HTTPRequest<EmptyRequestBody, V2EventRecoveryResponse>(
             method: .get,
             path: "/sessions/\(sessionId.v2URLPathComponentEncoded)/events",
-            queryItems: [URLQueryItem(name: "after", value: cursor)]
+            queryItems: [URLQueryItem(name: "after", value: cursor)],
+            timeout: V2CatchUpReadTimeout.seconds
         )
         return try await transport.send(request)
     }
@@ -202,4 +204,12 @@ nonisolated private struct V2SocketFrame<Value: Decodable>: Decodable {
             value = try Value(from: decoder)
         }
     }
+}
+
+/// The catch-up reads (event recovery, runtime state, capabilities, notices,
+/// socket ticket) answer in well under a second on a healthy connection
+/// (b2036 log: 150–900 ms). Ten seconds bounds a read stuck on a dead pooled
+/// connection; the transport's retry then runs on a fresh one.
+nonisolated enum V2CatchUpReadTimeout {
+    static let seconds: TimeInterval = 10
 }

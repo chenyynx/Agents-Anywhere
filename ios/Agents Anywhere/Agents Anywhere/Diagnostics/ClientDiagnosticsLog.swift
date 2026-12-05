@@ -84,6 +84,7 @@ nonisolated final class ClientDiagnosticsLog: @unchecked Sendable {
     /// is never silently downgraded to informational.
     static let infoKinds: Set<String> = [
         "app.launch", "app.foreground", "app.background", "build.changed",
+        "net.pool.reset",
         "app.hang.armed", "app.hang.recovered",
         "log.burst",
         "diagnostics.enabled", "diagnostics.disabled",

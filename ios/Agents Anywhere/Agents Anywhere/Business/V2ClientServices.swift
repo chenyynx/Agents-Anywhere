@@ -3,6 +3,10 @@ import Foundation
 @MainActor
 final class V2ClientServices {
     private let api: V2APIClient
+
+    /// The app is back after a long background stay: pooled connections may
+    /// be dead without the socket knowing. Called before the catch-up starts.
+    func resetIdleConnections() { api.resetIdleConnections() }
     let connectivity = V2ConnectivityMonitor()
     var onCreationBound: ((String, String) -> Void)?
     var onSelectPage: ((ChatShellSelection) -> Void)?

@@ -14,6 +14,8 @@ nonisolated struct URLSessionHTTPTransport: HTTPTransport {
     private let decoder: JSONDecoder
     private let retryPolicy: HTTPReadRetryPolicy
     private let sleep: (Duration) async throws -> Void
+    /// Shared by every copy of this transport (it is a struct).
+    private let connectionReset: HTTPConnectionReset
 
     init(
         serverURL: URL,
@@ -31,10 +33,21 @@ nonisolated struct URLSessionHTTPTransport: HTTPTransport {
         self.decoder = decoder
         self.retryPolicy = retryPolicy
         self.sleep = sleep
+        connectionReset = HTTPConnectionReset(urlSession: urlSession)
+    }
+
+    /// Retire every idle pooled connection: the next request opens a fresh
+    /// TCP/TLS connection. Requests sent after this call wait for it (bounded
+    /// to one second). Called when the app returns from a long background
+    /// stay, where a pooled connection may have been dropped by the network
+    /// without a FIN and would swallow the first read until its timeout.
+    func resetIdleConnections() {
+        connectionReset.reset()
     }
 
     /// Performs network I/O, injects auth when requested, and decodes the response body.
     func send<Body: Encodable, Response: Decodable>(_ request: HTTPRequest<Body, Response>) async throws -> Response {
+        await connectionReset.waitIfResetting()
         let urlRequest = try await makeURLRequest(request)
         var attempt = 0
         while true {
@@ -200,6 +213,7 @@ nonisolated struct URLSessionHTTPTransport: HTTPTransport {
 
         var urlRequest = URLRequest(url: url)
         urlRequest.httpMethod = request.method.rawValue
+        if let timeout = request.timeout { urlRequest.timeoutInterval = timeout }
         urlRequest.setValue("application/json", forHTTPHeaderField: "Accept")
         if request.requiresAuth {
             guard let token = try await tokenProvider.accessToken(), !token.isEmpty else {
@@ -269,5 +283,51 @@ nonisolated extension DecodingError {
     func v2Path(_ codingPath: [CodingKey]) -> String {
         let value = codingPath.map(\.stringValue).joined(separator: ".")
         return value.isEmpty ? "<root>" : value
+    }
+}
+
+/// One pending pool reset for a URLSession. `URLSession.flush` makes later
+/// requests use new connections; requests started while it runs wait for it,
+/// at most one second, so a stuck flush can never hold a read.
+nonisolated final class HTTPConnectionReset: @unchecked Sendable {
+    private let urlSession: URLSession
+    private let lock = NSLock()
+    private var pending: Task<Void, Never>?
+
+    init(urlSession: URLSession) {
+        self.urlSession = urlSession
+    }
+
+    func reset() {
+        let session = urlSession
+        let task = Task<Void, Never> {
+            await withTaskGroup(of: Void.self) { group in
+                group.addTask { await session.flush() }
+                group.addTask { try? await Task.sleep(for: .seconds(1)) }
+                await group.next()
+                group.cancelAll()
+            }
+        }
+        lock.lock()
+        pending = task
+        lock.unlock()
+        Task { [weak self] in
+            await task.value
+            self?.clear(task)
+        }
+    }
+
+    func waitIfResetting() async {
+        lock.lock()
+        let task = pending
+        lock.unlock()
+        await task?.value
+    }
+
+    private func clear(_ task: Task<Void, Never>) {
+        lock.lock()
+        defer { lock.unlock() }
+        // Identity check: a newer reset keeps its own pending task.
+        if pending == task { pending = nil }
     }
 }

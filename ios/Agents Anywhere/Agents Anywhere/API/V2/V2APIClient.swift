@@ -12,6 +12,7 @@ struct V2APIClient {
     /// Shared transport, surfaced for the raw byte routes (attachment images,
     /// workspace transfers) that bypass the JSON envelope.
     let transport: any HTTPTransport
+    private let httpTransport: URLSessionHTTPTransport
     private let ownedURLSession: URLSession?
 
     init(
@@ -28,6 +29,7 @@ struct V2APIClient {
             tokenProvider: tokenProvider
         )
         self.transport = transport
+        httpTransport = transport
         account = V2AccountAPI(transport: transport)
         connectors = V2ConnectorAPI(transport: transport)
         projects = V2ProjectAPI(transport: transport)
@@ -42,4 +44,7 @@ struct V2APIClient {
     }
 
     func cancelOutstandingRequests() { ownedURLSession?.invalidateAndCancel() }
+
+    /// See `URLSessionHTTPTransport.resetIdleConnections`.
+    func resetIdleConnections() { httpTransport.resetIdleConnections() }
 }

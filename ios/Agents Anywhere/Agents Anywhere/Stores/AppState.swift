@@ -80,6 +80,13 @@ final class AppState {
     @ObservationIgnored private var cachedServices: V2ClientServices?
     @ObservationIgnored private var cachedServicesTokenProvider: MutableAuthTokenProvider?
     @ObservationIgnored private var isInBackground = false
+    /// Uptime when the app last went to the background (pool reset rule).
+    @ObservationIgnored private var backgroundSince: TimeInterval?
+    /// A background stay at least this long retires the pooled HTTP
+    /// connections before the foreground catch-up (b2036, 2026-12-06 06:12:
+    /// after ~2 min away the first recovery read waited 30 s on a dead one;
+    /// a 50 s stay at 06:10 recovered in 0.9 s).
+    static let connectionResetBackgroundSeconds: TimeInterval = 20
     /// The product (not the Settings probe) started the keep-alive ladder for
     /// the current background window; only that instance is auto-stopped.
     @ObservationIgnored private var autoKeepAlive = false
@@ -1203,6 +1210,22 @@ final class AppState {
 
     func setAppInBackground(_ background: Bool) {
         isInBackground = background
+        let uptime = ProcessInfo.processInfo.systemUptime
+        if background {
+            backgroundSince = uptime
+        } else if let since = backgroundSince {
+            backgroundSince = nil
+            let away = uptime - since
+            if away >= Self.connectionResetBackgroundSeconds, let services = cachedServices {
+                // Before anything below can issue a request: the transport
+                // makes requests sent from here on wait for the reset.
+                services.resetIdleConnections()
+                ClientDiagnosticsLog.shared.record(
+                    kind: "net.pool.reset",
+                    detail: ["awayS": String(format: "%.0f", away)],
+                    dedupe: false)
+            }
+        }
         NotificationService.shared.appInForeground = !background
         if !background {
             NotificationService.shared.refreshAuthorization()

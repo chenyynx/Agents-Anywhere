@@ -21,11 +21,11 @@ struct V2RuntimeAPI: V2RuntimeAPIProtocol {
     let transport: any HTTPTransport
 
     func state(sessionId: V2SessionID) async throws -> V2RuntimeStateResponse {
-        try await get(sessionId: sessionId, suffix: "state")
+        try await get(sessionId: sessionId, suffix: "state", timeout: V2CatchUpReadTimeout.seconds)
     }
 
     func capabilities(sessionId: V2SessionID) async throws -> V2RuntimeCapabilityResponse {
-        try await get(sessionId: sessionId, suffix: "capabilities")
+        try await get(sessionId: sessionId, suffix: "capabilities", timeout: V2CatchUpReadTimeout.seconds)
     }
 
     func modelCatalog(sessionId: V2SessionID) async throws -> V2ModelCatalogResponse {
@@ -105,7 +105,7 @@ struct V2RuntimeAPI: V2RuntimeAPIProtocol {
     }
 
     func notices(sessionId: V2SessionID) async throws -> V2RuntimeNoticeSnapshot {
-        try await get(sessionId: sessionId, suffix: "notices")
+        try await get(sessionId: sessionId, suffix: "notices", timeout: V2CatchUpReadTimeout.seconds)
     }
 
     func respondToNotice(
@@ -117,10 +117,12 @@ struct V2RuntimeAPI: V2RuntimeAPIProtocol {
         return try await send(sessionId: sessionId, suffix: suffix, method: .post, body: body)
     }
 
-    private func get<Response: Decodable>(sessionId: V2SessionID, suffix: String) async throws -> Response {
+    private func get<Response: Decodable>(sessionId: V2SessionID, suffix: String,
+                                          timeout: TimeInterval? = nil) async throws -> Response {
         let request = HTTPRequest<EmptyRequestBody, Response>(
             method: .get,
-            path: runtimePath(sessionId, suffix: suffix)
+            path: runtimePath(sessionId, suffix: suffix),
+            timeout: timeout
         )
         return try await transport.send(request)
     }

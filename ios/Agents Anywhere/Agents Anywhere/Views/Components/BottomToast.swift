@@ -7,8 +7,11 @@ import UIKit
 /// One transient pill in the end-of-turn Diff pill's place above the
 /// composer: same `PillChrome`, ~44 pt tall, ~2 s (4 s when it carries a
 /// sentence). While a toast is up the
-/// Diff pill only fades (`BottomToastYielding`), so the transcript's 52 pt
-/// `turnSummaryBandInset` never changes and nothing in the timeline moves.
+/// Diff pill only fades (`BottomToastYielding`); the 52 pt
+/// `turnSummaryBandInset` stays reserved, and the page reserves it for a
+/// toast too when no Diff pill exists, so the floating row never covers the
+/// last transcript row (pp 2026-12-05: the compaction divider's label was
+/// hidden behind the toast).
 ///
 /// Every toast plays one light impact, granted by
 /// `HapticGate.claimToastHaptic()` so a double post never stacks two. A

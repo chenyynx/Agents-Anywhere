@@ -554,8 +554,16 @@ struct SessionChatView: View, Equatable {
     /// must sit above the floating band, not under it. Without this the band
     /// covered the last row of an at-bottom page, and the centred scroll-down
     /// control underneath it was unreachable.
+    ///
+    /// The bottom toast shares that floating row with the Diff pill. The pill
+    /// only fades while a toast is up, but when there is no pill (a mid-turn
+    /// command success) the inset used to fall to 0 and the toast covered the
+    /// last row — pp 2026-12-05: the compaction divider's centred label sat
+    /// behind 「指令已接受」. Reserve the row for either occupant.
     private var turnSummaryBandInset: CGFloat {
-        guard !showsQuestionCard, model.turnDiffStat != nil else { return 0 }
+        guard !showsQuestionCard else { return 0 }
+        let toastUp = BottomToastCenter.shared.toast.map { $0.host == nil } ?? false
+        guard model.turnDiffStat != nil || toastUp else { return 0 }
         return TurnSummaryBand.rowHeight
     }
 
@@ -567,9 +575,10 @@ struct SessionChatView: View, Equatable {
     @ViewBuilder private func turnSummaryBandOverlay(bottomInset: CGFloat) -> some View {
         ZStack(alignment: .bottom) {
             // The bottom toast shares this slot (notice redesign v1 §⑥): the
-            // Diff pill only fades while a toast is up, so the 52 pt
-            // `turnSummaryBandInset` above never changes. Both leaves read
-            // the toast themselves; the page body does not.
+            // Diff pill only fades while a toast is up, and the 52 pt
+            // `turnSummaryBandInset` stays reserved for either occupant. The
+            // page body reads the toast only to keep that inset; both leaves
+            // still read it for their own drawing.
             BottomToastYielding {
                 turnSummaryBand(model.turnDiffStat)
             }

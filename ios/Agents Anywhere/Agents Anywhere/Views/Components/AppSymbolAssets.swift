@@ -106,6 +106,7 @@ enum AppSymbolAssets {
         "terminal": "aa-SquareTerminal",
         "text.bubble": "aa-MessageSquareText",
         "textformat": "aa-Type",
+        "timer": "aa-Clock",
         "trash": "aa-Trash2",
         "tray.and.arrow.up": "aa-ArchiveRestore",
         "video": "aa-FileVideo",

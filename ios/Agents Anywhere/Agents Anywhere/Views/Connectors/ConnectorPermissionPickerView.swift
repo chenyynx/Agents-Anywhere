@@ -50,9 +50,10 @@ struct ConnectorPermissionPickerView: View {
             }
         }
         .navigationBarBackButtonHidden(true)
+        .keepsBackSwipe()
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
-                ConnectorCircleButton(symbol: "chevron.left") { dismiss() }
+                ConnectorCircleButton(symbol: "anthropicon.caretLeft") { dismiss() }
             }
         }
     }
@@ -78,8 +79,7 @@ struct ConnectorPermissionPickerView: View {
                     // 36 px (12×12 pt) checkmark ink box.
                     // Official checkmark ink 12×11.7 (ours at 15 pt read
                     // 13×12.7).
-                    Image(systemName: "checkmark")
-                        .font(.system(size: 14, weight: .semibold))
+                    ConnectorSymbol(name: "anthropicon.check", size: 12)
                         .foregroundStyle(ConnectorStyle.accent(colorScheme))
                         .accessibilityHidden(true)
                 }

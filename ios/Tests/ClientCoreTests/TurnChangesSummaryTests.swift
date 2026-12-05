@@ -69,6 +69,17 @@ import Testing
             isRunning: false, hasNewerItems: false))
     }
 
+    @Test func aSendHoldsTheBandUntilTheTurnRuns() {
+        let idle = TurnSummaryGate.isHeldBySend(submitting: false, awaitingReply: false)
+        let sending = TurnSummaryGate.isHeldBySend(submitting: true, awaitingReply: true)
+        let acceptedNoEcho = TurnSummaryGate.isHeldBySend(submitting: true, awaitingReply: false)
+        let echoedNotRunning = TurnSummaryGate.isHeldBySend(submitting: false, awaitingReply: true)
+        #expect(!idle)
+        #expect(sending)
+        #expect(acceptedNoEcho)
+        #expect(echoedNotRunning)
+    }
+
     @Test func settlementGateRequiresTheRuntimeNotToBeRunning() {
         #expect(!TurnSummaryGate.isSettled(isRunning: true, hasNewerItems: false,
                                            stateExists: true, isFresh: true,

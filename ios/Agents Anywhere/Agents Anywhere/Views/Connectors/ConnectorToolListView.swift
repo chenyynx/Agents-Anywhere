@@ -38,9 +38,10 @@ struct ConnectorToolListView: View {
             }
         }
         .navigationBarBackButtonHidden(true)
+        .keepsBackSwipe()
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
-                ConnectorCircleButton(symbol: "chevron.left") { dismiss() }
+                ConnectorCircleButton(symbol: "anthropicon.caretLeft") { dismiss() }
             }
         }
     }

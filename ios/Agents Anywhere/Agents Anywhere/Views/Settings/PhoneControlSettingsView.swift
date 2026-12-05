@@ -98,7 +98,7 @@ struct PhoneControlSettingsView: View {
             } else {
                 SettingsSection {
                     Text(String(localized: "登录后可以开启手机控制。"))
-                        .font(SettingsStyle.text(15))
+                        .font(SettingsStyle.text(SettingsStyle.valueSize))
                         .foregroundStyle(SettingsStyle.secondary(colorScheme))
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(SettingsStyle.rowPadding)

@@ -2341,6 +2341,24 @@
         }
       }
     },
+    "Address": {
+      "comment": "Settings › Server: the server address row.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Address"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "地址"
+          }
+        }
+      }
+    },
     "Account update failed": {
       "comment": "Shared with Web: pages.settings.profile.failed. Sync with ios/scripts/web_copy.py.",
       "extractionState": "manual",
@@ -22100,6 +22118,74 @@
         }
       }
     },
+    "个人资料": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Profile"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "个人资料"
+          }
+        }
+      }
+    },
+    "功能": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Features"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "功能"
+          }
+        }
+      }
+    },
+    "应用": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "App"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "应用"
+          }
+        }
+      }
+    },
+    "编辑照片": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Edit photo"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "编辑照片"
+          }
+        }
+      }
+    },
     "应用图标": {
       "extractionState": "manual",
       "localizations": {
@@ -24906,13 +24992,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Allow AA to control this phone"
+            "value": "Allow control of this phone"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "允许 AA 控制本机"
+            "value": "允许控制本机"
           }
         }
       }
@@ -24940,13 +25026,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Install iCTRL on the phone first. AA forwards encrypted bytes only and never reads the screen."
+            "value": "Install iCTRL on the phone first. Only encrypted bytes are forwarded, and the screen is never read."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "需要先在手机上安装 iCTRL。AA 只转发加密字节，不读取屏幕内容。"
+            "value": "需要先在手机上安装 iCTRL。只转发加密字节，不读取屏幕内容。"
           }
         }
       }
@@ -25297,13 +25383,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Install iCTRL on the phone first. AA forwards encrypted bytes only and never reads the screen. While enabled, AA keeps the connection alive in the background."
+            "value": "Install iCTRL on the phone first. Only encrypted bytes are forwarded, and the screen is never read. While enabled, the app keeps the connection alive in the background."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "需要先在手机上安装 iCTRL。AA 只转发加密字节，不读取屏幕内容。开启后会在后台保持连接。"
+            "value": "需要先在手机上安装 iCTRL。只转发加密字节，不读取屏幕内容。开启后会在后台保持连接。"
           }
         }
       }

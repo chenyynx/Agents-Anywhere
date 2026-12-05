@@ -684,7 +684,10 @@ final class AppState {
             me = profile
             return true
         } catch {
-            accountError = error.localizedDescription
+            // A cancelled call (pull-to-refresh released, sheet closed) is not
+            // a failure; it surfaced as 「未能完成操作。(Swift.CancellationError)」
+            // (pp 2026-12-06 IMG_0183).
+            if !Self.isAccountCancellation(error) { accountError = error.localizedDescription }
             return false
         }
     }
@@ -705,7 +708,10 @@ final class AppState {
             me = profile
             return true
         } catch {
-            accountError = error.localizedDescription
+            // A cancelled call (pull-to-refresh released, sheet closed) is not
+            // a failure; it surfaced as 「未能完成操作。(Swift.CancellationError)」
+            // (pp 2026-12-06 IMG_0183).
+            if !Self.isAccountCancellation(error) { accountError = error.localizedDescription }
             return false
         }
     }
@@ -726,7 +732,10 @@ final class AppState {
             me = profile
             return true
         } catch {
-            accountError = error.localizedDescription
+            // A cancelled call (pull-to-refresh released, sheet closed) is not
+            // a failure; it surfaced as 「未能完成操作。(Swift.CancellationError)」
+            // (pp 2026-12-06 IMG_0183).
+            if !Self.isAccountCancellation(error) { accountError = error.localizedDescription }
             return false
         }
     }
@@ -748,9 +757,20 @@ final class AppState {
             )
             return true
         } catch {
-            accountError = error.localizedDescription
+            // A cancelled call (pull-to-refresh released, sheet closed) is not
+            // a failure; it surfaced as 「未能完成操作。(Swift.CancellationError)」
+            // (pp 2026-12-06 IMG_0183).
+            if !Self.isAccountCancellation(error) { accountError = error.localizedDescription }
             return false
         }
+    }
+
+    /// Same rule as `WikiModel.isCancellation`: Swift cancellation or a
+    /// cancelled URL load.
+    nonisolated static func isAccountCancellation(_ error: Error) -> Bool {
+        if error is CancellationError { return true }
+        let ns = error as NSError
+        return ns.domain == NSURLErrorDomain && ns.code == NSURLErrorCancelled
     }
 
     func accountAuthConfig() async throws -> AuthConfig {

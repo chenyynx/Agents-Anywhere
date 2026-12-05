@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// The official `PillChrome`: a solid capsule fill, a one-pixel hairline
 /// (`StrokeBorder`) and a soft shadow. Shared by the end-of-turn Diff pill
@@ -67,8 +68,17 @@ struct PillChrome: ViewModifier {
 
     /// The official white pill's hairline measures #BBBBBB (186,186,186) in a
     /// 3x PNG: one pixel, crisp, same width as ours.
+    ///
+    /// Dark mode reuses the code card's hairline (official `CodeBlockContent`
+    /// border, `CodePageTheme.codeCardBorderUIColor`: #E1E0D9 at 30%). The
+    /// official dark capsule's rim samples #333333–#414141 over its #202020
+    /// fill in IMG_0175, the same as our code card's edge (#323232–#363636)
+    /// in IMG_0176; white 12% rendered too faint.
     static func hairlineColor(_ scheme: ColorScheme) -> Color {
-        scheme == .dark ? Color.white.opacity(0.12) : Color(white: 187.0 / 255.0)
+        scheme == .dark
+            ? Color(uiColor: CodePageTheme.codeCardBorderUIColor
+                .resolvedColor(with: UITraitCollection(userInterfaceStyle: .dark)))
+            : Color(white: 187.0 / 255.0)
     }
 
     static func shadowColor(_ scheme: ColorScheme) -> Color {

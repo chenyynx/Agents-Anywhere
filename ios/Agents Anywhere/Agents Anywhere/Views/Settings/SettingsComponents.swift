@@ -28,50 +28,96 @@ struct SettingsLanguageView: View {
 }
 
 struct SettingsServerView: View {
+    /// The presenting sheet's scoped toast slot (AccountSettingsSheet), so
+    /// the copy confirmation lands in the same pill as every other toast.
+    var toastHost: String?
     @Environment(AppState.self) private var appState
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         SettingsScreen(title: String(localized: "Server")) {
-            SettingsSection(String(localized: "Connection")) {
-                SettingsRowLabelContent(
-                    icon: "anthropicon.cloud",
-                    title: String(localized: "Status"),
-                    value: appState.isServerConnected
-                        ? String(localized: "Connected")
-                        : String(localized: "Offline"),
-                    showsChevron: false)
-                if let url = appState.serverURL {
-                    SettingsRowDivider(leading: SettingsStyle.rowPadding)
-                    SettingsRowContainer(verticalPadding: 14) {
-                        VStack(alignment: .leading, spacing: 10) {
-                            Text(url.absoluteString)
-                                .font(.callout.monospaced())
-                                .textSelection(.enabled)
-                                .foregroundStyle(SettingsStyle.ink(colorScheme))
-                            Button {
-                                UIPasteboard.general.string = url.absoluteString
-                            } label: {
-                                Label(String(localized: "Copy server address"), appSymbol: "anthropicon.copy", size: 15)
+            SettingsSection(footer: appState.restoreConnectionError) {
+                HStack(spacing: SettingsStyle.iconGap) {
+                    AppSymbol("anthropicon.cloud", fixed: SettingsStyle.rowIconSize("anthropicon.cloud"))
+                        .frame(width: SettingsStyle.iconFrame)
+                        .foregroundStyle(SettingsStyle.icon(colorScheme))
+                    Text(String(localized: "Status"))
+                        .font(SettingsStyle.text(SettingsStyle.labelSize))
+                        .foregroundStyle(SettingsStyle.ink(colorScheme))
+                    Spacer(minLength: 8)
+                    // Same 8 pt dot as the diagnostics row; connected wears
+                    // the connectors' `success000`, offline the secondary ink.
+                    Circle()
+                        .fill(appState.isServerConnected
+                              ? ConnectorStyle.successInk(colorScheme)
+                              : SettingsStyle.secondary(colorScheme))
+                        .frame(width: 8, height: 8)
+                        .accessibilityHidden(true)
+                    Text(appState.isServerConnected
+                         ? String(localized: "Connected")
+                         : String(localized: "Offline"))
+                        .font(SettingsStyle.text(SettingsStyle.valueSize))
+                        .foregroundStyle(SettingsStyle.secondary(colorScheme))
+                }
+                .padding(.horizontal, SettingsStyle.rowPadding)
+                .padding(.vertical, SettingsStyle.rowVerticalPadding)
+                .frame(minHeight: SettingsStyle.rowMinHeight)
+            }
+            if let url = appState.serverURL {
+                SettingsSection {
+                    Button {
+                        copy(url)
+                    } label: {
+                        HStack(spacing: SettingsStyle.iconGap) {
+                            AppSymbol("anthropicon.globe", fixed: SettingsStyle.rowIconSize("anthropicon.globe"))
+                                .frame(width: SettingsStyle.iconFrame)
+                                .foregroundStyle(SettingsStyle.icon(colorScheme))
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(String(localized: "Address"))
+                                    .font(SettingsStyle.text(SettingsStyle.labelSize))
+                                    .foregroundStyle(SettingsStyle.ink(colorScheme))
+                                Text(Self.displayAddress(url))
                                     .font(SettingsStyle.text(SettingsStyle.valueSize))
-                                    .foregroundStyle(SettingsStyle.controlTint(colorScheme))
+                                    .foregroundStyle(SettingsStyle.secondary(colorScheme))
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
                             }
-                            .buttonStyle(.plain)
+                            Spacer(minLength: 8)
+                            AppSymbol("anthropicon.copy", fixed: SettingsStyle.rowIconSize("anthropicon.copy"))
+                                .foregroundStyle(SettingsStyle.icon(colorScheme))
+                                .accessibilityLabel(String(localized: "Copy server address"))
                         }
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, SettingsStyle.rowPadding)
+                        .padding(.vertical, SettingsStyle.rowVerticalPadding)
+                        .frame(minHeight: SettingsStyle.rowMinHeight)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .contextMenu {
+                        Button {
+                            copy(url)
+                        } label: {
+                            Label(String(localized: "Copy server address"), appSymbol: "anthropicon.copy")
+                        }
                     }
                 }
             }
-            if let error = appState.restoreConnectionError {
-                SettingsSection {
-                    Text(error)
-                        .font(SettingsStyle.text(SettingsStyle.valueSize))
-                        .foregroundStyle(SettingsStyle.secondary(colorScheme))
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(SettingsStyle.rowPadding)
-                }
-            }
         }
+    }
+
+    /// Host and a non-default port, without the scheme: the page title
+    /// already says what it is (IMG_0198 showed the raw URL in a monospaced
+    /// line).
+    static func displayAddress(_ url: URL) -> String {
+        guard let host = url.host() else { return url.absoluteString }
+        if let port = url.port { return "\(host):\(port)" }
+        return host
+    }
+
+    private func copy(_ url: URL) {
+        UIPasteboard.general.string = url.absoluteString
+        BottomToastCenter.shared.post(
+            .notice(title: String(localized: "Copied"), detail: nil, isFailure: false), host: toastHost)
     }
 }
 

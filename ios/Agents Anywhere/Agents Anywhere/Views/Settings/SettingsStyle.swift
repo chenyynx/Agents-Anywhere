@@ -37,16 +37,21 @@ nonisolated enum SettingsStyle {
     static let headerSize: CGFloat = 15
     static let footnoteSize: CGFloat = 13
     /// Disclosure caret (`anthropicon.caretRight`, fixed size): official ink
-    /// 14×26 px = 5.8×10.8 pt, right edge 65 px = 27 pt from the card edge
-    /// (16 padding + 8.5 + 2.5 side bearing of the 10.8 box), IMG_0190.
+    /// 15×27 px = 6.1×10.8 pt, right edge 65 px = 27 pt from the card edge
+    /// (16 padding + 8.65 + 2.35 side bearing of the 10.8 box), IMG_0190.
+    /// The asset is the 1.261202.19 caretRight interpolated 0.28 of the way
+    /// from its regular to its bold rendition: official ink coverage 105.8
+    /// px² vs regular 93.2 / bold 135.2 at the same height.
     static let caretSize: CGFloat = 10.8
-    static let caretTrailing: CGFloat = 8.5
+    static let caretTrailing: CGFloat = 8.65
     /// Menu-row caret (`anthropicon.caretUpDown`, fixed size): ink 17×25 px,
     /// right edge 51 px = 21.2 pt from the card edge (16 + 3.45 + 1.75),
     /// 17 px = 7 pt after the value's last glyph (IMG_0190 「对话」).
     static let menuCaretSize: CGFloat = 10.4
-    static let menuCaretTrailing: CGFloat = 3.45
-    static let menuCaretGap: CGFloat = 3.7
+    /// Asset: caretUpDown interpolated 0.64 regular → bold (coverage 119.0
+    /// vs 90.0 / 135.5).
+    static let menuCaretTrailing: CGFloat = 3.5
+    static let menuCaretGap: CGFloat = 3.8
     /// Card to card across a header: official 126 px = 52.4 pt, header ink
     /// 30 px over its card (IMG_0190); ours read 116 / 25 px (IMG_0192).
     static let sectionGap: CGFloat = 26.1

@@ -145,7 +145,7 @@ struct AccountSettingsSheet: View {
             SettingsNavigationRow(icon: "anthropicon.cloud",
                                   title: String(localized: "Server"),
                                   value: appState.serverURL?.host,
-                                  destination: SettingsServerView())
+                                  destination: SettingsServerView(toastHost: toastHost))
             SettingsRowDivider()
             SettingsNavigationRow(icon: "anthropicon.mobilePhone",
                                   title: String(localized: "手机控制"),

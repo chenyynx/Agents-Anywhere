@@ -233,6 +233,15 @@ final class TimelineCollectionController: UIViewController {
     /// and the only question is which kind of request ran while the reader
     /// was parked in history (pp 2026-11-26).
     private var lastBottomRequestLogAt: CFTimeInterval = 0
+    /// Status-bar taps that never reach `scrollViewShouldScrollToTop`: UIKit
+    /// sends the tap only when exactly one on-screen scroll view in the
+    /// window has `scrollsToTop` set, and nothing in the app clears it
+    /// (2026-12-06: four device logs, one `timeline.scrollToTop` line against
+    /// repeated failed taps). Probe: at a drag start, at most every 5 s, list
+    /// the window's visible scroll views that claim it; one line when the
+    /// set changes, so the rival is named before anything is changed.
+    private var scrollToTopRivalSignature: String?
+    private var scrollToTopRivalCheckedAt: CFTimeInterval = 0
     private var didStartAnchorDriver = false
     /// A "load latest" return may span a full-window replacement. UIKit
     /// re-anchors a snapshot that replaces every id, and the animated target
@@ -5183,16 +5192,8 @@ extension TimelineCollectionController: UICollectionViewDelegate {
         replayPendingGestureBottomRequest()
     }
 
-    /// Status-bar taps that never reach `scrollViewShouldScrollToTop`: UIKit
-    /// sends the tap only when exactly one on-screen scroll view in the
-    /// window has `scrollsToTop` set, and nothing in the app clears it
-    /// (2026-12-06: four device logs, one `timeline.scrollToTop` line against
-    /// repeated failed taps). Probe: at a drag start, at most every 5 s, list
-    /// the window's visible scroll views that claim it; one line when the
-    /// set changes, so the rival is named before anything is changed.
-    private var scrollToTopRivalSignature: String?
-    private var scrollToTopRivalCheckedAt: CFTimeInterval = 0
-
+    /// See `scrollToTopRivalSignature` in the class body for why this probe
+    /// exists and how often it may write a line.
     private func logScrollToTopRivalsIfChanged(_ scrollView: UIScrollView) {
         guard ClientDiagnosticsLog.shared.isEnabled, let window = scrollView.window else { return }
         let now = CACurrentMediaTime()

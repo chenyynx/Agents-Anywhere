@@ -14,6 +14,8 @@ struct RuntimeConfigurationSheet: View {
     @State private var isSaving = false
     @State private var confirmsDiscard = false
     @State private var toasts = ChatToastStore()
+    /// This sheet's own bottom toast slot (zone ⑥), above the reset bar.
+    @State private var toastHost = "runtime-config-" + UUID().uuidString
 
     init(runtime: V2DeviceRuntime, schema: V2RuntimeConfigSchema, startAfterSaving: Bool,
          canSave: Bool = true, onSave: @escaping ([String: JSONValue]) async throws -> Void) {
@@ -60,6 +62,9 @@ struct RuntimeConfigurationSheet: View {
                 }
             }
             .disabled(isSaving)
+            // Inside the bottom safe-area inset, so the toast sits above the
+            // reset bar instead of over the grabber and toolbar.
+            .overlay(alignment: .bottom) { BottomToastSlot(host: toastHost) }
             .navigationTitle(Text(String(localized: "Configure \(displayName)")))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -102,7 +107,11 @@ struct RuntimeConfigurationSheet: View {
         } catch is RuntimeConfigurationValidationError {
             // Field validation remains inline, with focus on the first invalid group.
         } catch {
-            toasts.update(source: "configuration", failure: .init(kind: .rejected, message: error.localizedDescription))
+            guard !AppState.isAccountCancellation(error) else { return }
+            let message = error.localizedDescription
+            let posted = BottomToastCenter.shared.post(
+                .notice(title: String(localized: "操作未完成"), detail: message, isFailure: true), host: toastHost)
+            if !posted { toasts.update(source: "configuration", failure: .init(kind: .rejected, message: message)) }
         }
     }
 }

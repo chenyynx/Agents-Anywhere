@@ -27,6 +27,9 @@ struct AccountSettingsSheet: View {
     @State private var confirmsSignOut = false
     @State private var signOutError: String?
     @State private var toasts = ChatToastStore()
+    /// This sheet's own bottom toast slot (zone ⑥): a top overlay sat on the
+    /// grabber and the close button (pp 2026-12-06 IMG_0183).
+    @State private var toastHost = "account-settings-" + UUID().uuidString
     @State private var drafts = AccountSettingsDrafts()
     @State private var confirmsDiscard = false
 #if AA_TIMELINE_PROBE
@@ -70,10 +73,14 @@ struct AccountSettingsSheet: View {
             .noticeRouter(.toast, title: String(localized: "Could not sign out"), message: $signOutError,
                           dismissTitle: String(localized: "OK"))
         }
+        .overlay(alignment: .bottom) { BottomToastSlot(host: toastHost) }
+        // Kill-switch fallback only (`BottomToast.enabled` NO): the old slot.
         .overlay(alignment: .top) { ChatToastNoticeSlot(store: toasts, isRetrying: false, onRetry: { _ in }) }
         .onChange(of: appState.accountError) { _, error in
             guard let error else { return }
-            toasts.update(source: "account", failure: .init(kind: .rejected, message: error))
+            let posted = BottomToastCenter.shared.post(
+                .notice(title: String(localized: "操作未完成"), detail: error, isFailure: true), host: toastHost)
+            if !posted { toasts.update(source: "account", failure: .init(kind: .rejected, message: error)) }
             appState.dismissAccountError()
         }
         // Native sheet presentation can create a new hosting boundary on Mac.

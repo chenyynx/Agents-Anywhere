@@ -100,28 +100,26 @@ struct ExpandedCodeSheetView: View {
                     ? String(localized: "已复制")
                     : String(localized: "复制代码"))
             } trailing: {
-                AnthropiconArtwork("anthropicon.dotsHorizontal", side: 18)
-                    .foregroundStyle(ChatPalette.codeSheetInk.color)
-                    .frame(width: 49.5, height: 44)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
+                Color.clear.frame(width: 49.5, height: 44)
             }
 
-            // The system Menu is the official overflow menu (system
-            // checkmarks, glass panel and pop animation). Per the 2026-11-18
-            // glass/Menu lesson it must stay *outside* the capsule's
-            // glassEffect subtree; the transparent label is the hit target
-            // over the visible ellipsis, so presenting the menu never
-            // captures and flattens the glass.
+            // Same shape as every other ⋯ in the app (RootView, the session
+            // menu, the sidebar): a Menu whose label IS the visible dots
+            // icon, so the system pops the menu from that icon. The Menu is a
+            // sibling of the glass capsule, not a descendant, because
+            // presenting a Menu from inside a `.glassEffect` subtree flattens
+            // the glass (2026-11-18).
             Menu {
                 Toggle(isOn: $wrapsLines) { Text("自动换行") }
                 Toggle(isOn: $showsLineNumbers) { Text("行号") }
             } label: {
-                Color.clear
+                AnthropiconArtwork("anthropicon.dotsHorizontal", side: 18)
+                    .foregroundStyle(ChatPalette.codeSheetInk.color)
                     .frame(width: 49.5, height: 44)
                     .contentShape(Rectangle())
             }
             .menuOrder(.fixed)
+            .menuIndicator(.hidden)
             .accessibilityLabel(String(localized: "更多"))
         }
         .frame(width: 99, height: 44)

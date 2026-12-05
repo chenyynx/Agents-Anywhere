@@ -99,6 +99,8 @@ struct QueuedMessageRow: View {
         .contextMenu {
             Button(String(localized: "复制"), systemImage: "doc.on.doc") {
                 UIPasteboard.general.string = item.content
+                // Same 「已复制消息」 toast as a sent user bubble's 复制.
+                BottomToastCenter.shared.post(.messageCopied)
             }
             Button(String(localized: "编辑"), systemImage: "pencil") {
                 model.session.editQueuedMessage(id: item.id)

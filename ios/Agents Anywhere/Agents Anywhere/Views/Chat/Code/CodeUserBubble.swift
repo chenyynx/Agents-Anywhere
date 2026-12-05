@@ -69,6 +69,11 @@ struct CodeUserBubble<Delivery: View>: View {
                 content.contextMenu {
                     Button(String(localized: "复制"), systemImage: "doc.on.doc") {
                         UIPasteboard.general.string = text
+                        // Official: a user message's 复制 shows the bottom
+                        // 「已复制消息」 toast (IMG_0175, 2026-12-06), the
+                        // same toast the reply's action bar posts. The system
+                        // context menu plays its own feedback, so no fallback.
+                        BottomToastCenter.shared.post(.messageCopied)
                     }
                     Button(String(localized: "选择文本"), systemImage: "text.cursor") {
                         selectsText = true

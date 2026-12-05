@@ -18,7 +18,6 @@ struct ExpandedCodeSheetView: View {
     var onClose: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.displayScale) private var displayScale
 
     /// The two menu toggles persist across presentations (the official
     /// `CodeDocumentStyle` keeps `_savedWrapsLines` / `_savedShowsLineNumbers`
@@ -71,7 +70,7 @@ struct ExpandedCodeSheetView: View {
     private var header: some View {
         ZStack {
             Text(title)
-                .font(.headline)
+                .font(.system(size: 17, weight: .semibold))
                 .foregroundStyle(ChatPalette.codeSheetInk.color)
                 .lineLimit(1)
                 .padding(.horizontal, 128)
@@ -89,32 +88,18 @@ struct ExpandedCodeSheetView: View {
 
     private var closeButton: some View {
         Button(action: onClose) {
-            AppSymbol("xmark", size: 15)
+            // The official DismissXButton is a floating Liquid Glass circle
+            // (EVIDENCE round31): 44 pt glass disc, 15 pt xmark ink.
+            Image(systemName: "xmark")
+                .font(.system(size: 17, weight: .regular))
                 .foregroundStyle(ChatPalette.codeSheetInk.color)
                 .frame(width: 44, height: 44)
-                .background {
-                    Circle()
-                        .fill(ChatPalette.codeSheetControlFill.color)
-                        .overlay {
-                            if colorScheme == .dark {
-                                Circle().strokeBorder(
-                                    LinearGradient(
-                                        colors: [.white.opacity(0.22), .white.opacity(0.03)],
-                                        startPoint: .top,
-                                        endPoint: .bottom),
-                                    lineWidth: 1)
-                            } else {
-                                Circle().strokeBorder(
-                                    ChatPalette.codeSheetControlBorder.color,
-                                    lineWidth: 1 / displayScale)
-                            }
-                        }
-                        .shadow(
-                            color: .black.opacity(colorScheme == .dark ? 0.38 : 0.07),
-                            radius: colorScheme == .dark ? 14 : 10,
-                            y: colorScheme == .dark ? 6 : 3)
-                }
                 .contentShape(Circle())
+                .glassEffect(.regular.interactive(), in: Circle())
+                .shadow(
+                    color: .black.opacity(colorScheme == .dark ? 0.38 : 0.07),
+                    radius: colorScheme == .dark ? 14 : 10,
+                    y: colorScheme == .dark ? 6 : 3)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(String(localized: "关闭"))
@@ -123,7 +108,12 @@ struct ExpandedCodeSheetView: View {
     private var actionCapsule: some View {
         HStack(spacing: 0) {
             Button(action: copyCode) {
-                AppSymbol(copied ? "anthropicon.check" : "anthropicon.copy", size: 18)
+                // Fixed official extents; AppSymbol scales with Dynamic Type,
+                // which shrank the 18 pt copy to 15 pt on device.
+                Image(copied ? "anthropicon.check" : "anthropicon.copy")
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: copied ? 15 : 18, height: copied ? 15 : 18)
                     .foregroundStyle(ChatPalette.codeSheetInk.color)
                     .frame(width: 49.5, height: 44)
                     .contentShape(Rectangle())
@@ -132,7 +122,12 @@ struct ExpandedCodeSheetView: View {
             .accessibilityLabel(copied ? String(localized: "已复制") : String(localized: "复制代码"))
 
             Button(action: toggleMenu) {
-                AppSymbol("anthropicon.dotsHorizontal", size: 18)
+                // The official dots are 17 pt wide (3.3 pt per dot); the
+                // artwork is ink-tight, so the frame is its optical width.
+                Image("anthropicon.dotsHorizontal")
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: 18, height: 18)
                     .foregroundStyle(ChatPalette.codeSheetInk.color)
                     .frame(width: 49.5, height: 44)
                     .contentShape(Rectangle())
@@ -141,28 +136,11 @@ struct ExpandedCodeSheetView: View {
             .accessibilityLabel(String(localized: "更多"))
         }
         .frame(width: 99, height: 44)
-        .background {
-            Capsule()
-                .fill(ChatPalette.codeSheetControlFill.color)
-                .overlay {
-                    if colorScheme == .dark {
-                        Capsule().strokeBorder(
-                            LinearGradient(
-                                colors: [.white.opacity(0.22), .white.opacity(0.03)],
-                                startPoint: .top,
-                                endPoint: .bottom),
-                            lineWidth: 1)
-                    } else {
-                        Capsule().strokeBorder(
-                            ChatPalette.codeSheetControlBorder.color,
-                            lineWidth: 1 / displayScale)
-                    }
-                }
-                .shadow(
-                    color: .black.opacity(colorScheme == .dark ? 0.38 : 0.07),
-                    radius: colorScheme == .dark ? 14 : 10,
-                    y: colorScheme == .dark ? 6 : 3)
-        }
+        .glassEffect(.regular.interactive(), in: Capsule())
+        .shadow(
+            color: .black.opacity(colorScheme == .dark ? 0.38 : 0.07),
+            radius: colorScheme == .dark ? 14 : 10,
+            y: colorScheme == .dark ? 6 : 3)
     }
 
     // MARK: Code document
@@ -176,7 +154,7 @@ struct ExpandedCodeSheetView: View {
                 HStack(alignment: .firstTextBaseline, spacing: 0) {
                     if numbers {
                         Text(String(index + 1))
-                            .font(.custom("JetBrainsMono-Regular", size: 11))
+                            .font(Self.monoFont(11))
                             .foregroundStyle(ChatPalette.codeSheetLineNumber.color)
                             .frame(width: gutter.width, alignment: .trailing)
                             .padding(.leading, gutter.leading)
@@ -201,7 +179,7 @@ struct ExpandedCodeSheetView: View {
 
     private func codeLine(_ line: String) -> some View {
         Text(line.isEmpty ? " " : line)
-            .font(.custom("JetBrainsMono-Regular", size: 13))
+            .font(Self.monoFont(13))
             .foregroundStyle(ChatPalette.codeSheetInk.color)
             .fixedSize(horizontal: !wrapsLines, vertical: true)
             .frame(maxWidth: wrapsLines ? CGFloat.infinity : nil, alignment: .leading)
@@ -255,7 +233,10 @@ struct ExpandedCodeSheetView: View {
             dismissMenu()
         } label: {
             HStack(spacing: 13) {
-                AppSymbol("anthropicon.check", size: 9)
+                Image("anthropicon.check")
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: 9, height: 9)
                     .foregroundStyle(ChatPalette.codeSheetInk.color)
                     .opacity(isOn ? 1 : 0)
                     .accessibilityHidden(true)
@@ -282,6 +263,17 @@ struct ExpandedCodeSheetView: View {
         withAnimation(.snappy(duration: 0.16)) {
             menuOpen = false
         }
+    }
+
+    /// The sheet's code face must be the same JetBrains Mono the card uses.
+    /// SwiftUI's `Font.custom` fell back to the proportional system face on
+    /// device (the URL ran in SF Pro), so resolve through UIFont and keep a
+    /// monospaced fallback.
+    private static func monoFont(_ size: CGFloat) -> Font {
+        if let font = UIFont(name: "JetBrainsMono-Regular", size: size) {
+            return Font(font)
+        }
+        return Font(UIFont.monospacedSystemFont(ofSize: size, weight: .regular))
     }
 
     // MARK: Actions

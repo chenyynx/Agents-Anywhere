@@ -141,7 +141,9 @@ enum AppSymbolAssets {
         "anthropicon.extendedThinking": "anthropicon.extendedThinking",
         "anthropicon.fastforward": "anthropicon-fastforward",
         "anthropicon.file": "anthropicon.file",
-        "anthropicon.fileAdd": "anthropicon-fileAdd",
+        // Official Anthropicon (dot), not the Lucide `anthropicon-fileAdd`
+        // stand-in: the row read as a foreign glyph (pp 2026-12-05).
+        "anthropicon.fileAdd": "anthropicon.fileAdd",
         "anthropicon.folder": "anthropicon.folder",
         "anthropicon.folderOpen": "anthropicon.folderOpen",
         "anthropicon.frameHash": "anthropicon.frameHash",

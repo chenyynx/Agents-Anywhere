@@ -1,14 +1,39 @@
 import SwiftUI
 
 struct SheetCloseButton: View {
+    @Environment(\.colorScheme) private var colorScheme
     let action: () -> Void
 
     var body: some View {
         Button(role: .close, action: action) {
-            Label(String(localized: "Close"), appSymbol: "xmark")
+            // The official toolbar X ink measures 41x42 px at 3x (13.7x14 pt).
+            // The asset's viewBox carries padding, so framing the viewBox at
+            // 14 renders 38 px of ink; 15.5 lands on the official 41 px
+            // (pp 2026-12-05).
+            Image("anthropicon.x")
+                .resizable()
+                .scaledToFit()
+                .frame(width: 15.5, height: 15.5)
+                .foregroundStyle(AppTheme.text300(colorScheme))
         }
-        .labelStyle(.iconOnly)
+        .accessibilityLabel(Text(String(localized: "Close")))
         .keyboardShortcut(.cancelAction)
+    }
+}
+
+/// The official sheet back chevron measures 7.3 x 12.7 pt — a 14 pt
+/// `chevron.left`, not the system back item's larger glyph. Pages that hide
+/// the system back (to match it) use this button instead.
+struct SheetBackButton: View {
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "chevron.left")
+                .font(.system(size: 14, weight: .regular))
+                .foregroundStyle(.primary)
+        }
+        .accessibilityLabel(Text(String(localized: "Back")))
     }
 }
 
@@ -60,5 +85,6 @@ extension View {
             Button(String(localized: "Discard changes"), role: .destructive, action: onDiscard)
             Button(String(localized: "Keep editing"), role: .cancel) {}
         }
+        .popupHaptic(isPresented.wrappedValue)
     }
 }

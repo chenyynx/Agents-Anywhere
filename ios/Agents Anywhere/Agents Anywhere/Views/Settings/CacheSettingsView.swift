@@ -132,6 +132,7 @@ struct CacheSettingsView: View {
         } message: {
             Text(String(localized: "This removes cached message rows, SubAgent activity, attachment previews and cached images. Drafts and queued messages stay."))
         }
+        .popupHaptic(confirmsClear)
     }
 
     private func refresh() async {

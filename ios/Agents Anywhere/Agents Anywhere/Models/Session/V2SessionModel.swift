@@ -559,7 +559,8 @@ final class V2SessionModel: Identifiable {
     func withdrawQueuedMessage(id: String) {
         guard let item = sendQueue.items.first(where: { $0.id == id }), item.state == .queued else { return }
         sendQueue.remove(id: id)
-        repository?.localWorkDidChange(sessionID: id)
+        // `id` is the queue item's here; the repository wants the session's.
+        repository?.localWorkDidChange(sessionID: self.id)
         evaluateSendQueue()
     }
 
@@ -580,11 +581,24 @@ final class V2SessionModel: Identifiable {
         }
         composer.attachments.append(contentsOf: item.attachments)
         draftAttachmentIDs = composer.attachments.compactMap { $0.uploaded?.fileId }
-        repository?.draftDidChange(sessionID: id)
-        repository?.localWorkDidChange(sessionID: id)
+        // `id` is the queue item's here; the repository wants the session's.
+        repository?.draftDidChange(sessionID: self.id)
+        repository?.localWorkDidChange(sessionID: self.id)
         evaluateSendQueue()
     }
 
+    /// Recalls (撤回发送) a waiting message: it leaves the queue and its text
+    /// returns to the composer (appended on a fresh line to any draft already
+    /// there), attachments included.
+    ///
+    /// Race safety: the queue, the drain and this method all run on the main
+    /// actor, and the drain moves the head to `.sending` synchronously — no
+    /// suspension point between its gates and that state change. So a recall
+    /// either runs first (the drain then finds the next head, or nothing) or
+    /// sees `.sending` / `.awaitingEcho` and reports instead of acting. A drain
+    /// whose send fails rolls the head back to `.queued`, after which a recall
+    /// is legal again. Like `editQueuedMessage` it writes the draft and
+    /// local-work marks under the session's own id.
     /// Binds one eager upload to its queued message. Kept on the session so the
     /// chat layer never reaches into the message's storage directly.
     func bindQueueUpload(itemID: String, localID: String, file: V2AttachmentReference) {
@@ -983,12 +997,30 @@ final class V2SessionModel: Identifiable {
             pending.update(!didSubmit || V2ClientFailure.isDefiniteWriteRejection(error) ? .rejected(failure) : .uncertain(failure))
             if pending.delivery == .confirmed { clearDraft(ifMatching: pending) }
             else {
-                self.failure = failure
-                if draft.isEmpty && composer.attachments.isEmpty && !composer.isComposing {
+                let rejected: Bool
+                if case .rejected = pending.delivery { rejected = true } else { rejected = false }
+                let restoresDraft = draft.isEmpty && composer.attachments.isEmpty && !composer.isComposing
+                if restoresDraft {
                     draft = pending.content; composer.attachments = pending.attachments; draftAttachmentIDs = pending.attachmentIDs
                     pending.didRestoreDraft = true
                     draftRestoredFromPendingID = pending.id
+                    // Only a definite rejection never reached the server: the
+                    // draft is the single copy, so that bubble must leave the
+                    // timeline. An uncertain write (timeout) keeps its record:
+                    // it blocks an identical resend, a retry supersedes it, and
+                    // the echo may still confirm it (core's no-replay contract).
+                    if rejected {
+                        pendingMessages.removeAll { $0.id == pending.id }
+                    }
                 }
+                // The official restored-draft notice says the message came
+                // back, not the transport error (pp 2026-12-05). Only a
+                // definite rejection reached that state; a timeout may still
+                // land, so it keeps core's transport copy.
+                self.failure = restoresDraft && rejected
+                    ? V2ClientFailure(kind: failure.kind,
+                                      message: String(localized: "您的消息未能发送。消息内容已放回输入框中。"))
+                    : failure
             }
         }
         repository.localWorkDidChange(sessionID: id)

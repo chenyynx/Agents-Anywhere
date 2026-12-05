@@ -399,22 +399,9 @@ struct WikiDeleteConfirmation: ViewModifier {
             } message: { _ in
                 Text("项目会移到「最近删除」，可以随时恢复。")
             }
-            .alert(
-                String(localized: "删除失败"),
-                isPresented: Binding(
-                    get: { errorText != nil },
-                    set: { presented in
-                        if !presented {
-                            errorText = nil
-                            model?.errorMessage = nil
-                        }
-                    }
-                )
-            ) {
-                Button(String(localized: "好"), role: .cancel) {}
-            } message: {
-                Text(errorText ?? "")
-            }
+            .popupHaptic(target != nil)
+            .noticeRouter(.toast, title: String(localized: "删除失败"), message: $errorText,
+                          onDismiss: { model?.errorMessage = nil })
     }
 }
 

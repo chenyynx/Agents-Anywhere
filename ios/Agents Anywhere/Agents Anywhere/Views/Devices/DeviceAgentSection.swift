@@ -67,6 +67,7 @@ struct DeviceAgentSection: View {
         } message: {
             Text(String(localized: "\(deleting?.sessionDisplayName ?? "") will be stopped and removed from the configured list. All associated sessions, message history, and attachments will be permanently deleted. You can configure the runtime again later; the local installation is kept."))
         }
+        .popupHaptic(deleting != nil)
         .alert(String(localized: "重命名 Agent"), isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
             TextField(String(localized: "实例名称"), text: $proposedName)
             Button(String(localized: "取消"), role: .cancel) { renaming = nil }
@@ -75,12 +76,8 @@ struct DeviceAgentSection: View {
                 Task { try? await model.rename(runtime, proposedName) }
             }.disabled(proposedName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
-        .alert(String(localized: "Agent 操作未完成"), isPresented: Binding(
-            get: { onError == nil && currentError != nil },
-            set: { if !$0 { schemaError = nil; model.dismissError() } }
-        )) {
-            Button(String(localized: "好"), role: .cancel) { schemaError = nil; model.dismissError() }
-        } message: { Text(schemaError ?? model.error ?? "") }
+        .popupHaptic(renaming != nil, .prompt)
+        .noticeRouter(.toast, title: String(localized: "Agent 操作未完成"), message: failure)
         .onChange(of: currentError, initial: true) { _, error in onError?(error) }
     }
     private var canChange: Bool { model.connected && model.busyID == nil }
@@ -161,6 +158,14 @@ struct DeviceAgentSection: View {
 
     private var currentError: String? {
         !showsAddAgents && configuration == nil ? schemaError ?? model.error : nil
+    }
+
+    /// `currentError` as a notice, unless the host shows it through `onError`.
+    private var failure: Binding<String?> {
+        Binding(
+            get: { onError == nil ? currentError : nil },
+            set: { if $0 == nil { schemaError = nil; model.dismissError() } }
+        )
     }
 }
 

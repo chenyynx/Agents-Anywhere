@@ -13539,6 +13539,78 @@
         }
       }
     },
+    "已复制会话 ID": {
+      "comment": "Notice redesign v1 (bottom toast / full-screen empty state).",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Session ID copied"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已复制会话 ID"
+          }
+        }
+      }
+    },
+    "已复制消息": {
+      "comment": "Notice redesign v1 (bottom toast / full-screen empty state).",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Message copied"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已复制消息"
+          }
+        }
+      }
+    },
+    "您已离线": {
+      "comment": "Notice redesign v1 (bottom toast / full-screen empty state).",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "You're offline"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "您已离线"
+          }
+        }
+      }
+    },
+    "请检查您的网络连接。": {
+      "comment": "Notice redesign v1 (bottom toast / full-screen empty state). Official: check_your_internet_and_try_again.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Check your internet connection."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请检查您的网络连接。"
+          }
+        }
+      }
+    },
     "复制回复": {
       "comment": "Shared with Web: dashboard.session.copyReply. Sync with ios/scripts/web_copy.py.",
       "extractionState": "manual",
@@ -15394,6 +15466,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "服务器是否已创建设备尚未确认。请先关闭此页并刷新设备列表，确认结果后再创建。"
+          }
+        }
+      }
+    },
+    "服务器暂时不可用，请稍后重试。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The server is temporarily unavailable. Please try again later."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "服务器暂时不可用，请稍后重试。"
           }
         }
       }
@@ -28092,6 +28181,635 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "开启后双指扭动可转动图谱，松手会慢慢停下"
+          }
+        }
+      }
+    },
+    "Claude 会尽快读取这些消息": {
+      "comment": "Notice redesign v1 (integration).",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Claude will read these as soon as it can"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Claude 会尽快读取这些消息"
+          }
+        }
+      }
+    },
+    "%lld 条等待中": {
+      "comment": "Notice redesign v1 (integration).",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld waiting"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld waiting"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 条等待中"
+          }
+        }
+      }
+    },
+    "%@ 重新上线后即可继续发送。": {
+      "comment": "Notice redesign v1 (integration).",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "You can send again once %@ is back online."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 重新上线后即可继续发送。"
+          }
+        }
+      }
+    },
+    "%lld 个附件": {
+      "comment": "Notice redesign v1 (integration).",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld attachment"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld attachments"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 个附件"
+          }
+        }
+      }
+    },
+    "%lld 条消息等待中": {
+      "comment": "Notice redesign v1 (integration).",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld message waiting"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld messages waiting"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 条消息等待中"
+          }
+        }
+      }
+    },
+    "会话为只读": {
+      "comment": "Notice redesign v1 (integration).",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This session is read-only"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "会话为只读"
+          }
+        }
+      }
+    },
+    "会话已归档": {
+      "comment": "Notice redesign v1 (integration).",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This session is archived"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "会话已归档"
+          }
+        }
+      }
+    },
+    "会话由其他设备控制": {
+      "comment": "Notice redesign v1 (integration).",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Another device is controlling this session"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "会话由其他设备控制"
+          }
+        }
+      }
+    },
+    "展开提示详情": {
+      "comment": "Notice redesign v1 (integration).",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show notice details"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "展开提示详情"
+          }
+        }
+      }
+    },
+    "收起提示详情": {
+      "comment": "Notice redesign v1 (integration).",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hide notice details"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "收起提示详情"
+          }
+        }
+      }
+    },
+    "已归档的会话只能查看。": {
+      "comment": "Notice redesign v1 (integration).",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Archived sessions can only be viewed."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已归档的会话只能查看。"
+          }
+        }
+      }
+    },
+    "此会话不能在这里发送消息。": {
+      "comment": "Notice redesign v1 (integration).",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Messages can’t be sent to this session from here."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此会话不能在这里发送消息。"
+          }
+        }
+      }
+    },
+    "接管后可在这里继续发送消息。": {
+      "comment": "Notice redesign v1 (integration).",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Take over to keep sending messages here."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "接管后可在这里继续发送消息。"
+          }
+        }
+      }
+    },
+    "您的消息未能发送。消息内容已放回输入框中。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Your message wasn’t sent. It’s back in the input field."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "您的消息未能发送。消息内容已放回输入框中。"
+          }
+        }
+      }
+    },
+    "您已离线。重新连接后将发送您的消息。": {
+      "comment": "Notice redesign v1 (integration).",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "You’re offline. Your message will be sent when you reconnect."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "您已离线。重新连接后将发送您的消息。"
+          }
+        }
+      }
+    },
+    "撤回发送": {
+      "comment": "Notice redesign v1 (integration).",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unsend"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "撤回发送"
+          }
+        }
+      }
+    },
+    "显示完整消息": {
+      "comment": "Notice redesign v1 (integration).",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show Full Message"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "显示完整消息"
+          }
+        }
+      }
+    },
+    "消息发送失败": {
+      "comment": "Notice redesign v1 (integration).",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Message failed to send"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "消息发送失败"
+          }
+        }
+      }
+    },
+    "电脑已离线": {
+      "comment": "Notice redesign v1 (integration).",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Computer is offline"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "电脑已离线"
+          }
+        }
+      }
+    },
+    "电脑重新上线后即可继续发送。": {
+      "comment": "Notice redesign v1 (integration).",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "You can send again once the computer is back online."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "电脑重新上线后即可继续发送。"
+          }
+        }
+      }
+    },
+    "等待发送的消息": {
+      "comment": "Notice redesign v1 (integration).",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Message waiting to send"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "等待发送的消息"
+          }
+        }
+      }
+    },
+    "轻点查看等待中的消息": {
+      "comment": "Notice redesign v1 (integration).",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tap to see the waiting messages"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "轻点查看等待中的消息"
+          }
+        }
+      }
+    },
+    "这条消息已在发送，无法撤回。": {
+      "comment": "Notice redesign v1 (integration).",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This message is already sending and can’t be unsent."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这条消息已在发送，无法撤回。"
+          }
+        }
+      }
+    },
+    "长按可显示完整消息、撤回发送或复制": {
+      "comment": "Notice redesign v1 (integration).",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Touch and hold to show the full message, unsend or copy it"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "长按可显示完整消息、撤回发送或复制"
+          }
+        }
+      }
+    },
+    "无法保存标记": {
+      "comment": "Notice redesign v1 (integration).",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn’t save markup"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法保存标记"
+          }
+        }
+      }
+    },
+    "请重试。": {
+      "comment": "Notice redesign v1 (integration).",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Please try again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请重试。"
+          }
+        }
+      }
+    },
+    "没成功": {
+      "comment": "Notice redesign v1 (integration).",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "That didn’t work"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没成功"
+          }
+        }
+      }
+    },
+    "没能创建": {
+      "comment": "Notice redesign v1 (integration).",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn’t create it"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没能创建"
+          }
+        }
+      }
+    },
+    "%@ 的回复已中断。": {
+      "comment": "Notice redesign v1 (integration).",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@’s reply was interrupted."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ 的回复已中断。"
+          }
+        }
+      }
+    },
+    "二维码已过期": {
+      "comment": "Notice redesign v1 (QR login expired empty state).",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "QR code expired"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "二维码已过期"
+          }
+        }
+      }
+    },
+    "重新扫码": {
+      "comment": "Notice redesign v1 (QR login expired empty state).",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Scan again"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重新扫码"
+          }
+        }
+      }
+    },
+    "无法打开会话": {
+      "comment": "Notice redesign v1 (full-screen empty state on a failed first open).",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn’t open the session"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法打开会话"
+          }
+        }
+      }
+    },
+    "无法加载对话选项": {
+      "comment": "Notice redesign v1 (danger notice for a failed settings load).",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn’t load the chat options"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法加载对话选项"
           }
         }
       }

@@ -29,10 +29,7 @@ struct ChatCodeFullScreenView: View {
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .topBarLeading) {
-                        Button { dismiss() } label: {
-                            AppSymbol("xmark", size: 15)
-                        }
-                        .accessibilityLabel(String(localized: "关闭"))
+                        SheetCloseButton { dismiss() }
                     }
                     ToolbarItem(placement: .topBarTrailing) {
                         Button {

@@ -1690,7 +1690,7 @@ final class V2SessionRepository {
         // The read must also start after the write: joining a round that was
         // already in flight could apply live facts that predate it.
         do { try await reconcile(entry, requiringRoundAfter: entry.recoverySequence) }
-        catch { if isCurrent(entry) { entry.error = V2ClientFailure(error); emit(entry) } }
+        catch { if isCurrent(entry) { reportFollowUpReadFailure(error, entry: entry, site: "setTakeover") } }
     }
 
     func setSelection(sessionId: V2SessionID, scope: V2RuntimeSelectionScope, selectionId: V2SelectionID?) async throws {
@@ -1741,7 +1741,14 @@ final class V2SessionRepository {
             guard let failure, !Task.isCancelled, self.isCurrent(entry) else { return }
             entry.predictedIdleSequence = nil
             entry.model.runtime.endPredictedIdle()
-            entry.error = V2ClientFailure(failure)
+            // A round displaced by a newer read or lifecycle is not the
+            // user's failure: the optimistic idle still rolls back, but the
+            // error channel (the toast) stays quiet.
+            if self.silencesCacheSupersession(failure) {
+                self.recordSilencedFailure(failure, entry: entry, site: "followUpReconcile")
+            } else {
+                entry.error = V2ClientFailure(failure)
+            }
             emit(entry)
         }
     }
@@ -1759,7 +1766,7 @@ final class V2SessionRepository {
         catch {
             // The action already succeeded. A failed read must not turn an
             // accepted approval into a retryable write failure in the UI.
-            if isCurrent(entry) { entry.error = V2ClientFailure(error); emit(entry) }
+            if isCurrent(entry) { reportFollowUpReadFailure(error, entry: entry, site: "respond") }
         }
     }
 
@@ -1951,7 +1958,11 @@ final class V2SessionRepository {
                 dedupe: false
             )
             try requireCurrent(entry, version: version)
-            guard snapshot.session.id == entry.id else { throw CacheError.invalidated }
+            // A snapshot for another session is a server/data fault, not a
+            // displaced read: its own case keeps it off the supersession
+            // silence (`silencesCacheSupersession`) while every other check
+            // and its copy treat it exactly like `.invalidated`.
+            guard snapshot.session.id == entry.id else { throw CacheError.snapshotMismatch }
             // A snapshot replaces the projection, so the merge guard cannot
             // protect rows the reader already completed; the deferred snapshot
             // carries summaries for them. Carry those rows across the
@@ -2222,7 +2233,14 @@ final class V2SessionRepository {
                     entry.projection?.markStale()
                     self.invalidateCatalogs(entry)
                     let failure = V2ClientFailure(error)
-                    entry.error = failure
+                    // An invalidated/superseded read only means a newer one
+                    // owns the entry; reconnect as before, but log it instead
+                    // of surfacing it as the session's error.
+                    if self.silencesCacheSupersession(error) {
+                        self.recordSilencedFailure(error, entry: entry, site: "socket")
+                    } else {
+                        entry.error = failure
+                    }
                     guard failure.permitsAutomaticReconnect else {
                         entry.connection = .failed(failure.message)
                         self.emit(entry, persist: false)
@@ -2856,8 +2874,50 @@ final class V2SessionRepository {
     /// round, because the newer read owns the projection now.
     private func isRebuildSuperseded(_ error: Error) -> Bool {
         if isSuperseded(error) { return true }
-        if let cache = error as? CacheError, cache == .invalidated { return true }
+        // `.snapshotMismatch` was thrown as `.invalidated` before it had its
+        // own case; this pre-existing rebuild guard keeps treating it alike.
+        if let cache = error as? CacheError, cache == .invalidated || cache == .snapshotMismatch { return true }
         return false
+    }
+
+    /// Whether `error` only says a newer read or lifecycle owns the entry now
+    /// (`CacheError.invalidated` / `.superseded`, bare or inside a recovery
+    /// apply failure) and the kill switch keeps such failures off the error
+    /// channel. Cancellation is not covered here; callers already guard it.
+    /// `.snapshotMismatch` (a snapshot for another session id) is a real
+    /// fault and is deliberately not silenced.
+    private func silencesCacheSupersession(_ error: Error) -> Bool {
+        let cause = (error as? V2SessionRecoveryApplyFailure)?.underlying ?? error
+        let isSupersession: Bool
+        if let cache = cause as? CacheError {
+            isSupersession = cache == .invalidated || cache == .superseded
+        } else {
+            isSupersession = false
+        }
+        return NoticeSilenceInvalidated.silences(isCacheSupersession: isSupersession)
+    }
+
+    /// The trail a silenced failure leaves instead of a toast.
+    private func recordSilencedFailure(_ error: Error, entry: Entry, site: String) {
+        let cause = (error as? V2SessionRecoveryApplyFailure)?.underlying ?? error
+        ClientDiagnosticsLog.shared.record(
+            kind: "notice.silenced",
+            sessionID: entry.id,
+            detail: ["site": site, "error": String(describing: cause)],
+            severity: "info",
+            dedupe: true
+        )
+    }
+
+    /// A confirmed write's follow-up read failed: report it on the error
+    /// channel unless it was merely displaced by a newer read.
+    private func reportFollowUpReadFailure(_ error: Error, entry: Entry, site: String) {
+        if silencesCacheSupersession(error) {
+            recordSilencedFailure(error, entry: entry, site: site)
+            return
+        }
+        entry.error = V2ClientFailure(error)
+        emit(entry)
     }
 
     private func entry(for rawID: V2SessionID) -> Entry {
@@ -3192,10 +3252,15 @@ private enum CacheError: LocalizedError, Equatable {
     case invalidated
     case superseded
     case connectionClosed
+    /// The hydrate snapshot names another session id. Until the notice
+    /// redesign it was thrown as `.invalidated`; it keeps that copy so the
+    /// error users see is unchanged, but it is never silenced as a displaced
+    /// read.
+    case snapshotMismatch
 
     var errorDescription: String? {
         switch self {
-        case .invalidated: String(localized: "The session request no longer belongs to the active cache.")
+        case .invalidated, .snapshotMismatch: String(localized: "The session request no longer belongs to the active cache.")
         case .superseded: String(localized: "The session recovery was superseded by a newer connection lifecycle.")
         case .connectionClosed: String(localized: "The session connection closed.")
         }

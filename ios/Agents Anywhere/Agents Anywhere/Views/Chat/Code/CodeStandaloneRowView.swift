@@ -29,6 +29,9 @@ struct CodeStandaloneRowView: View, Equatable {
     var inlineNotices: [SessionNoticeModel] = []
     /// The official interrupted-response notice sits under this row.
     var showsInterruptedNotice = false
+    /// The notice's 「重试」: an explicit re-read of the session state, never a
+    /// replay of the stopped turn.
+    var onRetryInterrupted: (() -> Void)? = nil
     var onToolDetail: (CodeToolDetailRequest) -> Void = { _ in }
     var onThinkingDetail: (CodeThinkingDetailRequest) -> Void = { _ in }
 
@@ -47,7 +50,8 @@ struct CodeStandaloneRowView: View, Equatable {
         VStack(alignment: .leading, spacing: 4) {
             content
             if showsInterruptedNotice {
-                ChatInterruptedNoticeCard(agentName: chat.agentName)
+                ChatInterruptedNoticeCard(agentName: chat.agentName,
+                                          onRetry: onRetryInterrupted)
                     // The stack's 4 pt spacing already separates this footer;
                     // 4 more matches the official card's top gap.
                     .padding(.top, 4)

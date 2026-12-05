@@ -143,21 +143,31 @@ private struct ChatToolbarSubtitle: View {
     /// renders 277 px and a 4 px stem at wght 400.
     @ScaledMetric(relativeTo: .caption) private var subtitleSize: CGFloat = 13
 
+    /// Connection facts (network/device offline) are the composer's hairline
+    /// capsule now, not header copy; runtime states stay here (pp 2026-12-05).
+    private var visibleStatus: ChatHeaderStatus? {
+        guard let status else { return nil }
+        switch status {
+        case .networkOffline, .deviceOffline: return nil
+        default: return status
+        }
+    }
+
     private var text: String {
-        [subtitle, status?.title].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+        [subtitle, visibleStatus?.title].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
     }
     var body: some View {
         HStack(spacing: 4) {
             // The not-ready state has no icon slot: the title and subtitle are
             // swept by the shared activity shimmer (no spinner, no glyph, no copy).
-            if let status, !status.isGlow {
+            if let status = visibleStatus, !status.isGlow {
                 Group {
                     if status.isProgress { ProgressView().controlSize(.mini) }
                     else { AppSymbol(status.symbol, size: 12) }
                 }.frame(width: lineHeight, height: lineHeight)
             }
             Text(verbatim: text).lineLimit(1)
-                .modifier(StatusShimmer(active: status?.isGlow == true))
+                .modifier(StatusShimmer(active: visibleStatus?.isGlow == true))
         }
         .font(Font(MarkdownFontFactory.font(name: CodePageTheme.sansFontName,
                                             size: subtitleSize,
@@ -170,7 +180,7 @@ private struct ChatToolbarSubtitle: View {
         .foregroundStyle(Color.primary.opacity(0.55))
         .frame(height: lineHeight)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel([subtitle, status?.detail].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
+        .accessibilityLabel([subtitle, visibleStatus?.detail].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
     }
 }
 

@@ -85,7 +85,7 @@ struct RuntimeConfigurationSheet: View {
                 .padding(18).frame(maxWidth: 720).frame(maxWidth: .infinity)
                 .background(.bar)
             }
-            .overlay(alignment: .top) { ChatErrorToasts(store: toasts, isRetrying: false, onRetry: { _ in }) }
+            .overlay(alignment: .top) { ChatToastNoticeSlot(store: toasts, isRetrying: false, onRetry: { _ in }) }
         }
         .appSheetPresentation(.expanded).interactiveDismissDisabled(isSaving || hasChanges)
         .confirmDiscardChanges($confirmsDiscard) { dismiss() }

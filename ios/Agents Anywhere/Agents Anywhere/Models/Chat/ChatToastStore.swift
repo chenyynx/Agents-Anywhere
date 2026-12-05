@@ -171,10 +171,25 @@ struct ChatNotification: Equatable {
     /// against the right notice. Nil for every non-notification toast.
     func notification(for source: String) -> ChatNotification? { latestNotifications[source] }
 
+    /// The failure a failure-channel source currently holds, so the composer
+    /// notice slot can classify it by kind and server code
+    /// (`InputNoticeSources.kind`). Nil for the notice and notification
+    /// channels and for a cleared source. Read-only: the store's dedup and
+    /// dismissal semantics are untouched.
+    func failure(for source: String) -> V2ClientFailure? { latest[source] }
+
     /// The toast slot for a notification notice. Prefixed so it can never
     /// collide with the failure/notice sources (`session`, `runtime`, …), which
     /// occupy the same store.
     static func notificationSource(_ noticeId: String) -> String { "notif:\(noticeId)" }
+
+    /// A neutral, information-only toast on its own source (a command's
+    /// success while the bottom toast is switched off). Replaces whatever the
+    /// source showed; `dismiss(_:)` removes it.
+    func showInfo(source: String, title: String, message: String) {
+        items.removeAll { $0.id == source }
+        items.append(ChatToast(id: source, title: title, message: message, canRetry: false, severity: .info))
+    }
 
     func dismiss(_ id: String) { items.removeAll { $0.id == id } }
 }

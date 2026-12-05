@@ -9,8 +9,11 @@ struct ManualLoginView: View {
     @State private var isClosing = false
     @State private var loginRequest: WebLoginRequest?
     @State private var statusMessage: String?
-    @State private var alertMessage: String?
-    @State private var alertTitle = String(localized: "Sign In Failed")
+    /// A failed sign-in stays inside the form (notice redesign: a login
+    /// failure is a form-level error, not a popup).
+    @State private var inlineError: String?
+    /// Bumped on every failure so the same error twice still buzzes once each.
+    @State private var errorTick = 0
 
     static let cloudServer = "https://web.agents-anywhere.com"
 
@@ -31,6 +34,9 @@ struct ManualLoginView: View {
 
                     AuthGlassButton(String(localized: "Connect to your self-hosted instance"), systemImage: "server.rack") {
                         statusMessage = nil
+                        // A cloud failure must not follow the user onto the
+                        // self-hosted form as if that form had failed.
+                        inlineError = nil
                         path.append(.selfHosted)
                     }
                     .disabled(isSigningIn)
@@ -75,39 +81,46 @@ struct ManualLoginView: View {
             if next.count < previous.count {
                 cancelSignIn()
                 statusMessage = nil
+                inlineError = nil
             }
         }
         .onDisappear { cancelSignIn() }
-        .alert(alertTitle, isPresented: Binding(
-            get: { alertMessage != nil },
-            set: { if !$0 { alertMessage = nil } },
-        )) {
-            if appState.authNeedsLocalNetworkSettings {
-                Button(String(localized: "Open Settings")) {
-                    if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
-                }
-            }
-            Button(String(localized: "OK"), role: .cancel) {}
-        } message: {
-            Text(alertMessage ?? String(localized: "The server could not be reached."))
-        }
+        // The inline failure replaces the old routed notice; it keeps the
+        // notice's single warning cue (claimed through the shared gate).
+        .sensoryFeedback(.warning, trigger: errorTick) { _, _ in HapticGate.claimPopupHaptic() }
         .appSheetPresentation(.compact)
     }
 
     private var isSigningIn: Bool { loginRequest != nil }
 
     @ViewBuilder private var loginStatus: some View {
-        if isSigningIn {
-            Button(String(localized: "Cancel Sign In"), action: cancelSignIn)
-                .font(.subheadline)
+        VStack(alignment: .leading, spacing: 8) {
+            if isSigningIn {
+                Button(String(localized: "Cancel Sign In"), action: cancelSignIn)
+                    .font(.subheadline)
+            }
+            if let inlineError {
+                Text(inlineError)
+                    .font(.footnote)
+                    .foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+                if appState.authNeedsLocalNetworkSettings {
+                    Button(String(localized: "Open Settings")) {
+                        if let url = URL(string: UIApplication.openSettingsURLString) {
+                            UIApplication.shared.open(url)
+                        }
+                    }
+                    .font(.footnote.weight(.semibold))
+                }
+            }
+            if let statusMessage { Text(statusMessage).font(.footnote).foregroundStyle(.secondary) }
         }
-        if let statusMessage { Text(statusMessage).font(.footnote).foregroundStyle(.secondary) }
     }
 
     private func startSignIn(server: String) {
         guard loginRequest == nil else { return }
         statusMessage = nil
-        alertMessage = nil
+        inlineError = nil
         loginRequest = WebLoginRequest(server: server)
     }
 
@@ -127,8 +140,12 @@ struct ManualLoginView: View {
         defer { if loginRequest?.id == request.id { loginRequest = nil } }
         guard let url = await appState.checkServer(request.server) else {
             guard isCurrent(request) else { return }
-            alertTitle = appState.authNeedsLocalNetworkSettings ? String(localized: "Local Network Access") : String(localized: "Server Unavailable")
-            alertMessage = appState.authError ?? String(localized: "The server could not be reached.")
+            let title = appState.authNeedsLocalNetworkSettings
+                ? String(localized: "Local Network Access")
+                : String(localized: "Server Unavailable")
+            let message = appState.authError ?? String(localized: "The server could not be reached.")
+            inlineError = title + "\n" + message
+            errorTick += 1
             return
         }
         guard isCurrent(request) else { return }
@@ -138,14 +155,19 @@ struct ManualLoginView: View {
             await appState.completeOAuthLogin(serverURL: url, token: token, showSignedInRoute: false)
             guard isCurrent(request) else { return }
             if appState.authError == nil, appState.me != nil { path.append(.success) }
-            else { alertTitle = String(localized: "Sign In Failed"); alertMessage = appState.authError ?? String(localized: "The login could not be completed.") }
+            else {
+                inlineError = String(localized: "Sign In Failed") + "\n"
+                    + (appState.authError ?? String(localized: "The login could not be completed."))
+                errorTick += 1
+            }
         } catch is CancellationError { }
         catch OAuthLoginError.cancelled {
             if isCurrent(request) { statusMessage = OAuthLoginError.cancelled.localizedDescription }
         }
         catch {
             guard isCurrent(request) else { return }
-            alertTitle = String(localized: "Sign In Failed"); alertMessage = error.localizedDescription
+            inlineError = String(localized: "Sign In Failed") + "\n" + error.localizedDescription
+            errorTick += 1
         }
     }
 

@@ -606,7 +606,15 @@ final class SessionChatModel {
 
     func loadSettings() async {
         guard !isLoadingSettings, session.isValid else { return }
-        guard session.runtime.isFresh else { settingsError = String(localized: "连接恢复后可更改对话选项。"); return }
+        guard session.runtime.isFresh else {
+            // Keep a catalog that was already loaded through the stale
+            // background→foreground window; only an empty one needs the
+            // "reconnect to change" notice.
+            settingsError = settings.catalog.models.isEmpty && settings.catalog.permissions.isEmpty
+                ? String(localized: "连接恢复后可更改对话选项。")
+                : nil
+            return
+        }
         isLoadingSettings = true
         settingsError = nil
         defer { isLoadingSettings = false }
@@ -614,7 +622,15 @@ final class SessionChatModel {
             let catalogs = try await repository.catalogs(sessionId: session.id, capabilities: session.runtime.capabilities)
             guard session.isValid, !Task.isCancelled else { return }
             settings.replace(ChatSettingsCatalog(catalogs), selections: currentSelections, defaults: false)
-        } catch { if session.isValid { self.settingsError = error.localizedDescription } }
+        } catch {
+            // The sheet's `.task` cancels on dismiss or when its capability
+            // inputs change; a cancellation is not a load failure and must
+            // not flash the danger card (pp 2026-12-05).
+            let cancelled = error is CancellationError || (error as? URLError)?.code == .cancelled
+            if session.isValid, !Task.isCancelled, !cancelled {
+                self.settingsError = error.localizedDescription
+            }
+        }
     }
 
     private var currentSelections: [V2RuntimeSelectionScope: V2SelectionID] {
@@ -1023,7 +1039,9 @@ final class SessionChatModel {
         }
         queueEnqueueTick += 1
         Task {
-            _ = await uploadQueuedAttachments(item)
+            // Through the single flight: an enqueue that lands while another
+            // pass is uploading must not send the same attachment twice.
+            await completeQueuedUploads()
             // The upload may have been the last closed gate; give the queue its
             // turn now instead of waiting for the next frame.
             session.evaluateSendQueue()
@@ -1046,17 +1064,56 @@ final class SessionChatModel {
         session.evaluateSendQueue()
     }
 
+    /// Single flight for the queued-attachment pass. Opening the page, a
+    /// reconnect, the banner's retry and an enqueue's eager upload can
+    /// overlap; two concurrent passes upload the same attachment twice and
+    /// can pause the queue for a failure the other pass was about to clear. A
+    /// caller that arrives mid-pass joins it and asks for one more pass
+    /// afterwards, since the queue can gain a message while the pass iterates
+    /// its snapshot.
+    @ObservationIgnored private var queuedUploadsPass: Task<Void, Never>?
+    @ObservationIgnored private var queuedUploadsRerunRequested = false
+
+    /// Test-visible: a join has asked the running pass for one more pass.
+    /// Lets a test observe that the joiner really joined instead of sleeping.
+    var queuedUploadsRerunPending: Bool { queuedUploadsRerunRequested }
+
     /// Uploads every queued message's remaining attachments. A failure pauses
     /// the queue with the failure reason (the banner is the only outlet for it,
     /// so no toast is raised here); a clean pass lets the session evaluate a
     /// drain. Called after a connect/foreground too, to finish uploads that
     /// began while offline.
     func completeQueuedUploads() async {
-        for item in session.sendQueue.items where !item.isUploadComplete {
-            // A failed upload pauses the queue; stop here and leave the rest.
-            if await uploadQueuedAttachments(item) == false { return }
+        if let pass = queuedUploadsPass {
+            queuedUploadsRerunRequested = true
+            await pass.value
+            return
         }
-        session.evaluateSendQueue()
+        let pass = Task { @MainActor [weak self] in
+            guard let self else { return }
+            while true {
+                self.queuedUploadsRerunRequested = false
+                var failed = false
+                for item in self.session.sendQueue.items where !item.isUploadComplete {
+                    // A failed upload pauses the queue; stop here and leave
+                    // the rest.
+                    if await self.uploadQueuedAttachments(item) == false {
+                        failed = true
+                        break
+                    }
+                }
+                // A failure owns the pause. The attempt that just failed IS
+                // the joiner's attempt (their entrance landed mid-flight), so
+                // a rerun must not retry the same upload immediately.
+                if failed || !self.queuedUploadsRerunRequested || !self.session.isValid {
+                    self.queuedUploadsPass = nil
+                    if !failed { self.session.evaluateSendQueue() }
+                    return
+                }
+            }
+        }
+        queuedUploadsPass = pass
+        await pass.value
     }
 
     /// Uploads one queued message's missing attachments, mirroring the send
@@ -1138,6 +1195,9 @@ final class SessionChatModel {
             return
         }
         let selected = draft.attachments
+        // Offline, `canAttach` is false only because the facts are stale; the
+        // queue uploads on reconnect, and a runtime that said it cannot take
+        // files (`attachmentDelivery == .unavailable`) is still refused.
         guard selected.isEmpty || canAttach else {
             refuse(String(localized: "当前无法发送带附件的消息，请稍后再试。"))
             return
@@ -1216,7 +1276,9 @@ final class SessionChatModel {
             }
             queueEnqueueTick += 1
             Task {
-                _ = await uploadQueuedAttachments(item)
+                // Through the single flight: an enqueue that lands while
+                // another pass is uploading must not upload twice.
+                await completeQueuedUploads()
                 session.evaluateSendQueue()
             }
             return

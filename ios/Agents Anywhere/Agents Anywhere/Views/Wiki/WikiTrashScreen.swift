@@ -121,19 +121,11 @@ struct WikiTrashScreen: View {
         } message: { current in
             Text(current.message)
         }
-        .alert(
-            failuresTitle,
-            isPresented: Binding(
-                get: { !failures.isEmpty },
-                set: { presented in
-                    if !presented { failures = [] }
-                }
-            )
-        ) {
-            Button(String(localized: "好"), role: .cancel) { failures = [] }
-        } message: {
-            Text(failureMessage)
-        }
+        .popupHaptic(dialog != nil)
+        .noticeRouter(Binding(
+            get: { failures.isEmpty ? nil : RoutedNotice(.toast, title: failuresTitle, detail: failureMessage) },
+            set: { if $0 == nil { failures = [] } }
+        ))
     }
 
     // MARK: - List

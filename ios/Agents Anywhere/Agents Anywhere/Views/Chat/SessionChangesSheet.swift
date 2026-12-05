@@ -48,13 +48,9 @@ struct SessionChangesSheet: View {
                     changesTitle
                 }
                 ToolbarItem(placement: .topBarLeading) {
-                    Button {
-                        dismiss()
-                    } label: {
-                        AppSymbol("xmark", size: 20)
-                            .foregroundStyle(.primary)
-                    }
-                    .accessibilityLabel(String(localized: "关闭"))
+                    // The shared 14 pt text300 X; this sheet used a 20 pt SF
+                    // xmark and missed the sheet-chrome change.
+                    SheetCloseButton { dismiss() }
                 }
             }
         }
@@ -794,10 +790,7 @@ private struct DiffCommitList: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    Button { dismiss() } label: {
-                        AppSymbol("xmark", size: 20).foregroundStyle(.primary)
-                    }
-                    .accessibilityLabel(String(localized: "关闭"))
+                    SheetCloseButton { dismiss() }
                 }
             }
         }

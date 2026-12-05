@@ -119,7 +119,8 @@ struct ChatSidebarProjects: View {
         .alert(action?.deletes == true ? String(localized: "删除项目？") : String(localized: "归档这个项目的会话？"), isPresented: Binding(
             get: { action != nil }, set: { if !$0 { action = nil } })) {
             Button(String(localized: "取消"), role: .cancel) { action = nil }
-            Button(action?.deletes == true ? String(localized: "删除") : String(localized: "归档"), role: .destructive) {
+            Button(action?.deletes == true ? String(localized: "删除") : String(localized: "归档"),
+                   role: action?.deletes == true ? .destructive : nil) {
                 guard let pending = action else { return }
                 action = nil
                 perform(pending.project.id) {
@@ -130,9 +131,8 @@ struct ChatSidebarProjects: View {
         } message: {
             Text(action?.deletes == true ? String(localized: "只有没有会话的项目可以删除，设备上的文件会保留。") : String(localized: "Archive all sessions in \(action?.project.name ?? "")? The project will remain available for future sessions."))
         }
-        .alert(String(localized: "操作未完成"), isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
-            Button(String(localized: "好")) { error = nil }
-        } message: { Text(error ?? "") }
+        .popupHaptic(action != nil)
+        .noticeRouter(.toast, title: String(localized: "操作未完成"), message: $error)
     }
 
     private var expanded: Set<String> { repository.sidebarPreferences.expandedProjects }
@@ -289,6 +289,6 @@ struct ArchivedSessionsSheet: View {
             .refreshable { await repository.refresh() }
         }
         .appSheetPresentation(.compact)
-        .alert(String(localized: "无法恢复会话，请稍后重试。"), isPresented: $restoreError) { Button(String(localized: "好"), role: .cancel) {} }
+        .noticeRouter(.toast, title: String(localized: "无法恢复会话，请稍后重试。"), isPresented: $restoreError, detail: nil)
     }
 }

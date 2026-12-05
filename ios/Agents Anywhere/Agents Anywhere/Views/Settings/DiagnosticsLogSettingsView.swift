@@ -199,7 +199,9 @@ struct DiagnosticsLogSettingsView: View {
                 ClientDiagnosticsLog.shared.clear()
                 reload()
             }
+            Button(String(localized: "Cancel"), role: .cancel) {}
         }
+        .popupHaptic(confirmsClear)
         .sheet(isPresented: $showsShare) {
             DiagnosticsShareSheet(items: shareItems)
         }

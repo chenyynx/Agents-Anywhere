@@ -158,13 +158,8 @@ struct ChatShellView: View {
                 presentationID: newSessionPresentationID,
                 connectors: { [appState] in appState.connectors })
         }
-        .alert(String(localized: "Could not update session"), isPresented: sessionActionErrorBinding) {
-            Button(String(localized: "OK"), role: .cancel) {
-                appState.dismissSessionActionError()
-            }
-        } message: {
-            Text(appState.sessionActionError ?? "")
-        }
+        .noticeRouter(.toast, title: String(localized: "Could not update session"),
+                      message: sessionActionErrorMessage, dismissTitle: String(localized: "OK"))
         .sheet(item: agentSetupBinding) { connector in
             if let services = appState.nativeChatServices {
                 AgentSetupSheet(connector: connector, model: services.agents(on: connector.id)) {
@@ -485,14 +480,10 @@ struct ChatShellView: View {
         }
     }
 
-    private var sessionActionErrorBinding: Binding<Bool> {
+    private var sessionActionErrorMessage: Binding<String?> {
         Binding(
-            get: { appState.sessionActionError != nil },
-            set: { isPresented in
-                if !isPresented {
-                    appState.dismissSessionActionError()
-                }
-            }
+            get: { appState.sessionActionError },
+            set: { if $0 == nil { appState.dismissSessionActionError() } }
         )
     }
 

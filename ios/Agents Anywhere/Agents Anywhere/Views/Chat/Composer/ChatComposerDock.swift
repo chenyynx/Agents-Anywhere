@@ -106,13 +106,15 @@ struct ChatComposerDock: View {
             // Enabled exactly when the tap has an action (see `midTurnAction`).
             canQueue: midTurnAction != .unavailable,
             canStop: canStop,
-            canSend: canSend && draft.canAttemptSend)
+            canSend: effectiveCanSend && draft.canAttemptSend)
     }
+
+    private var effectiveCanSend: Bool { canSend }
 
     var body: some View {
         VStack(spacing: 0) {
             ChatComposer(draft: draft, editor: editor, isStreaming: isStreaming,
-                canSend: canSend, isBusy: isBusy || isSending || importCount > 0,
+                canSend: effectiveCanSend, isBusy: isBusy || isSending || importCount > 0,
                 placeholder: speechError ?? placeholder,
                 maximumEditorHeight: maximumEditorHeight, controls: controls,
                 onSend: send, onStop: {
@@ -272,9 +274,7 @@ struct ChatComposerDock: View {
         // (CANONICAL/11-motion-haptics.md §2.4). The previous impact() made a
         // queue tap vibrate twice.
         .sensoryFeedback(.selection, trigger: queueEnqueueTick) { _, _ in false }
-        .alert(String(localized: "无法添加附件"), isPresented: Binding(get: { attachmentError != nil }, set: { if !$0 { attachmentError = nil } })) {
-            Button(String(localized: "好"), role: .cancel) { attachmentError = nil }
-        } message: { Text(attachmentError ?? "") }
+        .noticeRouter(.inputNotice, title: String(localized: "无法添加附件"), message: $attachmentError)
     }
 
     // MARK: - Live dictation

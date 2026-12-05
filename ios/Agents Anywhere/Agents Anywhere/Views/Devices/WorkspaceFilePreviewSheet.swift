@@ -29,7 +29,7 @@ struct WorkspaceFilePreviewSheet: View {
     var body: some View {
         NavigationStack {
             ZStack {
-                if let url {
+                if let url, error == nil {
                     WorkspacePreviewWebView(url: url, onLoaded: { loading = false }, onFailure: {
                         loading = false; error = $0
                     }, onClose: { dismiss() }, onExternal: { openURL($0) },
@@ -37,11 +37,27 @@ struct WorkspaceFilePreviewSheet: View {
                         onDownloading: { isDownloading = $0 })
                         .id(url)
                 }
-                if let error {
-                    ContentUnavailableView {
-                        Label(String(localized: "无法预览文件"), appSymbol: "doc.badge.ellipsis")
-                    } description: { Text(error) } actions: { Button(String(localized: "重试")) { attempt += 1 }.disabled(!canRead) }
-                    .background(Color(uiColor: .systemBackground))
+                if !canRead && url == nil {
+                    // With nothing to preview the old bottom strip was the only
+                    // child of the stack, so it floated mid-sheet (pp 2026-12-05).
+                    // The official offline page is a centred empty state.
+                    ZStack {
+                        Color(uiColor: .systemBackground)
+                        FullScreenEmptyState.offline { attempt += 1 }
+                    }
+                } else if let error {
+                    // A preview that fails is a page-level state, like the
+                    // official offline page — not a danger card floating in an
+                    // empty sheet (pp 2026-12-05). The page background hides the
+                    // failed WebView underneath.
+                    ZStack {
+                        Color(uiColor: .systemBackground)
+                        FullScreenEmptyState(
+                            icon: "anthropicon.warning",
+                            title: String(localized: "无法预览文件"),
+                            message: previewFailureText(error),
+                            onRetry: canRead ? { attempt += 1 } : nil)
+                    }
                 } else if loading { ProgressView(String(localized: "加载预览…")).padding(20).background(.regularMaterial, in: .rect(cornerRadius: 18)) }
             }
             // The Web preview paints its own page background; letting the whole
@@ -52,7 +68,9 @@ struct WorkspaceFilePreviewSheet: View {
             .ignoresSafeArea(.container, edges: .bottom)
             .navigationTitle(name.isEmpty ? String(localized: "文件预览") : name).navigationBarTitleDisplayMode(.inline)
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                if !canRead { Text(String(localized: "设备或网络已离线，恢复连接后可重新加载。"))
+                // Only a preview that is already on screen keeps the old bottom
+                // strip; the empty state above owns the whole page otherwise.
+                if !canRead, url != nil, error == nil { Text(String(localized: "设备或网络已离线，恢复连接后可重新加载。"))
                     .font(.footnote).foregroundStyle(.secondary).padding(12).frame(maxWidth: .infinity).background(.regularMaterial) }
             }
             .toolbar {
@@ -75,7 +93,7 @@ struct WorkspaceFilePreviewSheet: View {
         }
         .appSheetPresentation(.expanded)
         .overlay(alignment: .top) {
-            ChatErrorToasts(store: toasts, isRetrying: false, onRetry: { _ in })
+            ChatToastNoticeSlot(store: toasts, isRetrying: false, onRetry: { _ in })
         }
         .sheet(item: $downloadedFile) { file in
             WorkspaceFileActivitySheet(file: file) { error in
@@ -99,6 +117,18 @@ struct WorkspaceFilePreviewSheet: View {
             await openInBrowser()
         }
     }
+    /// `HTTPTransport` falls back to Foundation's English status phrase for an
+    /// HTTP error, so a 500 would read "internal server error" in the page.
+    /// The preview state shows a sentence instead.
+    private func previewFailureText(_ message: String) -> String {
+        switch message.lowercased() {
+        case "internal server error", "bad gateway", "service unavailable", "gateway timeout":
+            return String(localized: "服务器暂时不可用，请稍后重试。")
+        default:
+            return message
+        }
+    }
+
     private func preparePreviewURL(embedded: Bool = true) async throws -> URL {
         let entry = V2WorkspaceEntry(name: name, path: path, type: "file", size: nil, modifiedAt: nil)
         return try await service.previewURL(connectorId: connectorId, root: root,

@@ -64,6 +64,23 @@ enum V2SendQueuePause: Equatable {
     case failure(String)
 }
 
+/// The outcome of recalling (撤回发送) a waiting message from the pending
+/// stack. Only `.recalled` changed anything; every other case is a report the
+/// UI surfaces, because the message is past the point of a safe local
+/// withdrawal.
+enum V2QueueRecallResult: Equatable {
+    /// Removed from the queue; its text and attachments are back in the composer.
+    case recalled
+    /// A drain has taken this message (`.sending`): the write may already be
+    /// on the wire, so the recall is refused rather than racing it.
+    case inFlight
+    /// The send was accepted (`.awaitingEcho`) or already reconciled into a
+    /// pending/echo row.
+    case alreadySent
+    /// Nothing with this id is waiting (already gone).
+    case notFound
+}
+
 /// The session's outbound queue. It is a pure ordering container with a pause
 /// latch — the session model owns the *decision* to drain, this owns the
 /// *contents*. Shape follows `SessionNoticeStore`: a small `@Observable` store

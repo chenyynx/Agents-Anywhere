@@ -82,11 +82,8 @@ struct WikiAttachmentPicker: View {
             }
             .ignoresSafeArea()
         }
-        .alert(String(localized: "上传失败"), isPresented: errorBinding) {
-            Button(String(localized: "OK"), role: .cancel) { errorText = nil }
-        } message: {
-            Text(errorText ?? "")
-        }
+        .noticeRouter(.toast, title: String(localized: "上传失败"), message: $errorText,
+                      dismissTitle: String(localized: "OK"))
     }
 
     // MARK: - Photos
@@ -211,10 +208,6 @@ struct WikiAttachmentPicker: View {
             return WikiMarkdownEditing.imageMarkdown(path: path, alt: displayName)
         }
         return WikiMarkdownEditing.fileLinkMarkdown(path: path, name: displayName)
-    }
-
-    private var errorBinding: Binding<Bool> {
-        Binding(get: { errorText != nil }, set: { if !$0 { errorText = nil } })
     }
 
     private static func timestamp() -> String {

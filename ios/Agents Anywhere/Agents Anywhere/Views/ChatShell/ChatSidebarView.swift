@@ -168,7 +168,11 @@ struct ChatSidebarView: View {
                                 Button(action: onShowAll) {
                                     HStack(spacing: 3) {
                                         Text(String(localized: "查看全部"))
-                                        AppSymbol("anthropicon.caretRight", size: 10)
+                                        // The official 8x13 chevron; a square
+                                        // 10 pt frame shrank the 8:13 artwork
+                                        // to ~6x10 and read too small.
+                                        AnthropiconView(name: "anthropicon.caretRight",
+                                                       size: .small)
                                     }
                                     .font(.system(size: 13, weight: .regular))
                                     .foregroundStyle(AppTheme.sidebarTextPrimary(colorScheme))
@@ -644,6 +648,7 @@ struct ChatSidebarSessionRow: View {
             Button(String(localized: "Save"), action: submitRename)
                 .disabled(titleDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
+        .popupHaptic(isRenaming, .prompt)
     }
 
     private func beginRename() {

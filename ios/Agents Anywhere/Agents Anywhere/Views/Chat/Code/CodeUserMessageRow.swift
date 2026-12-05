@@ -116,6 +116,8 @@ struct CodeDeliveryGutter: View {
     var pendingOffset: CGFloat = -26
     var issueOffset: CGFloat = -30
 
+    @Environment(\.colorScheme) private var colorScheme
+
     var body: some View {
         if isPending {
             ProgressView().progressViewStyle(.circular).controlSize(.small)
@@ -123,7 +125,9 @@ struct CodeDeliveryGutter: View {
                 .accessibilityLabel(String(localized: "正在发送消息"))
         } else if let onDeliveryIssue {
             Button(action: onDeliveryIssue) {
-                AppSymbol("exclamationmark.circle").foregroundStyle(.red)
+                // Official failure glyph, not the Lucide alert circle.
+                AnthropiconView(name: "anthropicon.warning", size: .small)
+                    .foregroundStyle(CodePageTheme.failureGlyphFailedColor.resolved(for: colorScheme))
                     .frame(width: 24, height: 44)
             }
             .buttonStyle(.plain)

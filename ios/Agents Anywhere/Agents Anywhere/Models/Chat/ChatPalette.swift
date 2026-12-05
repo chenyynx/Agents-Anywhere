@@ -98,8 +98,9 @@ nonisolated enum ChatPalette {
     static let codeSheetBackground = Token(light: 0xF9F9F7, dark: 0x151515)
     /// Navigation title, code ink and the header icons.
     static let codeSheetInk = Token(light: 0x0B0B0B, dark: 0xF0EFEC)
-    /// Line-number gutter ink.
-    static let codeSheetLineNumber = Token(light: 0x91908D, dark: 0xC3C2B7)
+    /// Line-number gutter ink. The 2026-12-05 side-by-side read the light
+    /// capture's core as #525150, not the earlier edge-pixel #91908D.
+    static let codeSheetLineNumber = Token(light: 0x525150, dark: 0xC3C2B7)
     /// Overflow-menu panel. Only the light panel was captured; the dark value
     /// is inferred from the surrounding dark chrome.
     static let codeSheetMenuFill = Token(light: 0xFFFFFF, dark: 0x2C2C2B)

@@ -33,13 +33,15 @@ struct CodeSheetLayoutTests {
         #expect(abs(CodeSheetLayout.numberColumnWidth(lineCount: 1000) - 26.4) < 0.0001)
     }
 
-    @Test("the gutter keeps the number's right edge at 21 pt")
+    @Test("the gutter keeps the number frame at 22 pt and the code origin at 38 pt")
     func gutterRightEdge() {
+        // The captured *ink* positions are 21 (number right) and 39.3 (code
+        // left); the 1 pt / 1.3 pt offsets are the JBM glyph bearings.
         for count in [1, 9, 10, 99, 100, 999] {
             let gutter = CodeSheetLayout.gutter(lineCount: count)
-            #expect(abs(gutter.leading + gutter.width - 21) < 0.0001)
-            #expect(abs(gutter.gap - 18.3) < 0.0001)
-            #expect(abs(gutter.leading + gutter.width + gutter.gap - 39.3) < 0.0001)
+            #expect(abs(gutter.leading + gutter.width - 22) < 0.0001)
+            #expect(abs(gutter.gap - 16) < 0.0001)
+            #expect(abs(gutter.leading + gutter.width + gutter.gap - 38) < 0.0001)
         }
     }
 

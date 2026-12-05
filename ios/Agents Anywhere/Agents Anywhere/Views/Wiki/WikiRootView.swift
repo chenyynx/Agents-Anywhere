@@ -30,7 +30,11 @@ struct WikiRootView: View {
     @Environment(AppState.self) private var appState
     @Environment(\.colorScheme) private var scheme
     @Environment(\.shellTabVisible) private var shellTabVisible
-    @Environment(\.scenePhase) private var scenePhase
+    /// The scene phase, kept outside `@Environment`: an environment value
+    /// re-runs this whole (always-mounted) tab root on every background /
+    /// foreground change (2026-12-06 foreground stall). `WikiScenePhaseRelay`
+    /// reads it in a zero-size leaf and hands it here.
+    @State private var scene = WikiScenePhaseBox()
     @AppStorage("aa.wiki.guide.seen") private var guideSeen = false
     @State private var model: WikiModel?
     /// Latest visibility the shell asked for. Kept outside the long-running
@@ -112,7 +116,7 @@ struct WikiRootView: View {
         // back, unless the last walk is still fresh; pull/⋮/retry force a scan.
         // Re-walking a few hundred files on every switch is a tab-switch cost.
         .onChange(of: shellTabVisible, initial: true) { _, visible in
-            realtimeWanted = visible && scenePhase == .active
+            realtimeWanted = visible && scene.phase == .active
             guard let model else { return }
             if visible {
                 model.updateClient(
@@ -130,7 +134,8 @@ struct WikiRootView: View {
             guard visible, prepared else { return }
             Task { await model.refreshIfStale() }
         }
-        .onChange(of: scenePhase, initial: true) { _, phase in
+        .background { WikiScenePhaseRelay { phase in
+            scene.phase = phase
             realtimeWanted = shellTabVisible && phase == .active
             guard let model else { return }
             if phase == .active, shellTabVisible {
@@ -143,7 +148,7 @@ struct WikiRootView: View {
                 )
             }
             applyRealtime()
-        }
+        } }
         .sheet(isPresented: $showsReorder) {
             if let model {
                 WikiReorderSheet(model: model)
@@ -580,5 +585,25 @@ private struct WikiSyncCloud: View {
         AppSymbol("anthropicon.cloud", size: 15)
             .foregroundStyle(color)
             .accessibilityHidden(true)
+    }
+}
+
+/// Plain holder: writing the phase must not invalidate `WikiRootView`.
+private final class WikiScenePhaseBox {
+    var phase: ScenePhase = .active
+}
+
+/// Reads the scene phase in a leaf and reports each change (and the first
+/// value), so the tab root never depends on it.
+private struct WikiScenePhaseRelay: View {
+    let onChange: (ScenePhase) -> Void
+    @Environment(\.scenePhase) private var scenePhase
+
+    var body: some View {
+        Color.clear
+            .frame(width: 0, height: 0)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+            .onChange(of: scenePhase, initial: true) { _, phase in onChange(phase) }
     }
 }

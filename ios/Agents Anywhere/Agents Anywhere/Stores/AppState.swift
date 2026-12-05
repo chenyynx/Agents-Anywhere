@@ -442,7 +442,7 @@ final class AppState {
     }
 
     func refreshDashboardIfStale(minimumInterval: TimeInterval = 1.5) async {
-        if isDashboardLoading { return }
+        if _isDashboardLoading { return }
         if let lastDashboardRefreshAt,
            Date().timeIntervalSince(lastDashboardRefreshAt) < minimumInterval
         {
@@ -488,35 +488,43 @@ final class AppState {
 #endif
         let repository = services.dashboardRepository
         // Each tracked write invalidates every view reading that property; only publish real changes.
+        // The comparisons read the macro's backing storage (`_x`), not the
+        // tracked accessor: this runs synchronously from callbacks that can
+        // fire inside a SwiftUI update (the read coordinator's `onChange`
+        // from the shell's visible-session sync on each return to the
+        // foreground), and a tracked read there subscribed the shell to
+        // `isDashboardLoading` (b2033 log: one `ChatShellView` rebuild per
+        // foreground on `\AppState.isDashboardLoading`, after the shell
+        // itself stopped reading it).
         if !libraryMode {
-            if connectors != repository.connectors { connectors = repository.connectors }
-            if projects != repository.projects { projects = repository.projects }
+            if _connectors != repository.connectors { connectors = repository.connectors }
+            if _projects != repository.projects { projects = repository.projects }
         }
 #if AA_TIMELINE_PROBE
         let probeFromSessions = CFAbsoluteTimeGetCurrent()
 #endif
         var sessionsChanged = false
         if !libraryMode {
-            sessionsChanged = sessions != repository.sessions
+            sessionsChanged = _sessions != repository.sessions
             if sessionsChanged { sessions = repository.sessions }
         }
 #if AA_TIMELINE_PROBE
         let probeCompared = CFAbsoluteTimeGetCurrent()
 #endif
-        if isDashboardLoading != repository.isLoading { isDashboardLoading = repository.isLoading }
-        if hasLoadedConnectors != repository.hasLoaded { hasLoadedConnectors = repository.hasLoaded }
-        if hasLoadedSessions != repository.hasLoaded { hasLoadedSessions = repository.hasLoaded }
-        if dashboardError != repository.error { dashboardError = repository.error }
-        if connectorsError != repository.error { connectorsError = repository.error }
-        if sessionsError != repository.error { sessionsError = repository.error }
+        if _isDashboardLoading != repository.isLoading { isDashboardLoading = repository.isLoading }
+        if _hasLoadedConnectors != repository.hasLoaded { hasLoadedConnectors = repository.hasLoaded }
+        if _hasLoadedSessions != repository.hasLoaded { hasLoadedSessions = repository.hasLoaded }
+        if _dashboardError != repository.error { dashboardError = repository.error }
+        if _connectorsError != repository.error { connectorsError = repository.error }
+        if _sessionsError != repository.error { sessionsError = repository.error }
         services.sessionReads.setActive(!isInBackground)
         services.sessionReads.updateConnectivity(repository.isFresh ? services.connectivity.status : .init(availability: .offline))
         if !libraryMode {
-            services.sessionRepository.applyMetadata(sessions)
+            services.sessionRepository.applyMetadata(_sessions)
             services.updateAgentConnections()
             if repository.hasLoaded {
-                services.newSession.updateProjects(projects)
-                services.newSession.updateConnectors(connectors)
+                services.newSession.updateProjects(_projects)
+                services.newSession.updateConnectors(_connectors)
             }
         }
 #if AA_TIMELINE_PROBE

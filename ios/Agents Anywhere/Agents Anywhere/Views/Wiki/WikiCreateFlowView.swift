@@ -253,11 +253,21 @@ struct WikiCreateFlowView: View {
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
-            Image(systemName: systemName)
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(WikiStyle.ink(scheme))
-                .frame(width: 44, height: 44)
-                .contentShape(.circle)
+            Group {
+                if systemName == "xmark" {
+                    // The shared sheet X, same artwork and 15.5 pt frame.
+                    Image("anthropicon.x")
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: 15.5, height: 15.5)
+                } else {
+                    Image(systemName: systemName)
+                        .font(.system(size: 14, weight: .semibold))
+                }
+            }
+            .foregroundStyle(WikiStyle.ink(scheme))
+            .frame(width: 44, height: 44)
+            .contentShape(.circle)
         }
         .buttonStyle(WikiPressStyle())
         .glassEffect(.regular.interactive(), in: .circle)

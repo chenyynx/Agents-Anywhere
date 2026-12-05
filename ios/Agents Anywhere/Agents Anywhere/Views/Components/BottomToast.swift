@@ -221,9 +221,14 @@ struct BottomToastSlot: View {
                 .frame(width: 16, height: 16)
             VStack(alignment: .leading, spacing: 1) {
                 Text(kind.title)
-                    // Literal 15: `relativeTo: .body` already scales it with Dynamic
-                    // Type (a `@ScaledMetric` size here would scale it twice).
-                    .font(.custom(CodePageTheme.sansFontName, size: 15, relativeTo: .body))
+                    // Official toast type: 13 pt. Measured on pp's 3x captures
+                    // (2026-12-05, same phone, 1 min apart): the official
+                    // 「操作未成功。请重试。」capsule's glyphs advance 33 px and
+                    // carry 30 px ink; our 15 pt renders 39 px / 36 px in the
+                    // same 130 px (44 pt) capsule. The capsule height matches
+                    // the official capture; the type did not, so it drops to
+                    // the official 13 pt.
+                    .font(.custom(CodePageTheme.sansFontName, size: 13, relativeTo: .body))
                     .fontWeight(CodePageTheme.toolRowFontWeight)
                     .lineLimit(kind.carriesText ? 2 : 1)
                 if let detail = kind.detail {

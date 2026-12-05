@@ -45,7 +45,10 @@ struct RootView: View {
         .overlay(alignment: .top) {
             if appState.route == .signedIn, let error = appState.restoreConnectionError {
                 HStack(spacing: 12) {
-                    AppSymbol("wifi.exclamationmark")
+                    // Official offline glyph; the same hairline capsule as the
+                    // composer's connection notices (pp 2026-12-05).
+                    AnthropiconView(name: "anthropicon.cloud", size: .medium)
+                        .foregroundStyle(.secondary)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(String(localized: "暂时无法连接，正在显示本地内容")).font(.footnote.weight(.medium))
                         Text(error).font(.caption).foregroundStyle(.secondary).lineLimit(2)
@@ -55,7 +58,7 @@ struct RootView: View {
                         Button(String(localized: "返回登录"), action: appState.returnToLogin)
                     } label: { AppSymbol("anthropicon.dotsHorizontal", size: 15).frame(width: 36, height: 36) }
                 }
-                .padding(14).glassEffect(.regular, in: .rect(cornerRadius: 20))
+                .pillChrome()
                 .padding(.horizontal, 22).padding(.top, 70).frame(maxWidth: 540)
             }
         }

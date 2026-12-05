@@ -38,26 +38,34 @@ struct PillChrome: ViewModifier {
                     lineWidth: 1 / max(displayScale, 1)
                 )
             )
-            .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.30 : 0.06),
-                    radius: 4, y: 1)
+            .shadow(color: PillChrome.shadowColor(colorScheme), radius: 4, y: 1)
     }
 
     private var fill: Color {
         // The official pill is solid white on the light page (#F9F9F7) and
         // the elevated dark surface in dark mode; secondarySystemBackground
         // read as a grey, page-toned capsule in light mode.
-        fillOverride ?? Color(uiColor: .systemBackground)
+        fillOverride ?? PillChrome.surfaceFill(colorScheme)
     }
 
     private var borderColor: Color {
-        colorScheme == .dark
-            ? Color.white.opacity(0.12)
-            // The official white pill's hairline measures #BBBBBB (186,186,186)
-            // in a 3x PNG: one pixel, crisp, same width as ours. The old
-            // #E0E0DE came from a compressed video and was washed out; this
-            // darker ink is what makes the official line read as "thicker"
-            // without changing the 1/displayScale width.
-            : Color(white: 187.0 / 255.0)
+        PillChrome.hairlineColor(colorScheme)
+    }
+
+    /// The shared surface/hairline/shadow of the Diff pill and the floating
+    /// notice card (pp 2026-12-05).
+    static func surfaceFill(_ scheme: ColorScheme) -> Color {
+        Color(uiColor: .systemBackground)
+    }
+
+    /// The official white pill's hairline measures #BBBBBB (186,186,186) in a
+    /// 3x PNG: one pixel, crisp, same width as ours.
+    static func hairlineColor(_ scheme: ColorScheme) -> Color {
+        scheme == .dark ? Color.white.opacity(0.12) : Color(white: 187.0 / 255.0)
+    }
+
+    static func shadowColor(_ scheme: ColorScheme) -> Color {
+        Color.black.opacity(scheme == .dark ? 0.30 : 0.06)
     }
 }
 

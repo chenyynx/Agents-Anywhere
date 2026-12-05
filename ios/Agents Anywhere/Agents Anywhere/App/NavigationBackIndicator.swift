@@ -18,11 +18,12 @@ enum NavigationBackIndicator {
         appearance.backIndicatorTransitionMaskImage = image
     }
 
-    /// The caret asset is vector; draw it at the back button's point size so
-    /// the glyph matches the official circle instead of its 6×11 intrinsic.
+    /// The caret asset is vector; draw it at the official back chevron's
+    /// 7.3 × 12.7 pt ink (the old 11 × 20 read much larger than the official
+    /// circle, pp 2026-12-05).
     private static func rendered() -> UIImage? {
         guard let source = UIImage(named: "anthropicon.caretLeft") else { return nil }
-        let size = CGSize(width: 11, height: 20)
+        let size = CGSize(width: 7.5, height: 13.5)
         let renderer = UIGraphicsImageRenderer(size: size)
         return renderer.image { _ in
             source.draw(in: CGRect(origin: .zero, size: size))

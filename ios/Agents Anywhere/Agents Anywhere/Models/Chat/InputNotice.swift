@@ -32,6 +32,7 @@ import Foundation
 /// `notification` the server's notification-type notices, both below them.
 enum InputNoticeKind: Int, CaseIterable, Sendable {
     case sessionFailure = 0
+    case networkOffline
     case deviceOffline
     case needsSignIn
     case sendRejected
@@ -47,7 +48,7 @@ enum InputNoticeKind: Int, CaseIterable, Sendable {
     var defaultTier: InputNoticeTier {
         switch self {
         case .sessionFailure, .sendRejected, .commandFailed: .danger
-        case .deviceOffline, .needsSignIn, .rateLimited, .unsavedWork, .general: .warning
+        case .networkOffline, .deviceOffline, .needsSignIn, .rateLimited, .unsavedWork, .general: .warning
         case .needsUpgrade, .notification: .standard
         }
     }
@@ -105,6 +106,7 @@ struct InputNotice: Identifiable, Equatable, Sendable {
 /// Maps the current sources onto slot candidates.
 enum InputNoticeSources {
     static let deviceOfflineID = "device-offline"
+    static let networkOfflineID = "network-offline"
     static let unsavedWorkID = "unsaved-work"
     /// Sources with a surface of their own; never the slot. Empty since the
     /// integration pass: `runtime` stays in the slot because the timeline's
@@ -175,6 +177,17 @@ enum InputNoticeSources {
 
     /// The connected computer is offline. The composer cannot send until it
     /// returns; the slot says so instead of a header banner.
+    /// The phone's own network is down; the header drops the copy and the
+    /// composer shows this capsule instead (pp 2026-12-05).
+    static var networkOffline: InputNotice {
+        // The official offline pair (`check_your_internet_and_try_again`),
+        // the same copy the full-screen offline state uses.
+        InputNotice(id: networkOfflineID, kind: .networkOffline, tier: InputNoticeKind.networkOffline.defaultTier,
+                    title: String(localized: "您已离线"),
+                    detail: String(localized: "请检查您的网络连接。"),
+                    action: nil, isDismissible: true)
+    }
+
     static func deviceOffline(deviceName: String?) -> InputNotice {
         let detail: String
         if let deviceName, !deviceName.isEmpty {

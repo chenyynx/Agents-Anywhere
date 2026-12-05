@@ -346,8 +346,6 @@ struct SessionChatView: View, Equatable {
             .safeAreaBar(edge: .bottom, spacing: 0) {
                 composerDockArea(
                     maximumEditorHeight: min(160, max(72, geometry.size.height * 0.30)),
-                    // The pending stack lines up with the transcript's user rows.
-                    stackInset: TimelineListMetrics.horizontalInset(containerWidth: geometry.size.width),
                     // The bar sits on the keyboard; the card may only use the
                     // room between the navigation bar and the keyboard. The
                     // card scrolls beyond this cap instead of running behind
@@ -605,22 +603,13 @@ struct SessionChatView: View, Equatable {
     }
 
     private func composerDockArea(maximumEditorHeight: CGFloat,
-                                  stackInset: CGFloat,
                                   maximumCardHeight: CGFloat) -> some View {
         // Bottom-up (notice redesign v1): composer (or its read-only stand-in)
-        // → the composer's single notice → approval dock → pending-send stack;
-        // the bottom toast / Diff pill float above all of it in the
+        // → the composer's single notice → approval dock → paused-queue
+        // banner; the bottom toast / Diff pill float above all of it in the
         // transcript's bottom overlay. Every leaf below reads its own state;
         // this body only adds reads of `session.metadata` it already had.
         VStack(spacing: 0) {
-            // Empty (zero height) when nothing waits or with
-            // `PendingSendStack.enabled` off.
-            PendingSendStackView(model: model, onAttachment: openAttachment,
-                                 horizontalInset: stackInset, bottomGap: 8)
-                .traceChatLayout("pending-stack")
-            // Kill-switch fallback only: with `PendingSendStack.enabled` off the
-            // paused-queue banner draws here (it renders nothing while the
-            // stack is on), so a paused queue still has its retry.
             SendQueueBanner(model: model)
                 .traceChatLayout("send-queue-banner")
             // The SubAgent entry is no longer a dock row: it moved to the
@@ -667,8 +656,7 @@ struct SessionChatView: View, Equatable {
     private var composerNoticeSlot: some View {
         ChatToastNoticeSlot(store: toasts, isRetrying: session.isLoading,
             onRetry: { _ in await session.refresh() },
-            extra: session.metadata?.connectorStatus == .offline
-                ? [InputNoticeSources.deviceOffline(deviceName: deviceName)] : [],
+            extra: connectionFacts,
             onDismiss: { source in
                 // A closed notification is one-shot for this open
                 // episode: record the acknowledgement so the same
@@ -679,6 +667,19 @@ struct SessionChatView: View, Equatable {
                 session.acknowledgeNotification(noticeId: notification.id)
             },
             horizontalInset: controls.horizontalInset(expanded: false))
+    }
+
+    /// Deterministic connection facts, shown as the composer's hairline
+    /// capsules; the header subtitle keeps only runtime states.
+    private var connectionFacts: [InputNotice] {
+        var facts: [InputNotice] = []
+        if session.network.availability == .offline || session.connection == .offline {
+            facts.append(InputNoticeSources.networkOffline)
+        }
+        if session.metadata?.connectorStatus == .offline {
+            facts.append(InputNoticeSources.deviceOffline(deviceName: deviceName))
+        }
+        return facts
     }
 
     /// What stands in for the composer (notice redesign v1 §⑤). A session
@@ -711,8 +712,13 @@ struct SessionChatView: View, Equatable {
                 editor: composerEditor, showsCommandMenu: $showsCommandMenu,
                 canSend: session.canSend, canAttach: model.canAttach,
                 attachmentDelivery: model.attachmentDelivery,
-                canSelectModel: session.runtime.allows("catalog.model"),
-                canSelectPermission: session.runtime.allows("catalog.permission"),
+                // The last loaded catalog keeps the rows tappable through a
+                // transient stale window (background → foreground); applying
+                // still fails closed if the runtime is not fresh.
+                canSelectModel: session.runtime.allows("catalog.model")
+                    || !model.settings.catalog.models.isEmpty,
+                canSelectPermission: session.runtime.allows("catalog.permission")
+                    || !model.settings.catalog.permissions.isEmpty,
                 isStreaming: model.isComposerStreaming, canStop: session.runtime.permitsInterruptAttempt(),
                 // Opening no longer counts as busy: the key keeps its look and
                 // a send tapped meanwhile is held until the page is ready

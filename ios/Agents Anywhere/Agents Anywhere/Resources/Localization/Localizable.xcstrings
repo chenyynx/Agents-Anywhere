@@ -13594,13 +13594,13 @@
       }
     },
     "请检查您的网络连接。": {
-      "comment": "Notice redesign v1 (bottom toast / full-screen empty state).",
+      "comment": "Notice redesign v1 (bottom toast / full-screen empty state). Official: check_your_internet_and_try_again.",
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Check your network connection."
+            "value": "Check your internet connection."
           }
         },
         "zh-Hans": {
@@ -28451,6 +28451,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "接管后可在这里继续发送消息。"
+          }
+        }
+      }
+    },
+    "您的消息未能发送。消息内容已放回输入框中。": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Your message wasn’t sent. It’s back in the input field."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "您的消息未能发送。消息内容已放回输入框中。"
           }
         }
       }

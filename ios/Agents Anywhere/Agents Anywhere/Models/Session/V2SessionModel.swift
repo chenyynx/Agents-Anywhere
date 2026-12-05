@@ -459,11 +459,6 @@ final class V2SessionModel: Identifiable {
     }
     var draftAttachmentIDs: [V2AttachmentID] = []
     @ObservationIgnored private weak var repository: V2SessionRepository?
-    /// PendingSendStack: runs when the send path comes back (phone network or
-    /// session link offline → online), so the chat layer can finish uploads
-    /// and lift a sticky offline pause without a view on screen. Set by
-    /// `SessionChatModel`; never called with the kill switch off.
-    @ObservationIgnored var onSendPathRestored: (() -> Void)?
     @ObservationIgnored private var rowsByID: [V2TimelineItemID: V2TimelineItemModel] = [:]
 
     init(id: V2SessionID, scope: V2ClientScope, repository: V2SessionRepository,
@@ -521,29 +516,6 @@ final class V2SessionModel: Identifiable {
     var isSendQueuePaused: Bool {
         sendQueue.explicitPause != nil || (network.availability == .offline && !sendQueue.isEmpty)
     }
-    /// The send path is down on this side: the phone has no network, or the
-    /// session link reports offline. Mirrors `SessionChatModel.responseBlock`'s
-    /// `.network` case. The computer being offline is not included: the
-    /// pending stack's copy («您已离线») speaks about the phone.
-    var isSendPathOffline: Bool {
-        network.availability == .offline || connection == .offline
-    }
-
-    /// PendingSendStack: whether a composer send may commit to the queue
-    /// because the send path is down. Facts are stale by definition while
-    /// offline, so this refuses only what the runtime last said no to (the
-    /// capability unsupported or not allowed) and what a notice blocks; the
-    /// drain still re-checks every live gate before anything leaves.
-    /// False whenever the kill switch is off, which keeps the old send gate.
-    var permitsOfflineQueuedSend: Bool {
-        guard PendingSendStack.enabled, isValid, isSendPathOffline else { return false }
-        guard !notices.notices.contains(where: { $0.blocks(id) }) else { return false }
-        if let send = runtime.capabilities?.capability(id: "session.send_message") {
-            return send.supported && send.allowed
-        }
-        return true
-    }
-
     /// What the paused banner prints. An explicit failure wins over the derived
     /// offline reason, so a send that failed while the path was up still names
     /// its failure; a purely offline pause reads as a connection problem.
@@ -627,30 +599,6 @@ final class V2SessionModel: Identifiable {
     /// whose send fails rolls the head back to `.queued`, after which a recall
     /// is legal again. Like `editQueuedMessage` it writes the draft and
     /// local-work marks under the session's own id.
-    @discardableResult func recallQueuedMessage(id itemID: String) -> V2QueueRecallResult {
-        guard let item = sendQueue.items.first(where: { $0.id == itemID }) else {
-            return pendingMessages.contains(where: { $0.id == itemID }) ? .alreadySent : .notFound
-        }
-        switch item.state {
-        case .sending: return .inFlight
-        case .awaitingEcho: return .alreadySent
-        case .queued: break
-        }
-        // Defensive: a staged pending bubble with this id means a drain owns
-        // the message even if its state has not caught up.
-        guard !pendingMessages.contains(where: { $0.id == itemID }) else { return .inFlight }
-        sendQueue.remove(id: itemID)
-        // The retry chain travels back with the text, as in `editQueuedMessage`.
-        if let origin = item.supersededPendingIDs.first { draftRestoredFromPendingID = origin }
-        draft = composer.text.isEmpty ? item.content : composer.text + "\n" + item.content
-        composer.attachments.append(contentsOf: item.attachments)
-        draftAttachmentIDs = composer.attachments.compactMap { $0.uploaded?.fileId }
-        repository?.draftDidChange(sessionID: self.id)
-        repository?.localWorkDidChange(sessionID: self.id)
-        evaluateSendQueue()
-        return .recalled
-    }
-
     /// Binds one eager upload to its queued message. Kept on the session so the
     /// chat layer never reaches into the message's storage directly.
     func bindQueueUpload(itemID: String, localID: String, file: V2AttachmentReference) {
@@ -1049,12 +997,23 @@ final class V2SessionModel: Identifiable {
             pending.update(!didSubmit || V2ClientFailure.isDefiniteWriteRejection(error) ? .rejected(failure) : .uncertain(failure))
             if pending.delivery == .confirmed { clearDraft(ifMatching: pending) }
             else {
-                self.failure = failure
-                if draft.isEmpty && composer.attachments.isEmpty && !composer.isComposing {
+                let restoresDraft = draft.isEmpty && composer.attachments.isEmpty && !composer.isComposing
+                if restoresDraft {
                     draft = pending.content; composer.attachments = pending.attachments; draftAttachmentIDs = pending.attachmentIDs
                     pending.didRestoreDraft = true
                     draftRestoredFromPendingID = pending.id
+                    // The draft is now the single copy: leaving the failed
+                    // bubble in the timeline shows the same message twice
+                    // (pp 2026-12-05).
+                    pendingMessages.removeAll { $0.id == pending.id }
+                    if awaitingReplyID == pending.id { awaitingReplyID = nil }
                 }
+                // The official restored-draft notice says the message came
+                // back, not the transport error (pp 2026-12-05).
+                self.failure = restoresDraft
+                    ? V2ClientFailure(kind: failure.kind,
+                                      message: String(localized: "您的消息未能发送。消息内容已放回输入框中。"))
+                    : failure
             }
         }
         repository.localWorkDidChange(sessionID: id)
@@ -1290,14 +1249,9 @@ final class V2SessionModel: Identifiable {
     func update(_ observation: V2SessionObservation, network: V2NetworkStatus) {
         guard isValid else { return }
         let data = observation.data
-        let wasSendPathOffline = isSendPathOffline
         if metadata != data?.session { metadata = data?.session }
         if connection != observation.connection { connection = observation.connection }
         if self.network != network { self.network = network }
-        if wasSendPathOffline, !isSendPathOffline, PendingSendStack.enabled {
-            // The hook only schedules work; the rest of this apply lands first.
-            onSendPathRestored?()
-        }
         if failure != observation.error { failure = observation.error }
         if recoveryNotice != observation.recoveryNotice { recoveryNotice = observation.recoveryNotice }
         if acknowledgedNotifications != observation.acknowledgedNotifications {
@@ -1484,6 +1438,10 @@ final class V2SessionModel: Identifiable {
         }
         pending.didRestoreDraft = true
         draftRestoredFromPendingID = pending.id
+        // The bubble's single copy is the composer draft now; the failed
+        // record must leave the timeline (pp 2026-12-05).
+        pendingMessages.removeAll { $0.id == pending.id }
+        if awaitingReplyID == pending.id { awaitingReplyID = nil }
         composer.isFocused = true
         repository?.draftDidChange(sessionID: id)
         return true

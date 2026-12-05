@@ -6,13 +6,14 @@ struct SheetCloseButton: View {
 
     var body: some View {
         Button(role: .close, action: action) {
-            // The official toolbar X measures 14x14 pt and uses text300
-            // (#383835), the same ink as the drawer's hamburger — not the
-            // 13 pt `anthropicon.x` preset in primary black (pp 2026-12-05).
+            // The official toolbar X ink measures 41x42 px at 3x (13.7x14 pt).
+            // The asset's viewBox carries padding, so framing the viewBox at
+            // 14 renders 38 px of ink; 15.5 lands on the official 41 px
+            // (pp 2026-12-05).
             Image("anthropicon.x")
                 .resizable()
                 .scaledToFit()
-                .frame(width: 14, height: 14)
+                .frame(width: 15.5, height: 15.5)
                 .foregroundStyle(AppTheme.text300(colorScheme))
         }
         .accessibilityLabel(Text(String(localized: "Close")))

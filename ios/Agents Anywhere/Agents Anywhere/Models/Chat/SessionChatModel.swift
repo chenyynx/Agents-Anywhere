@@ -173,12 +173,6 @@ final class SessionChatModel {
                 self?.holdsSettledHeader = false
             }
         }
-        // PendingSendStack: the reconnect trigger lives with the model (it is
-        // kept by the pane store beyond the page), not with the stack view, so
-        // offline-queued uploads finish even when the page is not on screen.
-        session.onSendPathRestored = { [weak self] in
-            Task { @MainActor [weak self] in await self?.resumeSendQueueAfterReconnect() }
-        }
     }
 
     /// b1926: a reopened session the client already knows (cached window and
@@ -612,7 +606,15 @@ final class SessionChatModel {
 
     func loadSettings() async {
         guard !isLoadingSettings, session.isValid else { return }
-        guard session.runtime.isFresh else { settingsError = String(localized: "连接恢复后可更改对话选项。"); return }
+        guard session.runtime.isFresh else {
+            // Keep a catalog that was already loaded through the stale
+            // background→foreground window; only an empty one needs the
+            // "reconnect to change" notice.
+            settingsError = settings.catalog.models.isEmpty && settings.catalog.permissions.isEmpty
+                ? String(localized: "连接恢复后可更改对话选项。")
+                : nil
+            return
+        }
         isLoadingSettings = true
         settingsError = nil
         defer { isLoadingSettings = false }
@@ -620,7 +622,15 @@ final class SessionChatModel {
             let catalogs = try await repository.catalogs(sessionId: session.id, capabilities: session.runtime.capabilities)
             guard session.isValid, !Task.isCancelled else { return }
             settings.replace(ChatSettingsCatalog(catalogs), selections: currentSelections, defaults: false)
-        } catch { if session.isValid { self.settingsError = error.localizedDescription } }
+        } catch {
+            // The sheet's `.task` cancels on dismiss or when its capability
+            // inputs change; a cancellation is not a load failure and must
+            // not flash the danger card (pp 2026-12-05).
+            let cancelled = error is CancellationError || (error as? URLError)?.code == .cancelled
+            if session.isValid, !Task.isCancelled, !cancelled {
+                self.settingsError = error.localizedDescription
+            }
+        }
     }
 
     private var currentSelections: [V2RuntimeSelectionScope: V2SelectionID] {
@@ -928,64 +938,6 @@ final class SessionChatModel {
     /// message can actually be drained when its turn comes.
     var canQueueSend: Bool { session.permitsQueuedSend && session.isValid }
 
-    // MARK: Pending-send stack (PendingSendStack)
-
-    /// The composer's send key is live while offline because the send will be
-    /// queued, not sent (`send` routes it). Always false with the kill switch
-    /// off, so the composer keeps its old disabled-offline key.
-    var acceptsOfflineSend: Bool { session.permitsOfflineQueuedSend }
-
-    /// The waiting messages the pending stack draws, oldest first: queue items
-    /// that have not taken the wire. From `.sending` on, a drained message is
-    /// the normal optimistic pending bubble in the timeline (same id), so it
-    /// leaves the stack in the same apply that stages that bubble. Empty with
-    /// the kill switch off (the timeline tail draws the queue then).
-    var pendingStackItems: [V2QueuedMessage] {
-        guard PendingSendStack.enabled else { return [] }
-        let items = session.sendQueue.items
-        guard !items.isEmpty else { return [] }
-        let staged = Set(session.pendingMessages.map(\.id))
-        return items.filter { $0.state == .queued && !staged.contains($0.id) }
-    }
-
-    /// Bumped when a recall is refused; the stack plays a warning haptic on it.
-    private(set) var recallRefusalTick = 0
-
-    /// The pending stack's 撤回发送. Returns whether the message came back to
-    /// the composer; a refusal is explained on the page's error channel.
-    @discardableResult func recallQueuedMessage(id: String) -> Bool {
-        switch session.recallQueuedMessage(id: id) {
-        case .recalled:
-            return true
-        case .inFlight, .alreadySent:
-            recallRefusalTick += 1
-            refuse(String(localized: "这条消息已在发送，无法撤回。"))
-            return false
-        case .notFound:
-            return false
-        }
-    }
-
-    /// Commits the composer to the queue because the send path is down: the
-    /// composer clears and the message waits in the pending stack. Attachments
-    /// are not uploaded while offline (the attempt could only fail and pause
-    /// the queue with a sticky reason); `resumeSendQueueAfterReconnect`
-    /// finishes them when the path comes back.
-    private func enqueueOfflineDraft() {
-        guard let item = session.enqueueDraft() else {
-            surfaceBlockedSendIfNeeded()
-            return
-        }
-        queueEnqueueTick += 1
-        guard !item.isUploadComplete, !session.isSendPathOffline else { return }
-        Task {
-            // Through the single flight: an enqueue that lands while another
-            // pass is uploading must not send the same attachment twice.
-            await completeQueuedUploads()
-            session.evaluateSendQueue()
-        }
-    }
-
     /// Whether the running turn can take this draft as a steering message.
     /// Text alone is always steerable; a draft carrying attachments only when
     /// the runtime declares its steer path accepts them
@@ -1112,40 +1064,6 @@ final class SessionChatModel {
         session.evaluateSendQueue()
     }
 
-    /// Single flight for `resumeSendQueueAfterReconnect`: two quick
-    /// reconnects must not upload the same attachment twice. A reconnect that
-    /// lands while a pass is still running asks for one more pass instead of
-    /// being dropped — the queue may have gained a message in between, and a
-    /// dropped pass would leave it stuck behind an offline pause until the
-    /// user taps retry.
-    @ObservationIgnored private var isResumingSendQueue = false
-    @ObservationIgnored private var resumeSendQueueRerunRequested = false
-
-    /// The send path came back (`V2SessionModel.onSendPathRestored`). Uploads
-    /// were never attempted offline (they could only fail and pin a sticky
-    /// pause), so finish them now and let the head pass the drain's upload
-    /// gate; a sticky offline pause left by a failed upload is lifted the way
-    /// the old banner's retry did. A failure pause still waits for the user.
-    /// Kill switch off: nothing, exactly the old behaviour.
-    func resumeSendQueueAfterReconnect() async {
-        guard PendingSendStack.enabled, session.isValid,
-              !session.isSendPathOffline else { return }
-        if isResumingSendQueue {
-            resumeSendQueueRerunRequested = true
-            return
-        }
-        isResumingSendQueue = true
-        defer { isResumingSendQueue = false }
-        repeat {
-            resumeSendQueueRerunRequested = false
-            if session.sendQueue.explicitPause == .offline {
-                await retrySendQueue()
-            } else if session.sendQueue.items.contains(where: { !$0.isUploadComplete }) {
-                await completeQueuedUploads()
-            }
-        } while resumeSendQueueRerunRequested && session.isValid && !session.isSendPathOffline
-    }
-
     /// Single flight for the queued-attachment pass. Opening the page, a
     /// reconnect, the banner's retry and an enqueue's eager upload can
     /// overlap; two concurrent passes upload the same attachment twice and
@@ -1238,11 +1156,7 @@ final class SessionChatModel {
             await runCommand(command, raw: text)
             return
         }
-        // PendingSendStack: with the send path down, a send the queue can hold
-        // is committed to it instead of being refused. Off by kill switch, in
-        // which case this is exactly the old `canSend` gate.
-        let queuesOffline = !session.canSend && session.permitsOfflineQueuedSend
-        guard !isWorking, session.canSend || queuesOffline, !session.composer.isComposing else { return }
+        guard !isWorking, session.canSend, !session.composer.isComposing else { return }
         let draft = session.composer
         var outgoingText = text
         // A paste converted while delivery was unknown, on a runtime that
@@ -1284,12 +1198,8 @@ final class SessionChatModel {
         // Offline, `canAttach` is false only because the facts are stale; the
         // queue uploads on reconnect, and a runtime that said it cannot take
         // files (`attachmentDelivery == .unavailable`) is still refused.
-        guard selected.isEmpty || canAttach || (queuesOffline && attachmentDelivery != .unavailable) else {
+        guard selected.isEmpty || canAttach else {
             refuse(String(localized: "当前无法发送带附件的消息，请稍后再试。"))
-            return
-        }
-        if queuesOffline {
-            enqueueOfflineDraft()
             return
         }
         isWorking = true

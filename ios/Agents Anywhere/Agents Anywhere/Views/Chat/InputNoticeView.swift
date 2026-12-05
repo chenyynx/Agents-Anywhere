@@ -1,27 +1,18 @@
 import SwiftUI
 
-/// The composer's single notice (notice redesign v1 §④, batch 2): one line
-/// above the input that opens into a card, after the official
-/// `InputNotice` (standard / warning / danger, optional dismiss X, optional
-/// action). The model is `InputNotice` / `InputNoticeSlot`; this view only
-/// draws one notice and reports taps.
+/// The composer's single notice (notice redesign v1 §④, batch 2): the
+/// official floating `PillChrome` capsule — the Diff pill's fill, hairline
+/// and shadow at the notice size — with the tier glyph, a one-line title and
+/// reason, an optional action and X. No expandable card: the official
+/// exception notice is the capsule alone (pp 2026-12-05). The model is
+/// `InputNotice` / `InputNoticeSlot`; this view only draws one notice and
+/// reports taps.
 ///
-/// Skins (handoff token table):
-/// - standard: `AppTheme.composerControlFill` card, `composerControlGlyph`
-///   title, `CodePageTheme.text400Color` detail, `composerRowIcon` glyph;
-/// - warning: no fill, `CodeAttachmentHairline` outline, glyph only in
-///   `CodePageTheme.failureGlyphPartialColor`;
-/// - danger: title, detail and glyph in `CodePageTheme.failureGlyphFailedColor`
-///   on `AppTheme.dangerNoticeFill`.
-///
-/// Type: Anthropic Sans 15 / 550 title, 13 / 400 detail. Collapsed it reads
-/// 「标题… ›」 on one line; expanded it shows the bold title, the detail and
-/// an optional full-width outlined capsule (`CodeInlineButtonStyle`), like the
-/// official usage card. Every appearance plays one warning notification
-/// haptic, claimed through `HapticGate.claimPopupHaptic()` (one cue per popup
-/// window across every slot, toast and alert) and skipped right after the
-/// user's own gesture: closing a notice notes a user action, so the notice
-/// it reveals does not buzz under the finger.
+/// Every appearance plays one warning notification haptic, claimed through
+/// `HapticGate.claimPopupHaptic()` (one cue per popup window across every
+/// slot, toast and alert) and skipped right after the user's own gesture:
+/// closing a notice notes a user action, so the notice it reveals does not
+/// buzz under the finger.
 struct InputNoticeView: View {
     let notice: InputNotice
     var isActionRunning = false
@@ -34,19 +25,22 @@ struct InputNoticeView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.displayScale) private var displayScale
     @ScaledMetric(relativeTo: .callout) private var titleSize: CGFloat = 15
-    @ScaledMetric(relativeTo: .footnote) private var detailSize: CGFloat = 13
-
-    private static let cornerRadius: CGFloat = 12
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            if isExpanded && notice.isExpandable { expandedContent } else { collapsedContent }
+        // The official exception notice is the floating `PillChrome`
+        // capsule (the Diff pill's hairline/shadow at a smaller size); it
+        // expands in place. The restored-draft failure is the white card.
+        Group {
+            if notice.kind == .sendRejected {
+                sendFailureCard
+            } else if isExpanded && notice.isExpandable {
+                expandedCapsule
+            } else {
+                collapsedContent
+                    .pillChrome()
+                    .frame(maxWidth: .infinity, alignment: .center)
+            }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background { chrome }
-        .animation(.snappy(duration: 0.2), value: isExpanded)
         .onAppear { hapticTick += 1 }
         .onChange(of: notice.id) { _, _ in
             // A different notice taking the slot is a new popup.
@@ -73,22 +67,22 @@ struct InputNoticeView: View {
                 isExpanded = true
             } label: {
                 HStack(spacing: 4) {
-                    Text(notice.title)
+                    Text(capsuleText)
                         .font(titleFont(weight: 400))
-                        .foregroundStyle(titleColor)
+                        // The capsule reads primary ink; the coloured glyph
+                        // carries the tier.
+                        .foregroundStyle(AppTheme.composerControlGlyph(colorScheme))
                         .lineLimit(1)
                         .truncationMode(.tail)
                     if notice.isExpandable {
                         AnthropiconView(name: "anthropicon.caretRight", size: .small)
-                            .foregroundStyle(detailColor)
+                            .foregroundStyle(CodePageTheme.text400Color.resolved(for: colorScheme))
                     }
                 }
-                .frame(minHeight: 24)
-                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .disabled(!notice.isExpandable)
             .accessibilityHint(notice.isExpandable ? String(localized: "展开提示详情") : "")
-            Spacer(minLength: 0)
             if let action = notice.action {
                 Button(action.title) { onAction(action) }
                     .buttonStyle(CodeInlineButtonStyle(size: .small, isLoading: isActionRunning))
@@ -98,38 +92,76 @@ struct InputNoticeView: View {
         }
     }
 
-    private var expandedContent: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .top, spacing: 8) {
-                glyph
+    /// The hairline capsule opened in place: title + the full reason, still a
+    /// `PillChrome` capsule, not the old red card (pp 2026-12-05).
+    private var expandedCapsule: some View {
+        HStack(alignment: .top, spacing: 8) {
+            glyph
+            VStack(alignment: .leading, spacing: 4) {
                 Button { isExpanded = false } label: {
                     Text(notice.title)
                         .font(titleFont(weight: CodePageTheme.markdownHeadingWeight))
-                        .foregroundStyle(titleColor)
+                        .foregroundStyle(AppTheme.composerControlGlyph(colorScheme))
                         .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: .infinity, minHeight: 24, alignment: .leading)
-                        .contentShape(Rectangle())
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .buttonStyle(.plain)
                 .accessibilityHint(String(localized: "收起提示详情"))
-                dismissButton
-            }
-            Text(notice.detail)
-                .font(Font(MarkdownFontFactory.font(name: CodePageTheme.sansFontName, size: detailSize, weight: 400)))
-                .foregroundStyle(detailColor)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.leading, 28)
-                .textSelection(.enabled)
-            if let action = notice.action {
-                Button { onAction(action) } label: {
-                    Text(action.title).frame(maxWidth: .infinity)
+                Text(notice.detail)
+                    .font(.custom(CodePageTheme.sansFontName, size: 13, relativeTo: .footnote))
+                    .fontWeight(CodePageTheme.toolRowFontWeight)
+                    .foregroundStyle(CodePageTheme.text400Color.resolved(for: colorScheme))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                if let action = notice.action {
+                    Button(action.title) { onAction(action) }
+                        .buttonStyle(CodeInlineButtonStyle(size: .small, isLoading: isActionRunning))
+                        .disabled(isActionRunning)
                 }
-                .buttonStyle(CodeInlineButtonStyle(size: .regular, isLoading: isActionRunning))
-                .disabled(isActionRunning)
-                .padding(.top, 6)
             }
+            .frame(maxWidth: 320, alignment: .leading)
+            dismissButton
         }
+        .pillChrome()
+        .frame(maxWidth: .infinity, alignment: .center)
+    }
+
+    /// One line, like the official sentence: the title, then the reason.
+    private var capsuleText: String {
+        let title = notice.title
+        let detail = notice.detail
+        guard !detail.isEmpty, !title.contains(detail) else { return title }
+        let endsSentence = title.hasSuffix("。") || title.hasSuffix("！")
+            || title.hasSuffix("？") || title.hasSuffix(".")
+        return title + (endsSentence ? "" : "。") + detail
+    }
+
+    /// The official restored-draft notice: a white rounded card with the
+    /// warning glyph and the message, not the capsule used for connection
+    /// notices (pp 2026-12-05).
+    private var sendFailureCard: some View {
+        HStack(alignment: .top, spacing: 8) {
+            glyph
+            Text(notice.detail.isEmpty ? notice.title : notice.detail)
+                .font(titleFont(weight: 400))
+                .foregroundStyle(AppTheme.composerControlGlyph(colorScheme))
+                .fixedSize(horizontal: false, vertical: true)
+                .multilineTextAlignment(.leading)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .frame(maxWidth: 300, alignment: .leading)
+        .background {
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(PillChrome.surfaceFill(colorScheme))
+        }
+        .overlay {
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(PillChrome.hairlineColor(colorScheme),
+                              lineWidth: 1 / max(displayScale, 1))
+        }
+        .shadow(color: PillChrome.shadowColor(colorScheme), radius: 4, y: 1)
+        .frame(maxWidth: .infinity, alignment: .center)
     }
 
     @ViewBuilder private var dismissButton: some View {
@@ -170,28 +202,10 @@ struct InputNoticeView: View {
         .frame(width: 20, height: 24)
     }
 
-    @ViewBuilder private var chrome: some View {
-        let shape = RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous)
-        switch notice.tier {
-        case .standard:
-            shape.fill(AppTheme.composerControlFill(colorScheme))
-        case .danger:
-            shape.fill(AppTheme.dangerNoticeFill(colorScheme))
-        case .warning:
-            shape.strokeBorder(CodeAttachmentHairline.color.resolved(for: colorScheme), lineWidth: 1 / displayScale)
-        }
-    }
-
     // MARK: Tokens
 
     private func titleFont(weight: CGFloat) -> Font {
         Font(MarkdownFontFactory.font(name: CodePageTheme.sansFontName, size: titleSize, weight: weight))
-    }
-
-    private var titleColor: Color {
-        notice.tier == .danger
-            ? CodePageTheme.failureGlyphFailedColor.resolved(for: colorScheme)
-            : AppTheme.composerControlGlyph(colorScheme)
     }
 
     private var detailColor: Color {
@@ -215,7 +229,7 @@ extension InputNoticeKind {
     var glyphName: String {
         switch self {
         case .sessionFailure, .sendRejected, .commandFailed, .general: "anthropicon.warning"
-        case .deviceOffline: "anthropicon.cloud"
+        case .networkOffline, .deviceOffline: "anthropicon.cloud"
         case .needsSignIn: "anthropicon.lockShield"
         case .rateLimited: "anthropicon.clock"
         case .needsUpgrade, .unsavedWork, .notification: "anthropicon.info"

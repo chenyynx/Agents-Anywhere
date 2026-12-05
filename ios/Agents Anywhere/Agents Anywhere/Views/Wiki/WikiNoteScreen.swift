@@ -1126,13 +1126,8 @@ struct WikiNewNoteScreen: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    Button {
-                        cancelTapped()
-                    } label: {
-                        Image(systemName: "xmark")
-                    }
-                    .disabled(creating)
-                    .accessibilityLabel(String(localized: "Cancel"))
+                    SheetCloseButton { cancelTapped() }
+                        .disabled(creating)
                 }
             }
             .safeAreaInset(edge: .bottom) { createBar }

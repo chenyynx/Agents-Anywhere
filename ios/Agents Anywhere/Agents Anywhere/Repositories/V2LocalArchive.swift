@@ -155,16 +155,9 @@ nonisolated struct V2SessionArchive: Codable {
         // on the wire — mid-send, awaiting its echo, or still uploading — may
         // have reached the server, so it is demoted to an uncertain Pending
         // record and is never sent again automatically.
-        // PendingSendStack: a message queued offline skips its uploads on
-        // purpose until the path is back, so a `.queued` item with uploads
-        // still to do never left the client either (an upload is not a send;
-        // the drain sends only after every upload landed). It is stored as
-        // queued and re-armed; the open's `completeQueuedUploads` finishes the
-        // uploads from the archived local bytes. Kill switch off: as before.
-        let keepsIncompleteUploads = PendingSendStack.enabled
         var storedQueued: [Queued] = []
         for item in model.sendQueue.items {
-            if item.state == .queued, item.isUploadComplete || keepsIncompleteUploads {
+            if item.state == .queued, item.isUploadComplete {
                 storedQueued.append(Queued(id: item.id, content: item.content,
                     attachmentIDs: item.attachmentIDs, attachments: item.attachments.map { $0.archived() },
                     superseded: item.supersededPendingIDs.isEmpty ? nil : item.supersededPendingIDs))

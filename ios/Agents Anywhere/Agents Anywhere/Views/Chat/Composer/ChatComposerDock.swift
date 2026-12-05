@@ -109,12 +109,7 @@ struct ChatComposerDock: View {
             canSend: effectiveCanSend && draft.canAttemptSend)
     }
 
-    /// PendingSendStack: offline, the send key stays live because the send
-    /// is queued (`SessionChatModel.send` routes it). Equals `canSend` when
-    /// the kill switch is off or no session chat is attached.
-    private var effectiveCanSend: Bool {
-        canSend || (sessionChat?.acceptsOfflineSend ?? false)
-    }
+    private var effectiveCanSend: Bool { canSend }
 
     var body: some View {
         VStack(spacing: 0) {

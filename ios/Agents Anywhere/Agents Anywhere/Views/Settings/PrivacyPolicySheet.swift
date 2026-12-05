@@ -147,7 +147,7 @@ struct PrivacyPolicyContent: View {
             SettingsRowDivider(leading: SettingsStyle.rowPadding)
             Link(destination: URL(string: "https://github.com/anywhere-labs/Agents-Anywhere")!) {
                 HStack(spacing: SettingsStyle.iconGap) {
-                    AppSymbol("anthropicon.arrowUpRight", size: 18)
+                    AppSymbol("anthropicon.arrowUpRight", fixed: SettingsStyle.rowIconSize("anthropicon.arrowUpRight"))
                         .frame(width: SettingsStyle.iconFrame)
                     Text(String(localized: "privacyPolicy.projectSupport"))
                         .font(SettingsStyle.text(SettingsStyle.labelSize))
@@ -155,7 +155,7 @@ struct PrivacyPolicyContent: View {
                 }
                 .foregroundStyle(SettingsStyle.controlTint(colorScheme))
                 .padding(.horizontal, SettingsStyle.rowPadding)
-                .padding(.vertical, 12)
+                .padding(.vertical, SettingsStyle.rowVerticalPadding)
                 .frame(minHeight: SettingsStyle.rowMinHeight)
                 .contentShape(Rectangle())
             }

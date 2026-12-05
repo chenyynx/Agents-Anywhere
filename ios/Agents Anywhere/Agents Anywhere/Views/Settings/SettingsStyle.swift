@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// Geometry and chrome for the settings screens, measured from the official
 /// app's 3x screenshots (2026-11-11; re-measured 2026-12-06 on IMG_0185/
@@ -9,7 +10,10 @@ import SwiftUI
 nonisolated enum SettingsStyle {
     static let inset: CGFloat = 16
     static let cardRadius: CGFloat = 28
-    static let rowMinHeight: CGFloat = 50
+    /// Official row pitch 119 px = 49.4 pt (IMG_0190: card 713 px for six
+    /// rows); ours read 122 px with 12 pt padding (IMG_0192).
+    static let rowMinHeight: CGFloat = 49.4
+    static let rowVerticalPadding: CGFloat = 11.3
     static let rowPadding: CGFloat = 16
     static let iconFrame: CGFloat = 28
     static let iconGap: CGFloat = 13
@@ -17,24 +21,39 @@ nonisolated enum SettingsStyle {
     static let dividerLeading: CGFloat = 57
     /// Official hairline ends 48 px (20 pt) before the card edge (IMG_0190).
     static let dividerTrailing: CGFloat = 20
-    /// Row glyph: official icon ink 17.9-20.4 pt (IMG_0190 功能 / 链接打开方式).
+    /// Row glyph fallback when the artwork has no native size.
     static let iconSize: CGFloat = 20
+    /// Official row icons are drawn at their own artwork size, not fitted to
+    /// one box: ink = viewBox × 1.5727 pt (globe / notification / lockShield
+    /// 12.72 → 48 px, connectors 11.28 → 43 px, logout 11.16 → 43 px on
+    /// IMG_0185/0190), and they do not follow Dynamic Type.
+    static func rowIconSize(_ name: String) -> CGFloat {
+        guard let asset = AppSymbolAssets.names[name],
+              let image = UIImage(named: asset) else { return iconSize }
+        let side = max(image.size.width, image.size.height)
+        return side > 0 ? side * 1.5727 : iconSize
+    }
     /// Text sizes (IMG_0190): label glyph 33 px ⇒ 17 pt, value glyph 29-30 px
     /// ⇒ 15.5 pt, header 27 px ⇒ 15 pt, footnote 24 px ⇒ 13 pt.
     static let labelSize: CGFloat = 17
     static let valueSize: CGFloat = 15.5
     static let headerSize: CGFloat = 15
     static let footnoteSize: CGFloat = 13
-    /// Disclosure caret (`anthropicon.caretRight`): official ink 5.8×10.8 pt,
-    /// right edge 27 pt from the card edge (16 row padding + 11).
+    /// Disclosure caret (`anthropicon.caretRight`, fixed size): official ink
+    /// 14×26 px = 5.8×10.8 pt, right edge 65 px = 27 pt from the card edge
+    /// (16 padding + 8.5 + 2.5 side bearing of the 10.8 box), IMG_0190.
     static let caretSize: CGFloat = 10.8
-    static let caretTrailing: CGFloat = 11
-    /// Menu-row caret (`anthropicon.caretUpDown`): ink 6.7×10.4 pt, right edge
-    /// 21.6 pt from the card edge (16 + 5.6).
+    static let caretTrailing: CGFloat = 8.5
+    /// Menu-row caret (`anthropicon.caretUpDown`, fixed size): ink 17×25 px,
+    /// right edge 51 px = 21.2 pt from the card edge (16 + 3.45 + 1.75),
+    /// 17 px = 7 pt after the value's last glyph (IMG_0190 「对话」).
     static let menuCaretSize: CGFloat = 10.4
-    static let menuCaretTrailing: CGFloat = 5.6
-    static let sectionGap: CGFloat = 24
-    static let headerGap: CGFloat = 8
+    static let menuCaretTrailing: CGFloat = 3.45
+    static let menuCaretGap: CGFloat = 3.7
+    /// Card to card across a header: official 126 px = 52.4 pt, header ink
+    /// 30 px over its card (IMG_0190); ours read 116 / 25 px (IMG_0192).
+    static let sectionGap: CGFloat = 26.1
+    static let headerGap: CGFloat = 10.1
 
     /// The official UI face (the same one the Code page uses). CJK falls back
     /// to the system face at the same point size, which is why the sampled
@@ -220,7 +239,7 @@ struct SettingsRowLabelContent: View {
             // the rows equal to the official size while the lighter v1
             // rendition keeps the stroke in the official 1.3-1.6 pt band
             // (pp 2026-11-20).
-            AppSymbol(icon, size: SettingsStyle.iconSize)
+            AppSymbol(icon, fixed: SettingsStyle.rowIconSize(icon))
                 .frame(width: SettingsStyle.iconFrame)
                 .foregroundStyle(SettingsStyle.icon(colorScheme))
             VStack(alignment: .leading, spacing: 2) {
@@ -245,13 +264,13 @@ struct SettingsRowLabelContent: View {
                 DiagnosticsStatusDot()
             }
             if showsChevron {
-                AppSymbol("anthropicon.caretRight", size: SettingsStyle.caretSize)
+                AppSymbol("anthropicon.caretRight", fixed: SettingsStyle.caretSize)
                     .foregroundStyle(SettingsStyle.caret(colorScheme))
                     .padding(.trailing, SettingsStyle.caretTrailing)
             }
         }
         .padding(.horizontal, SettingsStyle.rowPadding)
-        .padding(.vertical, 12)
+        .padding(.vertical, SettingsStyle.rowVerticalPadding)
         .frame(minHeight: SettingsStyle.rowMinHeight)
         .contentShape(Rectangle())
     }
@@ -313,7 +332,7 @@ struct SettingsToggleRow: View {
     var body: some View {
         Toggle(isOn: $isOn) {
             HStack(spacing: SettingsStyle.iconGap) {
-                AppSymbol(icon, size: SettingsStyle.iconSize)
+                AppSymbol(icon, fixed: SettingsStyle.rowIconSize(icon))
                     .frame(width: SettingsStyle.iconFrame)
                     .foregroundStyle(SettingsStyle.icon(colorScheme))
                 VStack(alignment: .leading, spacing: 2) {
@@ -390,7 +409,7 @@ struct SettingsMenuRow: View {
             }
         } label: {
             HStack(spacing: SettingsStyle.iconGap) {
-                AppSymbol(icon, size: SettingsStyle.iconSize)
+                AppSymbol(icon, fixed: SettingsStyle.rowIconSize(icon))
                     .frame(width: SettingsStyle.iconFrame)
                     .foregroundStyle(SettingsStyle.icon(colorScheme))
                 VStack(alignment: .leading, spacing: 2) {
@@ -404,16 +423,18 @@ struct SettingsMenuRow: View {
                     }
                 }
                 Spacer(minLength: 8)
-                Text(value)
-                    .font(SettingsStyle.text(SettingsStyle.valueSize))
-                    .foregroundStyle(SettingsStyle.secondary(colorScheme))
-                    .lineLimit(1)
-                AppSymbol("anthropicon.caretUpDown", size: SettingsStyle.menuCaretSize)
-                    .foregroundStyle(SettingsStyle.icon(colorScheme))
-                    .padding(.trailing, SettingsStyle.menuCaretTrailing)
+                HStack(spacing: SettingsStyle.menuCaretGap) {
+                    Text(value)
+                        .font(SettingsStyle.text(SettingsStyle.valueSize))
+                        .foregroundStyle(SettingsStyle.secondary(colorScheme))
+                        .lineLimit(1)
+                    AppSymbol("anthropicon.caretUpDown", fixed: SettingsStyle.menuCaretSize)
+                        .foregroundStyle(SettingsStyle.icon(colorScheme))
+                }
+                .padding(.trailing, SettingsStyle.menuCaretTrailing)
             }
             .padding(.horizontal, SettingsStyle.rowPadding)
-            .padding(.vertical, 12)
+            .padding(.vertical, SettingsStyle.rowVerticalPadding)
             .frame(minHeight: SettingsStyle.rowMinHeight)
             .contentShape(Rectangle())
         }
@@ -447,7 +468,7 @@ struct SettingsSelectRow: View {
                         .frame(width: 22, height: 22)
                         .frame(width: SettingsStyle.iconFrame)
                 } else if let icon {
-                    AppSymbol(icon, size: SettingsStyle.iconSize)
+                    AppSymbol(icon, fixed: SettingsStyle.rowIconSize(icon))
                         .frame(width: SettingsStyle.iconFrame)
                         .foregroundStyle(SettingsStyle.icon(colorScheme))
                 }
@@ -468,7 +489,7 @@ struct SettingsSelectRow: View {
                 }
             }
             .padding(.horizontal, SettingsStyle.rowPadding)
-            .padding(.vertical, 12)
+            .padding(.vertical, SettingsStyle.rowVerticalPadding)
             .frame(minHeight: SettingsStyle.rowMinHeight)
             .contentShape(Rectangle())
         }
@@ -486,7 +507,7 @@ struct SettingsRowContainer<Content: View>: View {
     var verticalPadding: CGFloat = 12
     private let content: Content
 
-    init(minHeight: CGFloat = SettingsStyle.rowMinHeight, verticalPadding: CGFloat = 12,
+    init(minHeight: CGFloat = SettingsStyle.rowMinHeight, verticalPadding: CGFloat = SettingsStyle.rowVerticalPadding,
          @ViewBuilder content: () -> Content) {
         self.minHeight = minHeight
         self.verticalPadding = verticalPadding

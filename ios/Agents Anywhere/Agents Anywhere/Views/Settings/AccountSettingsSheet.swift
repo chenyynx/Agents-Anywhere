@@ -243,7 +243,7 @@ struct AccountSettingsSheet: View {
                 HStack(spacing: SettingsStyle.iconGap) {
                     // Official `anthropicon.logout` (bracket with the arrow
                     // leaving it, IMG_0190).
-                    AppSymbol("anthropicon.logout", size: SettingsStyle.iconSize)
+                    AppSymbol("anthropicon.logout", fixed: SettingsStyle.rowIconSize("anthropicon.logout"))
                         .frame(width: SettingsStyle.iconFrame)
                     Text(String(localized: "Sign out"))
                         .font(SettingsStyle.text(SettingsStyle.labelSize))
@@ -251,7 +251,7 @@ struct AccountSettingsSheet: View {
                 }
                 .foregroundStyle(SettingsStyle.danger(colorScheme))
                 .padding(.horizontal, SettingsStyle.rowPadding)
-                .padding(.vertical, 12)
+                .padding(.vertical, SettingsStyle.rowVerticalPadding)
                 .frame(minHeight: SettingsStyle.rowMinHeight)
                 .contentShape(Rectangle())
             }

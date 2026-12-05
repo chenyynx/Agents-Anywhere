@@ -38,7 +38,7 @@ struct AppearancePickerCard: View {
                             .font(SettingsStyle.text(AppearanceTileMetrics.labelSize))
                             .foregroundStyle(isSelected
                                              ? SettingsStyle.controlTint(colorScheme)
-                                             : SettingsStyle.ink(colorScheme))
+                                             : AppTheme.text300(colorScheme))
                     }
                     .frame(maxWidth: .infinity)
                     .contentShape(Rectangle())
@@ -63,7 +63,9 @@ private enum AppearanceTileMetrics {
     static let cardBottomPadding: CGFloat = 15
     static let tileGap: CGFloat = 8
     static let labelGap: CGFloat = 8
-    static let labelSize: CGFloat = 12
+    /// Label: official 「浅色」 49 px wide vs ours 44 px at 12 (IMG_0190 vs
+    /// IMG_0192) ⇒ 13; ink text300 (darkest pixel 38 vs our black 0).
+    static let labelSize: CGFloat = 13
     /// Outer tile: 164 px high; its window sits 8 pt (19-20 px) inside.
     static let tileHeight: CGFloat = 68
     static let windowInset: CGFloat = 8

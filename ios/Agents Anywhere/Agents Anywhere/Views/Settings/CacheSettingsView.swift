@@ -106,7 +106,7 @@ struct CacheSettingsView: View {
                     confirmsClear = true
                 } label: {
                     HStack(spacing: SettingsStyle.iconGap) {
-                        AppSymbol("anthropicon.trash", size: 18)
+                        AppSymbol("anthropicon.trash", fixed: SettingsStyle.rowIconSize("anthropicon.trash"))
                             .frame(width: SettingsStyle.iconFrame)
                         Text(String(localized: "Clear cache"))
                             .font(SettingsStyle.text(SettingsStyle.labelSize))
@@ -114,7 +114,7 @@ struct CacheSettingsView: View {
                     }
                     .foregroundStyle(SettingsStyle.danger(colorScheme))
                     .padding(.horizontal, SettingsStyle.rowPadding)
-                    .padding(.vertical, 12)
+                    .padding(.vertical, SettingsStyle.rowVerticalPadding)
                     .frame(minHeight: SettingsStyle.rowMinHeight)
                     .contentShape(Rectangle())
                 }

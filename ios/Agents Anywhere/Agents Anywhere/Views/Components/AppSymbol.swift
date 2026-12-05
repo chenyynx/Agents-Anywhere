@@ -5,10 +5,22 @@ import SwiftUI
 struct AppSymbol: View {
     let name: String
     @ScaledMetric(relativeTo: .body) private var size: CGFloat = 20
+    /// Set for chrome the official app draws at a fixed size whatever the
+    /// text size: its settings icons and carets stay 48 / 26 px while the
+    /// labels follow Dynamic Type (IMG_0190 vs IMG_0192, 2026-12-06: ours
+    /// scaled to 0.85 and read 41 / 21 px on the same phone).
+    private let fixedSize: CGFloat?
 
     init(_ name: String, size: CGFloat = 20) {
         self.name = name
         _size = ScaledMetric(wrappedValue: size, relativeTo: .body)
+        fixedSize = nil
+    }
+
+    init(_ name: String, fixed size: CGFloat) {
+        self.name = name
+        _size = ScaledMetric(wrappedValue: size, relativeTo: .body)
+        fixedSize = size
     }
 
     private var image: Image {
@@ -17,7 +29,8 @@ struct AppSymbol: View {
     }
 
     var body: some View {
-        image.resizable().scaledToFit().frame(width: size, height: size).accessibilityHidden(true)
+        let side = fixedSize ?? size
+        return image.resizable().scaledToFit().frame(width: side, height: side).accessibilityHidden(true)
     }
 
     func resizable() -> Image { image.resizable() }

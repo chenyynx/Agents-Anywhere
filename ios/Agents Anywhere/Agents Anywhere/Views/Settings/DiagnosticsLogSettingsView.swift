@@ -97,7 +97,7 @@ struct DiagnosticsLogSettingsView: View {
                     toggleKeepAlive()
                 } label: {
                     HStack(spacing: SettingsStyle.iconGap) {
-                        AppSymbol("anthropicon.clock", size: 18)
+                        AppSymbol("anthropicon.clock", fixed: SettingsStyle.rowIconSize("anthropicon.clock"))
                             .frame(width: SettingsStyle.iconFrame)
                         Text(keepAlive.isOn
                             ? String(localized: "Stop keep-alive")
@@ -107,7 +107,7 @@ struct DiagnosticsLogSettingsView: View {
                     }
                     .foregroundStyle(SettingsStyle.ink(colorScheme))
                     .padding(.horizontal, SettingsStyle.rowPadding)
-                    .padding(.vertical, 12)
+                    .padding(.vertical, SettingsStyle.rowVerticalPadding)
                     .frame(minHeight: SettingsStyle.rowMinHeight)
                     .contentShape(Rectangle())
                 }
@@ -145,7 +145,7 @@ struct DiagnosticsLogSettingsView: View {
                     confirmsClear = true
                 } label: {
                     HStack(spacing: SettingsStyle.iconGap) {
-                        AppSymbol("anthropicon.trash", size: 18)
+                        AppSymbol("anthropicon.trash", fixed: SettingsStyle.rowIconSize("anthropicon.trash"))
                             .frame(width: SettingsStyle.iconFrame)
                         Text(String(localized: "Clear diagnostics"))
                             .font(SettingsStyle.text(SettingsStyle.labelSize))
@@ -153,7 +153,7 @@ struct DiagnosticsLogSettingsView: View {
                     }
                     .foregroundStyle(SettingsStyle.danger(colorScheme))
                     .padding(.horizontal, SettingsStyle.rowPadding)
-                    .padding(.vertical, 12)
+                    .padding(.vertical, SettingsStyle.rowVerticalPadding)
                     .frame(minHeight: SettingsStyle.rowMinHeight)
                     .contentShape(Rectangle())
                 }
@@ -227,7 +227,7 @@ struct DiagnosticsLogSettingsView: View {
             DiagnosticsDayView(day: day)
         } label: {
             HStack(spacing: SettingsStyle.iconGap) {
-                AppSymbol("anthropicon.file", size: 18)
+                AppSymbol("anthropicon.file", fixed: SettingsStyle.rowIconSize("anthropicon.file"))
                     .frame(width: SettingsStyle.iconFrame)
                     .foregroundStyle(SettingsStyle.icon(colorScheme))
                 Text(day.fileURL.lastPathComponent)
@@ -249,7 +249,7 @@ struct DiagnosticsLogSettingsView: View {
                     .foregroundStyle(SettingsStyle.secondary(colorScheme).opacity(0.8))
             }
             .padding(.horizontal, SettingsStyle.rowPadding)
-            .padding(.vertical, 12)
+            .padding(.vertical, SettingsStyle.rowVerticalPadding)
             .frame(minHeight: SettingsStyle.rowMinHeight)
             .contentShape(Rectangle())
         }

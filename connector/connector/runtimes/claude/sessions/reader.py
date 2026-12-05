@@ -727,10 +727,21 @@ def _message_block_orders(
 
     Ledgers come from the raw transcript's ``api-request-blob`` lines (the
     scan caches them; tests may pass the raw lines directly). A ledger is
-    attributed to a message id through a unique anchor — a tool_use id, or a
-    thinking block's signature / text hash. A message without a provable
+    attributed to a message id through an anchor claimed by exactly one
+    message — a tool_use id, or a thinking block's signature / text hash that
+    is not whitespace-only. A fingerprint two messages claim is dropped
+    instead of last-wins: redacted thinking is written as a single space and
+    reused thinking text recurs, so a shared fingerprint must never name a
+    message. ``resolve_message_orders`` additionally requires a ledger's own
+    tool ids to be anchored to that message. A message without a provable
     ledger is absent from the result (the projection declares nothing); a
     message whose ledgers disagree is present with ``None``.
+
+    Claim counts span the ``messages`` window only. A non-blank thinking text
+    (or a signature) that repeats solely outside the window, carried by a
+    foreign ledger with no tool blocks, can still be adopted and fake a
+    conflict; closing that needs a transcript-wide fingerprint census (not
+    observed in production, 2026-12-05 review).
 
     Transcripts from CLI builds without the request ledger yield nothing:
     their rows keep no absolute index and the server orders by RBT — the same
@@ -745,21 +756,33 @@ def _message_block_orders(
     if not ledgers:
         _note_block_order_resolution(0, 0, 0)
         return {}
-    anchors: dict[tuple[str, str], str] = {}
+    owners: dict[tuple[str, str], set[str]] = {}
     for message in messages:
         mid = message_id(message)
         if not mid:
             continue
         for block in message_tool_blocks(message):
             if block.block_type == "tool_use" and block.tool_use_id:
-                anchors[("tool", block.tool_use_id)] = mid
+                owners.setdefault(("tool", block.tool_use_id), set()).add(mid)
         for block in message_system_blocks(message):
             if block.block_type in REASONING_BLOCK_TYPES:
+                # A redacted thinking block is written as " " and recurs
+                # across messages; its text hash is not an identity
+                # (2026-12-05: 16 messages shared it and every new one
+                # adopted the older ledgers → phantom conflicts). An *empty*
+                # text still falls back to the signature below and may
+                # anchor.
+                if isinstance(block.text, str) and block.text and not block.text.strip():
+                    continue
                 key = thinking_key(
                     (block.metadata or {}).get("signature"), block.text
                 )
                 if key is not None:
-                    anchors[("thinking", key)] = mid
+                    owners.setdefault(("thinking", key), set()).add(mid)
+    # Exactly one claimant, or the fingerprint is not an identity.
+    anchors = {
+        key: next(iter(ids)) for key, ids in owners.items() if len(ids) == 1
+    }
     orders = resolve_message_orders(anchors, ledgers)
     _note_block_order_resolution(
         len(ledgers),

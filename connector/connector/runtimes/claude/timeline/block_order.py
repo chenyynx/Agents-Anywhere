@@ -13,10 +13,12 @@ ledgers and resolves, per assistant message id, each block's absolute index.
 
 Declaration rule (宁缺勿假): a message gets an order only from a blob that was
 attributed to it through a unique anchor (a tool_use id, or a thinking block's
-signature / text hash). No blob, an unattributable blob (no anchor of ours), a
-blob carrying anchors of two different messages, or two conflicting blobs for
-one message all yield NO order — the caller then declares nothing and the
-server falls back to RBT. A guessed index is never produced.
+signature / text hash). A ledger carrying tool_use blocks must also have every
+one of those tool ids anchored to that same message. No blob, an
+unattributable blob (no anchor of ours), a blob carrying anchors of two
+different messages, a blob with a tool id we cannot place, or two conflicting
+blobs for one message all yield NO order — the caller then declares nothing
+and the server falls back to RBT. A guessed index is never produced.
 
 Scale note: these indexes use the same absolute content-array scale as
 ``source.contentBlockIndex`` (reasoning/body/tool), NOT the tool-only ordinal
@@ -149,6 +151,15 @@ def resolve_message_orders(
     zero means we cannot tie it to a message we project, more than one means
     the ledger is contradictory. Both are dropped.
 
+    A ledger that carries tool_use blocks must also have every one of those
+    tool ids anchored to that same message. Tool ids are unique per call, so
+    an unanchored one means the caller's view does not contain that block —
+    an older ledger re-read from the transcript, or an incremental window
+    that starts inside this message. Dropping the ledger costs that group its
+    declaration (the server falls back to RBT — never a wrong order); letting
+    a shared thinking fingerprint pull such a ledger in would fake a conflict
+    instead. Dropped as well.
+
     A message with several attributed ledgers keeps an order only when they
     are identical; differing ledgers are recorded as ``None`` (conflict).
     Messages with no attributed ledger are absent from the result — the
@@ -160,7 +171,13 @@ def resolve_message_orders(
         owners = {anchors[block] for block in ledger.blocks if block in anchors}
         if len(owners) != 1:
             continue
-        attributed.setdefault(next(iter(owners)), []).append(ledger)
+        owner = next(iter(owners))
+        if any(
+            block[0] == "tool" and anchors.get(block) != owner
+            for block in ledger.blocks
+        ):
+            continue
+        attributed.setdefault(owner, []).append(ledger)
 
     orders: dict[str, MessageBlockOrder | None] = {}
     for message_id, message_ledgers in attributed.items():

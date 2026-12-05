@@ -606,7 +606,11 @@ struct SessionChatView: View, Equatable {
             }
             .buttonStyle(.plain)
             .accessibilityHint(String(localized: "打开本轮变更"))
-            .transition(.move(edge: .bottom).combined(with: .opacity))
+            // Arrives from below at a turn's end; leaves by fading only, so
+            // a send's own upward motion is the one movement on screen
+            // (pp 2026-12-06).
+            .transition(.asymmetric(insertion: .move(edge: .bottom).combined(with: .opacity),
+                                    removal: .opacity))
             .traceChatLayout("turn-summary-band")
         }
     }

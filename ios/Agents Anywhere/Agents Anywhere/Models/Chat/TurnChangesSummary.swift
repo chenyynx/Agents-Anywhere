@@ -52,6 +52,19 @@ nonisolated enum TurnSummaryGate {
         return latestTurnId == newestTurnId
     }
 
+    /// The user's own send retires the previous turn's band at the tap
+    /// (pp 2026-12-06): before this the band waited for the runtime to report
+    /// the new turn running, so it — and the 52 pt row it reserves — left
+    /// only when the working row appeared, a second jump after the send's
+    /// own. A non-steer send that is still sending or accepted, or the reply
+    /// wait it opens (`awaitingReplyID`, cleared when the agent starts, a
+    /// reply lands, or the write fails), holds the band off. Once the runtime
+    /// reports the turn running, `isRunning` takes over with no gap; a failed
+    /// or withdrawn send releases it, and the previous turn's band returns.
+    static func isHeldBySend(submitting: Bool, awaitingReply: Bool) -> Bool {
+        submitting || awaitingReply
+    }
+
     static func isSettled(
         isRunning: Bool,
         hasNewerItems: Bool,
@@ -227,6 +240,13 @@ extension SessionChatModel {
     /// the last row turns `done` — and by then flushes are rare.
     var turnDiffStat: TurnDiffStat? {
         guard TurnSummaryFeature.enabled else { return nil }
+        let submitting = session.pendingMessages.contains {
+            ($0.delivery == .sending || $0.delivery == .accepted) && !$0.isSteer
+        }
+        guard !TurnSummaryGate.isHeldBySend(
+            submitting: submitting,
+            awaitingReply: session.awaitingReplyID != nil
+        ) else { return nil }
         let state = session.runtime.state
         // Child rows of a background agent keep streaming after the main turn
         // ends; the footer's coverage rule excludes them, and this gate must

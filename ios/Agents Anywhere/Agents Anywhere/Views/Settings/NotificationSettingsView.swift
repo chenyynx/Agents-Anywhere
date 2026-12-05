@@ -13,7 +13,7 @@ struct NotificationSettingsView: View {
     var body: some View {
         SettingsScreen(title: String(localized: "Notifications")) {
             SettingsSection(footer: String(localized: "A local notification, not a remote push: the app keeps its own background connection so one can arrive while iOS lets it run, falling back to silent audio or coarse location if needed (it never reads or sends your location). This does not depend on the session switch below. If background execution is unavailable, it waits until the app opens again.")) {
-                SettingsToggleRow(icon: "text.bubble",
+                SettingsToggleRow(icon: "anthropicon.notification",
                                   title: String(localized: "Notifications"),
                                   isOn: $enabled)
                 SettingsRowDivider()
@@ -24,7 +24,7 @@ struct NotificationSettingsView: View {
             }
 
             SettingsSection(footer: String(localized: "This switch only keeps the conversation on screen updating while the app is in the background; notifications do not depend on it. Foreground notifications controls banners for other sessions while you are in the app.")) {
-                SettingsToggleRow(icon: "text.bubble",
+                SettingsToggleRow(icon: "anthropicon.notification",
                                   title: String(localized: "Keep the current session updating in background"),
                                   isOn: $sessionSocket,
                                   isEnabled: enabled)

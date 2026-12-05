@@ -55,11 +55,11 @@ struct CacheSettingsView: View {
                     VStack(alignment: .leading, spacing: 10) {
                         HStack(spacing: 8) {
                             Text(String(localized: "Used"))
-                                .font(SettingsStyle.text(16))
+                                .font(SettingsStyle.text(SettingsStyle.labelSize))
                                 .foregroundStyle(SettingsStyle.ink(colorScheme))
                             Spacer(minLength: 8)
                             Text(usageText)
-                                .font(SettingsStyle.text(16))
+                                .font(SettingsStyle.text(SettingsStyle.labelSize))
                                 .foregroundStyle(SettingsStyle.secondary(colorScheme))
                         }
                         ProgressView(value: progress)
@@ -78,11 +78,11 @@ struct CacheSettingsView: View {
                 SettingsRowContainer(verticalPadding: 14) {
                     HStack(spacing: 8) {
                         Text(String(localized: "Image cache"))
-                            .font(SettingsStyle.text(16))
+                            .font(SettingsStyle.text(SettingsStyle.labelSize))
                             .foregroundStyle(SettingsStyle.ink(colorScheme))
                         Spacer(minLength: 8)
                         Text(imageUsageText)
-                            .font(SettingsStyle.text(16))
+                            .font(SettingsStyle.text(SettingsStyle.labelSize))
                             .foregroundStyle(SettingsStyle.secondary(colorScheme))
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -106,10 +106,10 @@ struct CacheSettingsView: View {
                     confirmsClear = true
                 } label: {
                     HStack(spacing: SettingsStyle.iconGap) {
-                        AppSymbol("trash", size: 18)
+                        AppSymbol("anthropicon.trash", size: 18)
                             .frame(width: SettingsStyle.iconFrame)
                         Text(String(localized: "Clear cache"))
-                            .font(SettingsStyle.text(16))
+                            .font(SettingsStyle.text(SettingsStyle.labelSize))
                         Spacer(minLength: 0)
                     }
                     .foregroundStyle(SettingsStyle.danger(colorScheme))

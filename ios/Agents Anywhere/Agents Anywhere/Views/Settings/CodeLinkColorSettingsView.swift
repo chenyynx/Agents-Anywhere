@@ -116,7 +116,7 @@ struct CodeLinkColorSettingsView: View {
                     .glassEffect(.regular, in: Circle())
                 Spacer()
                 HStack(spacing: 14) {
-                    AppSymbol("folder")
+                    AppSymbol("anthropicon.folder")
                     AppSymbol("anthropicon.dotsHorizontal", size: 15)
                 }
                 .frame(height: 36)

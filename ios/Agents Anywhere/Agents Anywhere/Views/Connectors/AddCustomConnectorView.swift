@@ -64,12 +64,13 @@ struct AddCustomConnectorView: View {
             }
         }
         .navigationBarBackButtonHidden(true)
+        .keepsBackSwipe()
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
                 // The connector screens close with the same circular key as the
                 // official directory (04-directory.png); the X matches the
                 // sheet's role. INFERRED that the form uses the same chrome.
-                ConnectorCircleButton(symbol: "xmark", isEnabled: !isSubmitting) {
+                ConnectorCircleButton(symbol: "anthropicon.x", isEnabled: !isSubmitting) {
                     dismiss()
                 }
                 .accessibilityLabel(Text(String(localized: "Close")))

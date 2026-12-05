@@ -72,11 +72,11 @@ struct DiagnosticsLogSettingsView: View {
                 SettingsRowContainer {
                     HStack {
                         Text(String(localized: "Keep-alive level"))
-                            .font(SettingsStyle.text(16))
+                            .font(SettingsStyle.text(SettingsStyle.labelSize))
                             .foregroundStyle(SettingsStyle.ink(colorScheme))
                         Spacer(minLength: 8)
                         Text(keepAlive.level.rawValue)
-                            .font(SettingsStyle.text(15))
+                            .font(SettingsStyle.text(SettingsStyle.valueSize))
                             .foregroundStyle(SettingsStyle.secondary(colorScheme))
                     }
                 }
@@ -84,11 +84,11 @@ struct DiagnosticsLogSettingsView: View {
                 SettingsRowContainer {
                     HStack {
                         Text(String(localized: "Location permission"))
-                            .font(SettingsStyle.text(16))
+                            .font(SettingsStyle.text(SettingsStyle.labelSize))
                             .foregroundStyle(SettingsStyle.ink(colorScheme))
                         Spacer(minLength: 8)
                         Text(keepAlive.locationAuthorizationLabel)
-                            .font(SettingsStyle.text(15))
+                            .font(SettingsStyle.text(SettingsStyle.valueSize))
                             .foregroundStyle(SettingsStyle.secondary(colorScheme))
                     }
                 }
@@ -97,12 +97,12 @@ struct DiagnosticsLogSettingsView: View {
                     toggleKeepAlive()
                 } label: {
                     HStack(spacing: SettingsStyle.iconGap) {
-                        AppSymbol("timer", size: 18)
+                        AppSymbol("anthropicon.clock", size: 18)
                             .frame(width: SettingsStyle.iconFrame)
                         Text(keepAlive.isOn
                             ? String(localized: "Stop keep-alive")
                             : String(localized: "Start keep-alive"))
-                            .font(SettingsStyle.text(16))
+                            .font(SettingsStyle.text(SettingsStyle.labelSize))
                         Spacer(minLength: 0)
                     }
                     .foregroundStyle(SettingsStyle.ink(colorScheme))
@@ -126,7 +126,7 @@ struct DiagnosticsLogSettingsView: View {
                 } else if days.isEmpty {
                     SettingsRowContainer {
                         Text(String(localized: "No diagnostics yet"))
-                            .font(SettingsStyle.text(16))
+                            .font(SettingsStyle.text(SettingsStyle.labelSize))
                             .foregroundStyle(SettingsStyle.secondary(colorScheme))
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
@@ -145,10 +145,10 @@ struct DiagnosticsLogSettingsView: View {
                     confirmsClear = true
                 } label: {
                     HStack(spacing: SettingsStyle.iconGap) {
-                        AppSymbol("trash", size: 18)
+                        AppSymbol("anthropicon.trash", size: 18)
                             .frame(width: SettingsStyle.iconFrame)
                         Text(String(localized: "Clear diagnostics"))
-                            .font(SettingsStyle.text(16))
+                            .font(SettingsStyle.text(SettingsStyle.labelSize))
                         Spacer(minLength: 0)
                     }
                     .foregroundStyle(SettingsStyle.danger(colorScheme))
@@ -227,11 +227,11 @@ struct DiagnosticsLogSettingsView: View {
             DiagnosticsDayView(day: day)
         } label: {
             HStack(spacing: SettingsStyle.iconGap) {
-                AppSymbol("doc.text", size: 18)
+                AppSymbol("anthropicon.file", size: 18)
                     .frame(width: SettingsStyle.iconFrame)
                     .foregroundStyle(SettingsStyle.icon(colorScheme))
                 Text(day.fileURL.lastPathComponent)
-                    .font(SettingsStyle.text(16))
+                    .font(SettingsStyle.text(SettingsStyle.labelSize))
                     .foregroundStyle(SettingsStyle.ink(colorScheme))
                     .lineLimit(1)
                     .truncationMode(.middle)
@@ -242,7 +242,7 @@ struct DiagnosticsLogSettingsView: View {
                         .foregroundStyle(.orange)
                 }
                 Text(DiagnosticsFormat.bytes(day.size))
-                    .font(SettingsStyle.text(15))
+                    .font(SettingsStyle.text(SettingsStyle.valueSize))
                     .foregroundStyle(SettingsStyle.secondary(colorScheme))
                 Image(systemName: "chevron.right")
                     .font(.system(size: 13, weight: .semibold))

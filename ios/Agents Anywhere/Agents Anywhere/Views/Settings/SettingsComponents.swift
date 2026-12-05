@@ -53,7 +53,7 @@ struct SettingsServerView: View {
                                 UIPasteboard.general.string = url.absoluteString
                             } label: {
                                 Label(String(localized: "Copy server address"), appSymbol: "anthropicon.copy", size: 15)
-                                    .font(SettingsStyle.text(15))
+                                    .font(SettingsStyle.text(SettingsStyle.valueSize))
                                     .foregroundStyle(SettingsStyle.controlTint(colorScheme))
                             }
                             .buttonStyle(.plain)
@@ -65,7 +65,7 @@ struct SettingsServerView: View {
             if let error = appState.restoreConnectionError {
                 SettingsSection {
                     Text(error)
-                        .font(SettingsStyle.text(15))
+                        .font(SettingsStyle.text(SettingsStyle.valueSize))
                         .foregroundStyle(SettingsStyle.secondary(colorScheme))
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(SettingsStyle.rowPadding)
@@ -91,6 +91,12 @@ struct SettingsAboutView: View {
                                         showsChevron: false)
             }
             SettingsSection {
+                // The privacy policy moved here from the settings root with
+                // 关于 behind the (i) key (official layout, 2026-12-06).
+                SettingsNavigationRow(icon: "anthropicon.lockShield",
+                                      title: String(localized: "privacyPolicy.title"),
+                                      destination: PrivacyPolicyContent())
+                SettingsRowDivider()
                 SettingsNavigationRow(icon: "anthropicon.file",
                                       title: String(localized: "Open-source notices"),
                                       destination: OpenSourceNoticesView())

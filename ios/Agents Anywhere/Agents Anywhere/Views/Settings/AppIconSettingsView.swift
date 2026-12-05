@@ -24,7 +24,7 @@ struct AppIconSettingsView: View {
                 SettingsSection {
                     SettingsRowContainer {
                         Text(error)
-                            .font(SettingsStyle.text(15))
+                            .font(SettingsStyle.text(SettingsStyle.valueSize))
                             .foregroundStyle(SettingsStyle.secondary(colorScheme))
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
@@ -47,7 +47,7 @@ struct AppIconSettingsView: View {
                             .strokeBorder(SettingsStyle.hairline(colorScheme), lineWidth: 0.5)
                     }
                 Text(choice.title)
-                    .font(SettingsStyle.text(16))
+                    .font(SettingsStyle.text(SettingsStyle.labelSize))
                     .foregroundStyle(SettingsStyle.ink(colorScheme))
                 Spacer(minLength: 8)
                 if iconID == choice.rawValue {

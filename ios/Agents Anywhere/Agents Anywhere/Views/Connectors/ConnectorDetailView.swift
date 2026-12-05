@@ -71,9 +71,10 @@ struct ConnectorDetailView: View {
                 .padding(.bottom, 0)
         }
         .navigationBarBackButtonHidden(true)
+        .keepsBackSwipe()
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
-                ConnectorCircleButton(symbol: "chevron.left") { dismiss() }
+                ConnectorCircleButton(symbol: "anthropicon.caretLeft") { dismiss() }
                     .accessibilityLabel(Text(String(localized: "Back")))
             }
         }
@@ -224,9 +225,10 @@ struct ConnectorDetailView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .navigationBarBackButtonHidden(true)
+        .keepsBackSwipe()
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
-                ConnectorCircleButton(symbol: "chevron.left") { dismiss() }
+                ConnectorCircleButton(symbol: "anthropicon.caretLeft") { dismiss() }
                     .accessibilityLabel(Text(String(localized: "Back")))
             }
             ToolbarItem(placement: .principal) {
@@ -244,7 +246,7 @@ struct ConnectorDetailView: View {
             }
             .sharedBackgroundVisibility(.hidden)
             ToolbarItem(placement: .topBarTrailing) {
-                ConnectorCircleButton(symbol: "arrow.clockwise") { onRefresh() }
+                ConnectorCircleButton(symbol: "anthropicon.arrowClockwise") { onRefresh() }
                     .accessibilityLabel(Text(String(localized: "Refresh")))
             }
         }
@@ -299,8 +301,8 @@ struct ConnectorDetailView: View {
     /// #888781 chevron 13 pt semibold, 16 pt clear of the value, 7 pt in from
     /// the row's trailing edge (official my-phone capture).
     private func customRowChevron(leading: CGFloat) -> some View {
-        Image(systemName: "chevron.right")
-            .font(.system(size: 13, weight: .semibold))
+        ConnectorSymbol(name: "anthropicon.caretRight", size: ConnectorStyle.rowCaretSize)
+            .frame(width: 7.3)
             .foregroundStyle(ConnectorStyle.rowChevron(colorScheme))
             // The row's HStack spacing adds 10 (all-tools) or 9 (tool rows);
             // the official value→chevron ink gap is 16.
@@ -391,8 +393,7 @@ struct ConnectorDetailView: View {
                         // Official glyph is two rounded squares
                         // (square.on.square), ink 13.7×13.7, right edge
                         // 23.3 pt from the card edge.
-                        Image(systemName: "square.on.square")
-                            .font(.system(size: 14, weight: .regular))
+                        ConnectorSymbol(name: "anthropicon.copy", size: 13.7)
                             .foregroundStyle(ConnectorDetailStyle.tertiary(colorScheme))
                             .frame(width: 20, height: 20)
                             .contentShape(Rectangle())
@@ -413,8 +414,8 @@ struct ConnectorDetailView: View {
     }
 
     private var chevron: some View {
-        Image(systemName: "chevron.right")
-            .font(.system(size: 13, weight: .semibold))
+        ConnectorSymbol(name: "anthropicon.caretRight", size: ConnectorStyle.rowCaretSize)
+            .frame(width: 7.3)
             .foregroundStyle(ConnectorStyle.chevron(colorScheme))
     }
 }

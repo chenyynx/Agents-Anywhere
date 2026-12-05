@@ -27,11 +27,11 @@ struct AvatarSettingsView: View {
             SettingsSection {
                 PhotosPicker(selection: $draft.selectedItem, matching: .images) {
                     HStack(spacing: SettingsStyle.iconGap) {
-                        AppSymbol("photo.on.rectangle", size: 18)
+                        AppSymbol("anthropicon.image", size: 18)
                             .frame(width: SettingsStyle.iconFrame)
                             .foregroundStyle(SettingsStyle.icon(colorScheme))
                         Text(String(localized: "Choose photo"))
-                            .font(SettingsStyle.text(16))
+                            .font(SettingsStyle.text(SettingsStyle.labelSize))
                             .foregroundStyle(SettingsStyle.ink(colorScheme))
                         Spacer(minLength: 8)
                     }
@@ -58,10 +58,10 @@ struct AvatarSettingsView: View {
                 SettingsSection {
                     Button(role: .destructive, action: removeAvatar) {
                         HStack(spacing: SettingsStyle.iconGap) {
-                            AppSymbol("trash", size: 18)
+                            AppSymbol("anthropicon.trash", size: 18)
                                 .frame(width: SettingsStyle.iconFrame)
                             Text(String(localized: "Remove profile photo"))
-                                .font(SettingsStyle.text(16))
+                                .font(SettingsStyle.text(SettingsStyle.labelSize))
                             Spacer(minLength: 0)
                         }
                         .foregroundStyle(SettingsStyle.danger(colorScheme))

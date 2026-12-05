@@ -86,7 +86,7 @@ struct PrivacyPolicyContent: View {
                 .frame(width: SettingsStyle.iconFrame)
                 .foregroundStyle(SettingsStyle.icon(colorScheme))
             Text(text)
-                .font(SettingsStyle.text(15))
+                .font(SettingsStyle.text(SettingsStyle.valueSize))
                 .foregroundStyle(SettingsStyle.ink(colorScheme))
                 .lineSpacing(4)
                 .fixedSize(horizontal: false, vertical: true)
@@ -121,7 +121,7 @@ struct PrivacyPolicyContent: View {
             }
             ForEach(section.bodies.indices, id: \.self) { bodyIndex in
                 Text(section.bodies[bodyIndex])
-                    .font(SettingsStyle.text(16))
+                    .font(SettingsStyle.text(SettingsStyle.labelSize))
                     .foregroundStyle(SettingsStyle.ink(colorScheme))
                     .lineSpacing(6)
                     .fixedSize(horizontal: false, vertical: true)
@@ -137,7 +137,7 @@ struct PrivacyPolicyContent: View {
         SettingsSection(String(localized: "privacyPolicy.contact.title")) {
             SettingsRowContainer(verticalPadding: 16) {
                 Text("privacyPolicy.contact.body")
-                    .font(SettingsStyle.text(15))
+                    .font(SettingsStyle.text(SettingsStyle.valueSize))
                     .foregroundStyle(SettingsStyle.ink(colorScheme))
                     .lineSpacing(3)
                     .fixedSize(horizontal: false, vertical: true)
@@ -147,10 +147,10 @@ struct PrivacyPolicyContent: View {
             SettingsRowDivider(leading: SettingsStyle.rowPadding)
             Link(destination: URL(string: "https://github.com/anywhere-labs/Agents-Anywhere")!) {
                 HStack(spacing: SettingsStyle.iconGap) {
-                    AppSymbol("arrow.up.right", size: 18)
+                    AppSymbol("anthropicon.arrowUpRight", size: 18)
                         .frame(width: SettingsStyle.iconFrame)
                     Text(String(localized: "privacyPolicy.projectSupport"))
-                        .font(SettingsStyle.text(16))
+                        .font(SettingsStyle.text(SettingsStyle.labelSize))
                     Spacer(minLength: 0)
                 }
                 .foregroundStyle(SettingsStyle.controlTint(colorScheme))

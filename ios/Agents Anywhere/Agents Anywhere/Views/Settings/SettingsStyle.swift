@@ -1,19 +1,38 @@
 import SwiftUI
 
 /// Geometry and chrome for the settings screens, measured from the official
-/// app's 3x screenshots (2026-11-11): paper page (#F9F9F7), white cards inset
-/// 16 pt with a 28 pt radius, 50 pt rows whose hairlines start at the title
-/// column (53 pt), 17 pt labels and a 15 pt section header.
+/// app's 3x screenshots (2026-11-11; re-measured 2026-12-06 on IMG_0185/
+/// IMG_0190 at 2.405 px/pt): paper page (#F9F9F7), white cards inset 16 pt
+/// with a 28 pt radius, 50 pt rows, a 28 pt icon column (ink 18-20 pt) whose
+/// hairlines start at the title column (57 pt) and stop 20 pt short of the
+/// card edge, 17 pt labels, 15.5 pt values and a 15 pt section header.
 nonisolated enum SettingsStyle {
     static let inset: CGFloat = 16
     static let cardRadius: CGFloat = 28
     static let rowMinHeight: CGFloat = 50
     static let rowPadding: CGFloat = 16
-    static let iconFrame: CGFloat = 24
+    static let iconFrame: CGFloat = 28
     static let iconGap: CGFloat = 13
-    /// Hairlines start where the row text starts (16 + 24 + 13).
-    static let dividerLeading: CGFloat = 53
-    static let dividerTrailing: CGFloat = 14
+    /// Hairlines start where the row text starts (16 + 28 + 13).
+    static let dividerLeading: CGFloat = 57
+    /// Official hairline ends 48 px (20 pt) before the card edge (IMG_0190).
+    static let dividerTrailing: CGFloat = 20
+    /// Row glyph: official icon ink 17.9-20.4 pt (IMG_0190 功能 / 链接打开方式).
+    static let iconSize: CGFloat = 20
+    /// Text sizes (IMG_0190): label glyph 33 px ⇒ 17 pt, value glyph 29-30 px
+    /// ⇒ 15.5 pt, header 27 px ⇒ 15 pt, footnote 24 px ⇒ 13 pt.
+    static let labelSize: CGFloat = 17
+    static let valueSize: CGFloat = 15.5
+    static let headerSize: CGFloat = 15
+    static let footnoteSize: CGFloat = 13
+    /// Disclosure caret (`anthropicon.caretRight`): official ink 5.8×10.8 pt,
+    /// right edge 27 pt from the card edge (16 row padding + 11).
+    static let caretSize: CGFloat = 10.8
+    static let caretTrailing: CGFloat = 11
+    /// Menu-row caret (`anthropicon.caretUpDown`): ink 6.7×10.4 pt, right edge
+    /// 21.6 pt from the card edge (16 + 5.6).
+    static let menuCaretSize: CGFloat = 10.4
+    static let menuCaretTrailing: CGFloat = 5.6
     static let sectionGap: CGFloat = 24
     static let headerGap: CGFloat = 8
 
@@ -38,16 +57,24 @@ nonisolated enum SettingsStyle {
         AppTheme.composerControlGlyph(scheme)
     }
 
+    /// Values, subtitles, footnotes and the account card's email line: the
+    /// official secondary ink is the row-icon tone (darkest pixels 65-68 on
+    /// IMG_0185/0190, the same reading as the icons), not the lighter
+    /// system secondary.
     static func secondary(_ scheme: ColorScheme) -> Color {
-        AppTheme.secondaryText(scheme)
+        AppTheme.composerRowIcon(scheme)
     }
 
-    /// The small grey section header above each card. Light is the official
-    /// measured #7A7973 (pp 2026-11-20); dark keeps the previous white tint.
+    /// Section header: the same tone as the icons (official 「应用」 reads
+    /// 68 vs icon 71 on IMG_0190; the old #7A7973 read 110).
     static func header(_ scheme: ColorScheme) -> Color {
-        scheme == .dark
-            ? Color.white.opacity(0.44)
-            : Color(red: 0x7A / 255.0, green: 0x79 / 255.0, blue: 0x73 / 255.0)
+        AppTheme.composerRowIcon(scheme)
+    }
+
+    /// Disclosure caret: #888781 light (IMG_0190 reads 128,128,124), the
+    /// connector rows' token.
+    static func caret(_ scheme: ColorScheme) -> Color {
+        ConnectorStyle.rowChevron(scheme)
     }
 
     static func icon(_ scheme: ColorScheme) -> Color {
@@ -154,7 +181,7 @@ struct SettingsSection<Content: View>: View {
         VStack(alignment: .leading, spacing: headerSpacing ?? SettingsStyle.headerGap) {
             if let header {
                 Text(header)
-                    .font(headerFont ?? SettingsStyle.text(14))
+                    .font(headerFont ?? SettingsStyle.text(SettingsStyle.headerSize))
                     .foregroundStyle(SettingsStyle.header(colorScheme))
                     // Official headers sit 36 pt from the screen edge — 20 pt
                     // further than the card's 16 pt inset (pp 2026-11-20).
@@ -167,7 +194,7 @@ struct SettingsSection<Content: View>: View {
                         in: RoundedRectangle(cornerRadius: SettingsStyle.cardRadius, style: .continuous))
             if let footer {
                 Text(footer)
-                    .font(SettingsStyle.text(12))
+                    .font(SettingsStyle.text(SettingsStyle.footnoteSize))
                     .foregroundStyle(SettingsStyle.secondary(colorScheme))
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, 4)
@@ -193,23 +220,23 @@ struct SettingsRowLabelContent: View {
             // the rows equal to the official size while the lighter v1
             // rendition keeps the stroke in the official 1.3-1.6 pt band
             // (pp 2026-11-20).
-            AppSymbol(icon, size: 18)
+            AppSymbol(icon, size: SettingsStyle.iconSize)
                 .frame(width: SettingsStyle.iconFrame)
                 .foregroundStyle(SettingsStyle.icon(colorScheme))
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
-                    .font(SettingsStyle.text(16))
+                    .font(SettingsStyle.text(SettingsStyle.labelSize))
                     .foregroundStyle(SettingsStyle.ink(colorScheme))
                 if let subtitle, !subtitle.isEmpty {
                     Text(subtitle)
-                        .font(SettingsStyle.text(15))
+                        .font(SettingsStyle.text(SettingsStyle.valueSize))
                         .foregroundStyle(SettingsStyle.secondary(colorScheme))
                 }
             }
             Spacer(minLength: 8)
             if let value, !value.isEmpty {
                 Text(value)
-                    .font(SettingsStyle.text(16))
+                    .font(SettingsStyle.text(SettingsStyle.valueSize))
                     .foregroundStyle(SettingsStyle.secondary(colorScheme))
                     .lineLimit(1)
                     .truncationMode(.middle)
@@ -218,9 +245,9 @@ struct SettingsRowLabelContent: View {
                 DiagnosticsStatusDot()
             }
             if showsChevron {
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(SettingsStyle.secondary(colorScheme).opacity(0.8))
+                AppSymbol("anthropicon.caretRight", size: SettingsStyle.caretSize)
+                    .foregroundStyle(SettingsStyle.caret(colorScheme))
+                    .padding(.trailing, SettingsStyle.caretTrailing)
             }
         }
         .padding(.horizontal, SettingsStyle.rowPadding)
@@ -286,16 +313,16 @@ struct SettingsToggleRow: View {
     var body: some View {
         Toggle(isOn: $isOn) {
             HStack(spacing: SettingsStyle.iconGap) {
-                AppSymbol(icon, size: 17)
+                AppSymbol(icon, size: SettingsStyle.iconSize)
                     .frame(width: SettingsStyle.iconFrame)
                     .foregroundStyle(SettingsStyle.icon(colorScheme))
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title)
-                        .font(SettingsStyle.text(16))
+                        .font(SettingsStyle.text(SettingsStyle.labelSize))
                         .foregroundStyle(SettingsStyle.ink(colorScheme))
                     if let subtitle, !subtitle.isEmpty {
                         Text(subtitle)
-                            .font(SettingsStyle.text(15))
+                            .font(SettingsStyle.text(SettingsStyle.valueSize))
                             .foregroundStyle(SettingsStyle.secondary(colorScheme))
                     }
                 }
@@ -363,27 +390,27 @@ struct SettingsMenuRow: View {
             }
         } label: {
             HStack(spacing: SettingsStyle.iconGap) {
-                AppSymbol(icon, size: 17)
+                AppSymbol(icon, size: SettingsStyle.iconSize)
                     .frame(width: SettingsStyle.iconFrame)
                     .foregroundStyle(SettingsStyle.icon(colorScheme))
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title)
-                        .font(SettingsStyle.text(16))
+                        .font(SettingsStyle.text(SettingsStyle.labelSize))
                         .foregroundStyle(SettingsStyle.ink(colorScheme))
                     if let subtitle, !subtitle.isEmpty {
                         Text(subtitle)
-                            .font(SettingsStyle.text(15))
+                            .font(SettingsStyle.text(SettingsStyle.valueSize))
                             .foregroundStyle(SettingsStyle.secondary(colorScheme))
                     }
                 }
                 Spacer(minLength: 8)
                 Text(value)
-                    .font(SettingsStyle.text(16))
+                    .font(SettingsStyle.text(SettingsStyle.valueSize))
                     .foregroundStyle(SettingsStyle.secondary(colorScheme))
                     .lineLimit(1)
-                Image(systemName: "chevron.up.chevron.down")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(SettingsStyle.secondary(colorScheme).opacity(0.8))
+                AppSymbol("anthropicon.caretUpDown", size: SettingsStyle.menuCaretSize)
+                    .foregroundStyle(SettingsStyle.icon(colorScheme))
+                    .padding(.trailing, SettingsStyle.menuCaretTrailing)
             }
             .padding(.horizontal, SettingsStyle.rowPadding)
             .padding(.vertical, 12)
@@ -420,24 +447,23 @@ struct SettingsSelectRow: View {
                         .frame(width: 22, height: 22)
                         .frame(width: SettingsStyle.iconFrame)
                 } else if let icon {
-                    AppSymbol(icon, size: 17)
+                    AppSymbol(icon, size: SettingsStyle.iconSize)
                         .frame(width: SettingsStyle.iconFrame)
                         .foregroundStyle(SettingsStyle.icon(colorScheme))
                 }
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title)
-                        .font(SettingsStyle.text(16))
+                        .font(SettingsStyle.text(SettingsStyle.labelSize))
                         .foregroundStyle(SettingsStyle.ink(colorScheme))
                     if let subtitle, !subtitle.isEmpty {
                         Text(subtitle)
-                            .font(SettingsStyle.text(15))
+                            .font(SettingsStyle.text(SettingsStyle.valueSize))
                             .foregroundStyle(SettingsStyle.secondary(colorScheme))
                     }
                 }
                 Spacer(minLength: 8)
                 if isSelected {
-                    Image(systemName: "checkmark")
-                        .font(.system(size: 15, weight: .semibold))
+                    AppSymbol("anthropicon.check", size: 15)
                         .foregroundStyle(SettingsStyle.controlTint(colorScheme))
                 }
             }

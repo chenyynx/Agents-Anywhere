@@ -71,20 +71,22 @@ nonisolated enum ConnectorStyle {
     /// the session page's toolbar button uses — one glass circle per key, no
     /// extra shared toolbar background behind it.
     static let circleKey: CGFloat = 44
-    /// SF Symbol point size per key, fitted to the ink measured in the
-    /// 2026-11-24 captures (chevron 7.3×13.3, plus 16.7×16.7,
-    /// xmark 14.7×14.7, refresh 18×17.3, sort 17.7×17.7).
+    /// Official Anthropicon per key, drawn at the ink measured on the
+    /// 2026-11-24 captures (back caret 7.3×13.3, x 14.7, add 16.7,
+    /// arrowClockwise 18×17.3, sort 18×18 on 04-directory). The SVGs are
+    /// cropped to their ink, so the square frame is the ink's long side.
     static func circleGlyphSize(for symbol: String) -> CGFloat {
         switch symbol {
-        // b1564 rendered 9.3×15.3 at 16 pt; the official back chevron is
-        // 7.3×13.3.
-        case "chevron.left", "chevron.right": return 14
-        case "xmark": return 15.5
-        case "arrow.clockwise": return 20
-        case "arrow.up.arrow.down": return 17
+        case "anthropicon.caretLeft", "anthropicon.caretRight": return 13.3
+        case "anthropicon.x": return 14.7
+        case "anthropicon.add": return 16.7
+        case "anthropicon.arrowClockwise": return 18
+        case "anthropicon.sort": return 18
         default: return 17
         }
     }
+    /// Row disclosure caret: official ink 6.3×11.3 pt (04-directory).
+    static let rowCaretSize: CGFloat = 11.3
     /// Primary black capsule: the official “连接” measures 66.7 × 39.3 pt.
     static let actionHeight: CGFloat = 39.3
 

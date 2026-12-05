@@ -167,14 +167,22 @@ struct ConnectorCircleButton: View {
         // the shared background on top of it produced the double circle the
         // first build shipped.
         Button(action: action) {
-            Image(systemName: symbol)
-                .font(.system(size: ConnectorStyle.circleGlyphSize(for: symbol), weight: .regular))
+            ConnectorSymbol(name: symbol, size: ConnectorStyle.circleGlyphSize(for: symbol))
                 .foregroundStyle(SettingsStyle.ink(colorScheme))
         }
         .buttonStyle(.plain)
         .disabled(!isEnabled)
         .opacity(isEnabled ? 1 : 0.4)
-        .accessibilityLabel(Text(verbatim: symbol))
+        .accessibilityLabel(Text(accessibilityTitle))
+    }
+
+    private var accessibilityTitle: String {
+        switch symbol {
+        case "anthropicon.caretLeft": return String(localized: "Back")
+        case "anthropicon.x": return String(localized: "Close")
+        case "anthropicon.arrowClockwise": return String(localized: "Refresh")
+        default: return symbol
+        }
     }
 }
 
@@ -217,10 +225,8 @@ struct ConnectorVerifiedBadge: View {
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        // Official badge ink 10.7×9.3 pt (2026-11-24 capture); 13 pt rendered
-        // 14×14 and read one step too large.
-        Image(systemName: "checkmark.seal")
-            .font(.system(size: 10.5, weight: .regular))
+        // Official `anthropicon.verified`, ink 11×11 pt on 04-directory.
+        ConnectorSymbol(name: "anthropicon.verified", size: 11)
             .foregroundStyle(ConnectorDetailStyle.secondary(colorScheme))
             .accessibilityLabel(Text("Anthropic verified"))
     }
@@ -237,8 +243,8 @@ struct ConnectorWarningBanner: View {
 
     var body: some View {
         HStack(spacing: 6) {
-            Image(systemName: "exclamationmark.triangle")
-                .font(.system(size: 20, weight: .regular))
+            // Official `anthropicon.warning`, the 20 pt triangle.
+            ConnectorSymbol(name: "anthropicon.warning", size: 20)
             Text(text)
                 // Official monoAux token (13 × 0.9 = 11.5; the capture reads
                 // 11.3) with the official 1.56× paragraph pitch.
@@ -383,8 +389,8 @@ struct ConnectorCardRow<Trailing: View>: View {
             Spacer(minLength: 8)
             trailing()
             if showsChevron {
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 13, weight: .semibold))
+                ConnectorSymbol(name: "anthropicon.caretRight", size: ConnectorStyle.rowCaretSize)
+                    .frame(width: 7.3)
                     .foregroundStyle(ConnectorStyle.rowChevron(colorScheme))
                     // Official chevron right edge sits 27 pt from the card
                     // edge (row padding 18 + 7 extra).

@@ -59,9 +59,10 @@ struct ConnectorDirectoryView: View {
             searchField
         }
         .navigationBarBackButtonHidden(true)
+        .keepsBackSwipe()
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
-                ConnectorCircleButton(symbol: "xmark") { dismiss() }
+                ConnectorCircleButton(symbol: "anthropicon.x") { dismiss() }
             }
             ToolbarItem(placement: .topBarTrailing) {
                 sortMenu
@@ -71,8 +72,8 @@ struct ConnectorDirectoryView: View {
 
     private var searchField: some View {
         HStack(spacing: 8) {
-            Image(systemName: "magnifyingglass")
-                .font(.system(size: 17, weight: .regular))
+            // Official `anthropicon.search`, ink 16.3×16.7 pt (04-directory).
+            ConnectorSymbol(name: "anthropicon.search", size: 16.7)
                 .foregroundStyle(ConnectorDetailStyle.secondary(colorScheme))
             TextField(String(localized: "Search"), text: $searchText)
                 .font(ConnectorStyle.text(16))
@@ -94,9 +95,8 @@ struct ConnectorDirectoryView: View {
                 }
             }
         } label: {
-            Image(systemName: "arrow.up.arrow.down")
-                .font(.system(size: ConnectorStyle.circleGlyphSize(for: "arrow.up.arrow.down"),
-                              weight: .regular))
+            ConnectorSymbol(name: "anthropicon.sort",
+                            size: ConnectorStyle.circleGlyphSize(for: "anthropicon.sort"))
                 .foregroundStyle(SettingsStyle.ink(colorScheme))
         }
         .accessibilityLabel(Text(String(localized: "Sort and filter connectors")))

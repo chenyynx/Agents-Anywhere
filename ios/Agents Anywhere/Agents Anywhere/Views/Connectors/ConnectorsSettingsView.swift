@@ -64,9 +64,10 @@ struct ConnectorsSettingsView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .navigationBarBackButtonHidden(true)
+        .keepsBackSwipe()
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
-                ConnectorCircleButton(symbol: "chevron.left") { dismiss() }
+                ConnectorCircleButton(symbol: "anthropicon.caretLeft") { dismiss() }
             }
             ToolbarItem(placement: .topBarTrailing) {
                 addMenu
@@ -240,8 +241,8 @@ struct ConnectorsSettingsView: View {
 
     /// Settings-row chevron: #888781, 8 pt in from the row's trailing edge.
     private var settingsChevron: some View {
-        Image(systemName: "chevron.right")
-            .font(.system(size: 13, weight: .semibold))
+        ConnectorSymbol(name: "anthropicon.caretRight", size: ConnectorStyle.rowCaretSize)
+            .frame(width: 7.3)
             .foregroundStyle(ConnectorStyle.rowChevron(colorScheme))
             .padding(.trailing, 8)
     }
@@ -260,8 +261,8 @@ struct ConnectorsSettingsView: View {
             }
         } label: {
             // Glyph only — the toolbar's shared glass renders the circle.
-            Image(systemName: "plus")
-                .font(.system(size: 17, weight: .regular))
+            ConnectorSymbol(name: "anthropicon.add",
+                            size: ConnectorStyle.circleGlyphSize(for: "anthropicon.add"))
                 .foregroundStyle(SettingsStyle.ink(colorScheme))
         }
         .accessibilityLabel(Text(String(localized: "Add")))

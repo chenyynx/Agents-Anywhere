@@ -1123,7 +1123,12 @@ final class TimelineCollectionController: UIViewController {
         }
         guard let pending = pendingApply else { return }
         pendingApply = nil
+        let costStart = CACurrentMediaTime()
+        let changed = pending.items.count - Set(currentItems).intersection(pending.items).count
         apply(items: pending.items, animating: pending.animating)
+        noteReloadCost(start: costStart, refreshed: costStart, built: costStart,
+                       applied: CACurrentMediaTime(), items: pending.items.count,
+                       changed: changed, reused: true)
     }
 
     // MARK: - Top scroll-edge registration (b1926)
@@ -1265,10 +1270,62 @@ final class TimelineCollectionController: UIViewController {
             return
         }
         reloadDeferred = false
-        guard content.contentGeneration != lastReloadGeneration else { return }
-        lastReloadGeneration = content.contentGeneration
+        // 2026-12-06: split the return-to-chat cost (208–350 ms windows on
+        // b2033) into adapter refresh, item build, apply, and the run-loop
+        // turn after it (layout + cell materialization + commit).
+        let costStart = CACurrentMediaTime()
+        let generation = content.contentGeneration
+        let refreshed = CACurrentMediaTime()
+        guard generation != lastReloadGeneration else {
+            noteReloadCost(start: costStart, refreshed: refreshed, built: refreshed,
+                           applied: refreshed, items: currentItems.count, changed: 0, reused: true)
+            return
+        }
+        lastReloadGeneration = generation
         let items = (0..<content.itemCount).map { content.item(at: $0) }
+        let built = CACurrentMediaTime()
+        let changed = items.count - Set(currentItems).intersection(items).count
         apply(items: items, animating: animating)
+        noteReloadCost(start: costStart, refreshed: refreshed, built: built,
+                       applied: CACurrentMediaTime(), items: items.count, changed: changed, reused: false)
+    }
+
+    /// Logs one reload's split when it cost a frame or more. `turnMs` is the
+    /// wait until the main queue runs again: the layout pass, new cells and
+    /// the commit that the apply scheduled.
+    private func noteReloadCost(start: CFTimeInterval, refreshed: CFTimeInterval,
+                                built: CFTimeInterval, applied: CFTimeInterval,
+                                items: Int, changed: Int, reused: Bool) {
+        guard ClientDiagnosticsLog.shared.isEnabled else { return }
+        let ms = Self.costMilliseconds
+        let base: [String: String] = [
+            "refreshMs": ms(start, refreshed),
+            "buildMs": ms(refreshed, built),
+            "applyMs": ms(built, applied),
+            "items": String(items),
+            "changed": String(changed),
+            "reused": reused ? "1" : "0",
+            "hidden": pageHidden ? "1" : "0",
+            "parked": pendingApply == nil ? "0" : "1",
+        ]
+        let sessionID = diagnosticSessionID
+        DispatchQueue.main.async {
+            var detail = base
+            let now = CACurrentMediaTime()
+            let total = (now - start) * 1000
+            guard total >= 16 else { return }
+            detail["turnMs"] = ms(applied, now)
+            detail["totalMs"] = String(format: "%.1f", total)
+            ClientDiagnosticsLog.shared.record(
+                kind: "timeline.reload.cost",
+                sessionID: sessionID,
+                detail: detail,
+                dedupe: false)
+        }
+    }
+
+    private static func costMilliseconds(_ a: CFTimeInterval, _ b: CFTimeInterval) -> String {
+        String(format: "%.1f", (b - a) * 1000)
     }
 
     /// Measures changed/new items before the snapshot applies, then applies.

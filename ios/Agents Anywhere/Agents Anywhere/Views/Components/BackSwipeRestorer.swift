@@ -20,10 +20,23 @@ private struct BackSwipeRestorer: UIViewRepresentable {
     func updateUIView(_ uiView: ProbeView, context: Context) { uiView.install() }
     static func dismantleUIView(_ uiView: ProbeView, coordinator: ()) { uiView.restore() }
 
-    final class ProbeView: UIView, UIGestureRecognizerDelegate {
+    /// The pop gesture's delegate. A separate object: `UIView` already has
+    /// its own `gestureRecognizerShouldBegin(_:)`, which the delegate method
+    /// would collide with (CI 47555538719).
+    final class PopGate: NSObject, UIGestureRecognizerDelegate {
+        weak var navigation: UINavigationController?
+        weak var previousDelegate: UIGestureRecognizerDelegate?
+        var previousEnabled = true
+
+        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            guard let navigation else { return false }
+            return navigation.viewControllers.count > 1 && navigation.transitionCoordinator == nil
+        }
+    }
+
+    final class ProbeView: UIView {
+        private let gate = PopGate()
         private weak var navigation: UINavigationController?
-        private weak var previousDelegate: UIGestureRecognizerDelegate?
-        private var previousEnabled = true
         private var isInstalled = false
 
         override func didMoveToWindow() {
@@ -36,17 +49,18 @@ private struct BackSwipeRestorer: UIViewRepresentable {
                   let navigation = enclosingNavigation(),
                   let gesture = navigation.interactivePopGestureRecognizer else { return }
             self.navigation = navigation
+            gate.navigation = navigation
             // A pushed page that also hides its back key finds the previous
             // page's probe in place: inherit what that probe saved, so the
             // system delegate is what finally comes back.
-            if let probe = gesture.delegate as? ProbeView {
-                previousDelegate = probe.previousDelegate
-                previousEnabled = probe.previousEnabled
+            if let other = gesture.delegate as? PopGate {
+                gate.previousDelegate = other.previousDelegate
+                gate.previousEnabled = other.previousEnabled
             } else {
-                previousDelegate = gesture.delegate
-                previousEnabled = gesture.isEnabled
+                gate.previousDelegate = gesture.delegate
+                gate.previousEnabled = gesture.isEnabled
             }
-            gesture.delegate = self
+            gesture.delegate = gate
             gesture.isEnabled = true
             isInstalled = true
         }
@@ -54,16 +68,12 @@ private struct BackSwipeRestorer: UIViewRepresentable {
         func restore() {
             guard isInstalled else { return }
             isInstalled = false
-            if let gesture = navigation?.interactivePopGestureRecognizer, gesture.delegate === self {
-                gesture.delegate = previousDelegate
-                gesture.isEnabled = previousEnabled
+            if let gesture = navigation?.interactivePopGestureRecognizer, gesture.delegate === gate {
+                gesture.delegate = gate.previousDelegate
+                gesture.isEnabled = gate.previousEnabled
             }
             navigation = nil
-        }
-
-        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-            guard let navigation else { return false }
-            return navigation.viewControllers.count > 1 && navigation.transitionCoordinator == nil
+            gate.navigation = nil
         }
 
         private func enclosingNavigation() -> UINavigationController? {

@@ -8,16 +8,13 @@ import UIKit
 /// `ClaudeTranscriptUI.ExpandedCodeView` in 1.261123.51:
 /// `NavigationStack` + `DocumentView` + `CopyButton` + `CodeDocumentMenu`.
 ///
-/// Geometry (pt): page sheet top 59, corner radius ~36, header inset 16 with a
-/// 44 pt circle and a 99×44 capsule, code left 39.3, line numbers right 21,
-/// first code ink 90 below the sheet top. See
-/// `EVIDENCE/round31-expanded-code-sheet-20261205.md` in the RE corpus.
+/// The page is composition only: the Liquid Glass controls, fixed official
+/// artwork, checkable glass menu and line-numbered document live in shared
+/// components, so this page never re-derives icon/font/glass details.
 struct ExpandedCodeSheetView: View {
     let code: String
     let language: String?
     var onClose: () -> Void
-
-    @Environment(\.colorScheme) private var colorScheme
 
     /// The two menu toggles persist across presentations (the official
     /// `CodeDocumentStyle` keeps `_savedWrapsLines` / `_savedShowsLineNumbers`
@@ -34,13 +31,14 @@ struct ExpandedCodeSheetView: View {
         return String(localized: "代码")
     }
 
-    private var lines: [String] { CodeSheetLayout.lines(of: code) }
-
     var body: some View {
         VStack(spacing: 0) {
             header
             ScrollView(.vertical) {
-                codeDocument
+                CodeDocumentView(
+                    code: code,
+                    wrapsLines: wrapsLines,
+                    showsLineNumbers: showsLineNumbers)
                     .padding(.top, 26)
                     .padding(.bottom, 24)
             }
@@ -76,7 +74,11 @@ struct ExpandedCodeSheetView: View {
                 .padding(.horizontal, 128)
 
             HStack(spacing: 0) {
-                closeButton
+                GlassCircleIconButton(systemName: "xmark", diameter: 44, iconSize: 17) {
+                    onClose()
+                }
+                .foregroundStyle(ChatPalette.codeSheetInk.color)
+                .accessibilityLabel(String(localized: "关闭"))
                 Spacer(minLength: 0)
                 actionCapsule
             }
@@ -86,48 +88,23 @@ struct ExpandedCodeSheetView: View {
         .padding(.top, 16)
     }
 
-    private var closeButton: some View {
-        Button(action: onClose) {
-            // The official DismissXButton is a floating Liquid Glass circle
-            // (EVIDENCE round31): 44 pt glass disc, 15 pt xmark ink.
-            Image(systemName: "xmark")
-                .font(.system(size: 17, weight: .regular))
-                .foregroundStyle(ChatPalette.codeSheetInk.color)
-                .frame(width: 44, height: 44)
-                .contentShape(Circle())
-                .glassEffect(.regular.interactive(), in: Circle())
-                .shadow(
-                    color: .black.opacity(colorScheme == .dark ? 0.38 : 0.07),
-                    radius: colorScheme == .dark ? 14 : 10,
-                    y: colorScheme == .dark ? 6 : 3)
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(String(localized: "关闭"))
-    }
-
     private var actionCapsule: some View {
-        HStack(spacing: 0) {
+        GlassActionCapsule {
             Button(action: copyCode) {
-                // Fixed official extents; AppSymbol scales with Dynamic Type,
-                // which shrank the 18 pt copy to 15 pt on device.
-                Image(copied ? "anthropicon.check" : "anthropicon.copy")
-                    .resizable()
-                    .scaledToFit()
-                    .frame(width: copied ? 15 : 18, height: copied ? 15 : 18)
+                AnthropiconArtwork(
+                    copied ? "anthropicon.check" : "anthropicon.copy",
+                    side: copied ? 15 : 18)
                     .foregroundStyle(ChatPalette.codeSheetInk.color)
                     .frame(width: 49.5, height: 44)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(copied ? String(localized: "已复制") : String(localized: "复制代码"))
-
+            .accessibilityLabel(copied
+                ? String(localized: "已复制")
+                : String(localized: "复制代码"))
+        } trailing: {
             Button(action: toggleMenu) {
-                // The official dots are 17 pt wide (3.3 pt per dot); the
-                // artwork is ink-tight, so the frame is its optical width.
-                Image("anthropicon.dotsHorizontal")
-                    .resizable()
-                    .scaledToFit()
-                    .frame(width: 18, height: 18)
+                AnthropiconArtwork("anthropicon.dotsHorizontal", side: 18)
                     .foregroundStyle(ChatPalette.codeSheetInk.color)
                     .frame(width: 49.5, height: 44)
                     .contentShape(Rectangle())
@@ -135,56 +112,6 @@ struct ExpandedCodeSheetView: View {
             .buttonStyle(.plain)
             .accessibilityLabel(String(localized: "更多"))
         }
-        .frame(width: 99, height: 44)
-        .glassEffect(.regular.interactive(), in: Capsule())
-        .shadow(
-            color: .black.opacity(colorScheme == .dark ? 0.38 : 0.07),
-            radius: colorScheme == .dark ? 14 : 10,
-            y: colorScheme == .dark ? 6 : 3)
-    }
-
-    // MARK: Code document
-
-    private var codeDocument: some View {
-        let lines = self.lines
-        let numbers = showsLineNumbers
-        let gutter = CodeSheetLayout.gutter(lineCount: lines.count)
-        return LazyVStack(alignment: .leading, spacing: 0) {
-            ForEach(Array(lines.enumerated()), id: \.offset) { index, line in
-                HStack(alignment: .firstTextBaseline, spacing: 0) {
-                    if numbers {
-                        Text(String(index + 1))
-                            .font(Self.monoFont(11))
-                            .foregroundStyle(ChatPalette.codeSheetLineNumber.color)
-                            .frame(width: gutter.width, alignment: .trailing)
-                            .padding(.leading, gutter.leading)
-                            .padding(.trailing, gutter.gap)
-                            .accessibilityHidden(true)
-                    }
-
-                    // The official type makes the gutter optional; with the
-                    // menu's 「行号」 off we collapse it and let the code use the
-                    // content leading. (No off-state capture exists, so this
-                    // placement is inferred.)
-                    codeLine(line)
-                        .padding(.leading, numbers ? 0 : CodeSheetLayout.contentLeading)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-        }
-        .padding(.trailing, 20)
-        .environment(\.layoutDirection, .leftToRight)
-        .textSelection(.enabled)
-    }
-
-    private func codeLine(_ line: String) -> some View {
-        Text(line.isEmpty ? " " : line)
-            .font(Self.monoFont(13))
-            .foregroundStyle(ChatPalette.codeSheetInk.color)
-            .fixedSize(horizontal: !wrapsLines, vertical: true)
-            .frame(maxWidth: wrapsLines ? CGFloat.infinity : nil, alignment: .leading)
-            .frame(minHeight: 17.5, alignment: .topLeading)
-            .multilineTextAlignment(.leading)
     }
 
     // MARK: Overflow menu
@@ -203,54 +130,16 @@ struct ExpandedCodeSheetView: View {
     }
 
     private var menuPanel: some View {
-        VStack(spacing: 0) {
-            menuRow(String(localized: "自动换行"), isOn: wrapsLines) {
+        CheckableGlassMenu(items: [
+            CheckableGlassMenuItem(title: String(localized: "自动换行"), isOn: wrapsLines) {
                 wrapsLines.toggle()
-            }
-            menuRow(String(localized: "行号"), isOn: showsLineNumbers) {
+                dismissMenu()
+            },
+            CheckableGlassMenuItem(title: String(localized: "行号"), isOn: showsLineNumbers) {
                 showsLineNumbers.toggle()
-            }
-        }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 10)
-        .frame(width: 248, alignment: .leading)
-        // iOS 26 system menus are Liquid Glass: the code behind the panel
-        // stays visible through it. The opaque white fill was wrong.
-        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 40, style: .continuous))
-        .shadow(
-            color: .black.opacity(colorScheme == .dark ? 0.5 : 0.16),
-            radius: 24,
-            y: 10)
-        // Keep taps inside the panel from reaching the header capsule that
-        // the panel covers (the official menu overlays the control).
-        .contentShape(RoundedRectangle(cornerRadius: 40, style: .continuous))
-    }
-
-    private func menuRow(_ title: String, isOn: Bool, action: @escaping () -> Void) -> some View {
-        Button {
-            action()
-            dismissMenu()
-        } label: {
-            HStack(spacing: 13) {
-                // The official menu check is the system checkmark (thin,
-                // nearly square), not the wide Anthropicon check.
-                Image(systemName: "checkmark")
-                    .font(.system(size: 14, weight: .regular))
-                    .frame(width: 10, height: 10)
-                    .foregroundStyle(ChatPalette.codeSheetInk.color)
-                    .opacity(isOn ? 1 : 0)
-                    .accessibilityHidden(true)
-                Text(title)
-                    .font(.system(size: 13))
-                    .foregroundStyle(ChatPalette.codeSheetInk.color)
-                Spacer(minLength: 0)
-            }
-            .frame(height: 36)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(title)
-        .accessibilityValue(isOn ? String(localized: "已开启") : String(localized: "已关闭"))
+                dismissMenu()
+            },
+        ])
     }
 
     private func toggleMenu() {
@@ -263,17 +152,6 @@ struct ExpandedCodeSheetView: View {
         withAnimation(.snappy(duration: 0.16)) {
             menuOpen = false
         }
-    }
-
-    /// The sheet's code face must be the same JetBrains Mono the card uses.
-    /// SwiftUI's `Font.custom` fell back to the proportional system face on
-    /// device (the URL ran in SF Pro), so resolve through UIFont and keep a
-    /// monospaced fallback.
-    private static func monoFont(_ size: CGFloat) -> Font {
-        if let font = UIFont(name: "JetBrainsMono-Regular", size: size) {
-            return Font(font)
-        }
-        return Font(UIFont.monospacedSystemFont(ofSize: size, weight: .regular))
     }
 
     // MARK: Actions

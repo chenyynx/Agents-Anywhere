@@ -45,7 +45,9 @@ struct ChatMarkdownCodeBlock<Code: View>: View {
                 .allowsHitTesting(false)
         )
         .sheet(isPresented: $showsFullScreen) {
-            ChatCodeFullScreenView(code: code, language: language)
+            ExpandedCodeSheetView(code: code, language: language) {
+                showsFullScreen = false
+            }
         }
     }
 

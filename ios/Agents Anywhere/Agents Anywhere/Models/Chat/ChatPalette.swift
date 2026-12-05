@@ -91,6 +91,24 @@ nonisolated enum ChatPalette {
     /// Code ink inside the card.
     static let codeCardText = Token(light: 0x0B0B0B, dark: 0xF0EFEC)
 
+    // MARK: Expanded code sheet (official 1.261123.51 + 2026-12-05 capture)
+
+    /// Page-sheet background. The dark value is the capture's #151515, not the
+    /// outline sheet's #1C1C1E.
+    static let codeSheetBackground = Token(light: 0xF9F9F7, dark: 0x151515)
+    /// Navigation title, code ink and the header icons.
+    static let codeSheetInk = Token(light: 0x0B0B0B, dark: 0xF0EFEC)
+    /// Line-number gutter ink.
+    static let codeSheetLineNumber = Token(light: 0x91908D, dark: 0xC3C2B7)
+    /// Header circle/capsule fill.
+    static let codeSheetControlFill = Token(light: 0xFFFFFF, dark: 0x333333)
+    /// Light hairline around the header controls. The dark capture uses a
+    /// top-edge highlight instead (drawn by the view).
+    static let codeSheetControlBorder = Token(light: 0xE0E0DF, dark: 0x3A3A38)
+    /// Overflow-menu panel. Only the light panel was captured; the dark value
+    /// is inferred from the surrounding dark chrome.
+    static let codeSheetMenuFill = Token(light: 0xFFFFFF, dark: 0x2C2C2B)
+
     // MARK: Table (moonveil's borderless Claude style)
 
     /// Header row fill.

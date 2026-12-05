@@ -100,6 +100,7 @@
   "terminal": "SquareTerminal",
   "text.bubble": "MessageSquareText",
   "textformat": "Type",
+  "timer": "Clock",
   "trash": "Trash2",
   "tray.and.arrow.up": "ArchiveRestore",
   "video": "FileVideo",

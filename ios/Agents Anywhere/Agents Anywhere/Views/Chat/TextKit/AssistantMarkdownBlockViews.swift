@@ -561,6 +561,14 @@ final class AssistantCodeBlockView: UIView {
         copyIcon.isAccessibilityElement = true
         copyIcon.accessibilityTraits = .button
         copyIcon.accessibilityLabel = String(localized: "复制代码")
+        // The expand control opens the official page-sheet reader. It used to
+        // be a decorative image, so the ↗ looked live but did nothing.
+        expandIcon.isUserInteractionEnabled = true
+        expandIcon.addGestureRecognizer(
+            UITapGestureRecognizer(target: self, action: #selector(expandCode)))
+        expandIcon.isAccessibilityElement = true
+        expandIcon.accessibilityTraits = .button
+        expandIcon.accessibilityLabel = String(localized: "全屏查看")
         header.addSubview(copyIcon)
         header.addSubview(expandIcon)
 
@@ -833,6 +841,16 @@ final class AssistantCodeBlockView: UIView {
         // smaller (see `iconGlyphSize`), so it is centred rather than stretched.
         view.contentMode = .center
         view.isUserInteractionEnabled = false
+    }
+
+    /// Opens the official expanded-code page for the block's current text.
+    /// The reader is a point-in-time snapshot; a block still streaming behind
+    /// the sheet does not re-render until the sheet is reopened.
+    @objc private func expandCode() {
+        ExpandedCodeSheetPresenter.present(
+            code: codeBlock.code.string,
+            language: codeBlock.language,
+            from: self)
     }
 
     /// Official `AnimatingHapticButton` copy control: writes the fenced code

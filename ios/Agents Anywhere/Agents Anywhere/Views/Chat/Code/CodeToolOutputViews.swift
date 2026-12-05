@@ -1203,8 +1203,16 @@ private struct CodeToolCopyButton: View {
             copied = true
             copyCount += 1
         } label: {
-            Image(systemName: copied ? "checkmark" : "doc.on.doc")
-                .font(.system(size: size >= 44 ? 15 : 13, weight: .medium))
+            // Official Anthropicons, the same artwork the code card uses;
+            // the SF Symbol `doc.on.doc` read as a different control next to
+            // it. Extents follow the card's medium presets: copy 16×16,
+            // check 15×10, one step smaller in the 32 pt section header.
+            Image(copied ? "anthropicon.check" : "anthropicon.copy")
+                .resizable()
+                .scaledToFit()
+                .frame(
+                    width: copied ? (size >= 44 ? 15 : 13) : (size >= 44 ? 16 : 14),
+                    height: copied ? (size >= 44 ? 15 : 13) : (size >= 44 ? 16 : 14))
                 .foregroundStyle(copied ? Color.green : Color.secondary)
                 .frame(width: size, height: size)
                 .contentShape(Rectangle())

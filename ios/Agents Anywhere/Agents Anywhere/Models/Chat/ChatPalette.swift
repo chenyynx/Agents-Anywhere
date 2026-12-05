@@ -91,6 +91,17 @@ nonisolated enum ChatPalette {
     /// Code ink inside the card.
     static let codeCardText = Token(light: 0x0B0B0B, dark: 0xF0EFEC)
 
+    // MARK: Expanded code sheet (official 1.261123.51 + 2026-12-05 capture)
+
+    /// Page-sheet background. The dark value is the capture's #151515, not the
+    /// outline sheet's #1C1C1E.
+    static let codeSheetBackground = Token(light: 0xF9F9F7, dark: 0x151515)
+    /// Navigation title, code ink and the header icons.
+    static let codeSheetInk = Token(light: 0x0B0B0B, dark: 0xF0EFEC)
+    /// Line-number gutter ink. The 2026-12-05 side-by-side read the light
+    /// capture's core as #525150, not the earlier edge-pixel #91908D.
+    static let codeSheetLineNumber = Token(light: 0x525150, dark: 0xC3C2B7)
+
     // MARK: Table (moonveil's borderless Claude style)
 
     /// Header row fill.

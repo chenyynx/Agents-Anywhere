@@ -994,7 +994,13 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
                     text: oneLine ? "" : row.text,
                     attachmentCount: oneLine ? 0 : attachments(of: row.snapshot).count))
             }
-            return .text(textEstimate(for: item, rows: textRows, minimum: 44))
+            // A one-line chat row measures 52–53 pt (b2043, 2026-12-06
+            // 08:44:57 and 08:45:05: contentH 53 and 52 against a 44 pt
+            // frame), so the generic 44 pt text floor is 8–9 pt short and
+            // every short row corrects when it is first drawn — the content
+            // under the reader moves by that much each time a row enters.
+            // 52 is the smallest height these rows actually take.
+            return .text(textEstimate(for: item, rows: textRows, minimum: 52))
         }
     }
 
@@ -1718,6 +1724,15 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
         case .tail: return .tail
         case .notice, .pending: return .interactive
         case .group(let id):
+            // A standalone compaction divider draws a synchronous SwiftUI
+            // stack (a squiggle, a label, a squiggle), so the offscreen pass
+            // can measure the real view. It must: its declared estimate is a
+            // font metric (ceil(lineHeight) + 32 = 49 pt), but the drawn row
+            // measured 107 pt on b2043 (2026-12-06 08:43), so every session
+            // open corrected it by 58 pt with no offset compensation and
+            // moved everything below the divider (pp: the failed-compaction
+            // divider jumps on every open).
+            if compactGroupRow(id) != nil { return .plainText }
             guard let group = groupsByID[id] else { return .markdown }
             return groupHasInteractiveContent(group) ? .interactive : .markdown
         case .olderPrompt, .latestPrompt, .workingStatus: return .plainText

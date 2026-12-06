@@ -2436,6 +2436,12 @@ final class TimelineCollectionController: UIViewController {
     /// width, `resolvedHeight` returns the measured tier first, and
     /// `preferredLayoutAttributesFitting` then refuses to fit the cell again.
     private static let minimumPlausibleHeight: CGFloat = 8
+    /// A pre-apply document measurement below this share of the content-aware
+    /// estimate is the parsed prefix of a document whose blocks have not all
+    /// arrived (see `measureSynchronously`). The estimate walks the same text,
+    /// so a full parse agrees with it to within a factor; two is the most a
+    /// partial parse can explain.
+    private static let preApplyDocumentFloorRatio: CGFloat = 0.5
     private static let pendingMeasurementAttempts = 6
     private static let pendingMeasurementInterval = Duration.milliseconds(150)
     /// Rows farther than this above the viewport are left on their estimates.
@@ -2631,12 +2637,19 @@ final class TimelineCollectionController: UIViewController {
             let raw = AssistantMarkdownTextLayout.measure(
                 document, width: width, displayScale: traitCollection.displayScale)
                 + footerHeight
-            // A document whose blocks have not laid out yet measures to its
-            // stack spacing, not to a row. `validatedHeight` alone accepted
-            // 10 pt (b2039: six rows drawn into a 10 pt frame, self-locking
-            // through the measured tier); the row's own floor rejects it and
-            // the estimate stands until the visible cell fits.
-            let floor = plausibleFloor(for: item)
+            // A document whose blocks have not all parsed measures to the
+            // parsed prefix, not to the row. b2040 (2026-12-06 08:12:04)
+            // showed seven rows laid out at 29 pt whose content was 99–292 pt,
+            // and 29 passed `plausibleFloor` because that floor is 20% of the
+            // content-aware estimate (≈145 pt here). A document measurement
+            // below half the estimate is the parsed prefix, not a row: the
+            // estimate walks the same text, so it can only be right to within
+            // a factor, and a factor of two is the most a partial parse can
+            // explain. Rejecting keeps the row on the estimate; the visible
+            // cell's own fit supplies the real height.
+            let estimateHeight = content.estimateKind(for: item).height
+            let floor = max(plausibleFloor(for: item),
+                            estimateHeight * Self.preApplyDocumentFloorRatio)
             guard let height = validatedHeight(raw, minimum: floor) else {
                 notePreApplyHeightRejected(item: item, raw: raw, floor: floor,
                                            path: "document")

@@ -200,6 +200,17 @@ final class V2SessionRuntimeModel {
         if isFresh != fresh {
             isFresh = fresh
             lostFreshnessAt = fresh ? nil : Date()
+        } else if !fresh, lostFreshnessAt == nil, let sessionID = data?.session.id,
+                  let lastFresh = RuntimeFreshnessMemo.lastFresh(sessionID) {
+            // Cold launch: this process has no in-memory freshness history, so
+            // the cached state (a turn the reader watched running) would draw
+            // without its working row until the live read lands ~2 s later.
+            // Seed the loss time from the persisted marker; a launch after the
+            // window gets nothing, and the live read settles it either way.
+            lostFreshnessAt = lastFresh
+        }
+        if fresh, let sessionID = data?.session.id {
+            RuntimeFreshnessMemo.markFresh(sessionID)
         }
         let appliedStatus = data?.state?.status
         if appliedStatus?.isTurnInFlight == true {

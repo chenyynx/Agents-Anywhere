@@ -2448,12 +2448,6 @@ final class TimelineCollectionController: UIViewController {
     /// width, `resolvedHeight` returns the measured tier first, and
     /// `preferredLayoutAttributesFitting` then refuses to fit the cell again.
     private static let minimumPlausibleHeight: CGFloat = 8
-    /// A pre-apply document measurement below this share of the content-aware
-    /// estimate is the parsed prefix of a document whose blocks have not all
-    /// arrived (see `measureSynchronously`). The estimate walks the same text,
-    /// so a full parse agrees with it to within a factor; two is the most a
-    /// partial parse can explain.
-    private static let preApplyDocumentFloorRatio: CGFloat = 0.5
     private static let pendingMeasurementAttempts = 6
     private static let pendingMeasurementInterval = Duration.milliseconds(150)
     /// Rows farther than this above the viewport are left on their estimates.
@@ -2494,10 +2488,10 @@ final class TimelineCollectionController: UIViewController {
     }
 
     /// A pre-apply measurement was refused by the row's floor, so the estimate
-    /// stands until the visible cell fits. One line per refusal, throttled by
-    /// the log's own dedupe: b2039 (2026-12-06 07:29:39) named six rows drawn
-    /// into a 10 pt frame but not which pass wrote that height, and this says
-    /// it. `path` is `document` or `offscreen`.
+    /// stands until the visible cell fits. Throttled by the log's default
+    /// dedupe (identical item/raw/floor collapses for ten minutes): a row can
+    /// be re-measured on every apply while it streams, and this must not add a
+    /// line per pass. `path` is `document` or `offscreen`.
     private func notePreApplyHeightRejected(item: TimelineListItem, raw: CGFloat,
                                             floor: CGFloat, path: String) {
         notePreApplyHeightRejected(itemID: item.itemID, raw: raw, floor: floor, path: path)
@@ -2512,8 +2506,7 @@ final class TimelineCollectionController: UIViewController {
             detail: ["item": itemID,
                      "path": path,
                      "raw": String(format: "%.1f", raw),
-                     "floor": String(format: "%.1f", floor)],
-            dedupe: false)
+                     "floor": String(format: "%.1f", floor)])
     }
 
     private func measureSynchronously(_ items: [TimelineListItem], width: CGFloat) {
@@ -2625,11 +2618,6 @@ final class TimelineCollectionController: UIViewController {
                 documentHeights[item.itemID] = height
                 continue
             }
-            // A deferred row's text is a summary, not its content. Measuring
-            // it writes the summary's height as a `.measured` tier, which
-            // self-locks until a new revision — and when the content lands
-            // the row grows anyway. Leave it on the estimate.
-            if content.isContentDeferred(for: item) { continue }
             guard let document = content.assistantMarkdown(for: item) else {
                 // The row may have been a document on an earlier pass and lost
                 // eligibility (streaming started, an attachment arrived, or a
@@ -2654,19 +2642,7 @@ final class TimelineCollectionController: UIViewController {
             let raw = AssistantMarkdownTextLayout.measure(
                 document, width: width, displayScale: traitCollection.displayScale)
                 + footerHeight
-            // A document whose blocks have not all parsed measures to the
-            // parsed prefix, not to the row. b2040 (2026-12-06 08:12:04)
-            // showed seven rows laid out at 29 pt whose content was 99–292 pt,
-            // and 29 passed `plausibleFloor` because that floor is 20% of the
-            // content-aware estimate (≈145 pt here). A document measurement
-            // below half the estimate is the parsed prefix, not a row: the
-            // estimate walks the same text, so it can only be right to within
-            // a factor, and a factor of two is the most a partial parse can
-            // explain. Rejecting keeps the row on the estimate; the visible
-            // cell's own fit supplies the real height.
-            let estimateHeight = content.estimateKind(for: item).height
-            let floor = max(plausibleFloor(for: item),
-                            estimateHeight * Self.preApplyDocumentFloorRatio)
+            let floor = plausibleFloor(for: item)
             guard let height = validatedHeight(raw, minimum: floor) else {
                 notePreApplyHeightRejected(item: item, raw: raw, floor: floor,
                                            path: "document")
@@ -2692,8 +2668,6 @@ final class TimelineCollectionController: UIViewController {
             // a hosting pass for those rows is both wrong and wasted main
             // thread work. Their estimate stands until the visible cell fits.
             guard content.measurementContent(for: item) == .plainText else { return nil }
-            // Same rule: a deferred row's text is a summary.
-            guard !content.isContentDeferred(for: item) else { return nil }
             let key = content.heightKey(for: item, width: width)
             guard !layout.heights.hasMeasuredOrPrecalcHeight(for: key) else { return nil }
             return TimelineMeasurementRequest(itemID: item.itemID, key: key,

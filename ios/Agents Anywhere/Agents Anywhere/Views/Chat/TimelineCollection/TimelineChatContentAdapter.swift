@@ -1000,8 +1000,16 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
             // every short row corrects when it is first drawn — the content
             // under the reader moves by that much each time a row enters.
             // 52 is the smallest height these rows actually take.
+            // Only a group that draws body text takes the chat floor. A
+            // tool / marker / status-only group draws one collapsed line —
+            // 33–36 pt (CodeCollapsedToolRow's own note) — so the 52 pt
+            // message floor would over-reserve 16–19 pt and the first fit
+            // would give it back under the reader.
+            let drawsMessageText = textRows.contains { !$0.text.isEmpty }
             return .text(textEstimate(for: item, rows: textRows,
-                                      minimum: TimelineHeightEstimate.chatRowMinimumHeight))
+                                      minimum: drawsMessageText
+                                          ? TimelineHeightEstimate.chatRowMinimumHeight
+                                          : TimelineHeightEstimate.officialMinimum))
         }
     }
 

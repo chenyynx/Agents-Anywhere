@@ -779,6 +779,22 @@ final class TimelineAnchorDriver {
             repairPlacement()
             return
         }
+        // The one offset write that leaves no other trace: `placeDirect` moves
+        // the page without a mover event, so a content change that lands here
+        // looks like "the content moved and nothing wrote the offset" in an
+        // exported log (b2046, 2026-12-06 09:27:51: rows 931→932 and two rows
+        // measured at 1.1 s with no mover and no settle.offset line).
+        if ClientDiagnosticsLog.shared.isEnabled {
+            ClientDiagnosticsLog.shared.record(
+                kind: "timeline.offset.write",
+                detail: ["cause": "placeDirect",
+                         "from": String(format: "%.1f", view.contentOffset.y),
+                         "to": String(format: "%.1f", target),
+                         "contentH": String(format: "%.1f", inputs.contentHeight()),
+                         "end": state.placement == .end ? "1" : "0",
+                         "arrival": didReportOpeningArrival ? "1" : "0",
+                         "motion": String(describing: state.motion)])
+        }
         writeOffset(target)
         // An empty window is trivially "at the bottom": reporting the opening
         // arrival there let the first real content animate in as a follow

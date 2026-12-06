@@ -769,10 +769,9 @@ final class TimelineCollectionController: UIViewController {
                              // 52 pt content here is not the row's real one:
                              // the height will grow again when the content
                              // lands, and no measurement change can stop it.
-                             "deferred": (content?.isContentDeferred(for: item) ?? false)
-                                 ? "1" : "0",
+                             "deferred": content.isContentDeferred(for: item) ? "1" : "0",
                              "estimate": String(format: "%.1f",
-                                 (content?.estimateKind(for: item) ?? .row).height)],
+                                 content.estimateKind(for: item).height)],
                     dedupe: false)
             }
         } else {

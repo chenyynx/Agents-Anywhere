@@ -1154,7 +1154,9 @@ final class TimelineCollectionController: UIViewController {
         guard let pending = pendingApply else { return }
         pendingApply = nil
         let costStart = CACurrentMediaTime()
-        let changed = pending.items.count - Set(currentItems).intersection(pending.items).count
+        let changed = ClientDiagnosticsLog.shared.isEnabled
+            ? pending.items.count - Set(currentItems).intersection(pending.items).count
+            : 0
         apply(items: pending.items, animating: pending.animating)
         noteReloadCost(start: costStart, refreshed: costStart, built: costStart,
                        applied: CACurrentMediaTime(), items: pending.items.count,
@@ -1325,7 +1327,12 @@ final class TimelineCollectionController: UIViewController {
         lastReloadGeneration = generation
         let items = (0..<content.itemCount).map { content.item(at: $0) }
         let built = CACurrentMediaTime()
-        let changed = items.count - Set(currentItems).intersection(items).count
+        // Diagnostic only: skip the O(n) diff when no one reads it. This runs
+        // on every streaming flush, the exact path the branch exists to make
+        // cheap (red-team review 2026-12-06).
+        let changed = ClientDiagnosticsLog.shared.isEnabled
+            ? items.count - Set(currentItems).intersection(items).count
+            : 0
         lastApplySplit = nil
         apply(items: items, animating: animating)
         let applySplit = lastApplySplit

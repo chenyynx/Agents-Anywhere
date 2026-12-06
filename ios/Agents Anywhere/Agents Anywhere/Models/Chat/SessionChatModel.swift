@@ -260,6 +260,13 @@ final class SessionChatModel {
         // left on screen while a reconnect is under way; offline or a failed
         // connection still clears it, and fresh facts settle it either way.
         let keepsLastKnown: Bool = {
+            // A connector that is known to be away cannot confirm anything:
+            // its last known `running` may belong to a turn that ended before
+            // the reader left (the repository refuses the same state even on
+            // a fresh-looking read — see `prefetchRuntimeState`). Without
+            // this, the cold-launch freshness marker would keep the working
+            // row alive for the whole window against a sleeping device.
+            if session.metadata?.connectorStatus == .offline { return false }
             switch session.connection {
             case .offline, .failed: return false
             default: return session.runtime.wasFreshRecently

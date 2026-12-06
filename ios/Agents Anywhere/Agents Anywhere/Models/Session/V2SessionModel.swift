@@ -888,13 +888,18 @@ final class V2SessionModel: Identifiable {
     @discardableResult
     func loadOlder(anchorOrderSeq: Int? = nil) async -> Bool {
         guard let repository, isValid, !isLoadingHistory else { return false }
-        let rowsBefore = timeline.count
+        // A history page only ever prepends, so a *changed first row* is the
+        // page's signature. The row count was the first draft and it lied:
+        // a live row appended at the newer edge while the read was in flight
+        // also moves the count, and then an empty page reads as "arrived" and
+        // its paging cycle pins until the 15 s bound again (the b2050 shape,
+        // now only during a streaming turn).
         let firstBefore = timeline.first?.id
         isLoadingHistory = true
         defer { isLoadingHistory = false }
         do {
             _ = try await repository.loadOlder(sessionId: id, anchorOrderSeq: anchorOrderSeq)
-            return timeline.count != rowsBefore || timeline.first?.id != firstBefore
+            return timeline.first?.id != firstBefore
         } catch {
             if isValid { failure = V2ClientFailure(error) }
             return false

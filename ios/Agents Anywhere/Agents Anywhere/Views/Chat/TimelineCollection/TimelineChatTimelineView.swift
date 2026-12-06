@@ -994,8 +994,16 @@ final class TimelineChatBridge: ObservableObject {
     /// The pending marker is still this generation's only when no refresh
     /// consumed it — a page that did arrive is already being applied, and
     /// its apply ends the cycle through the normal path.
+    ///
+    /// Only a *terminal* empty page closes early (`!canLoadOlder`): the store
+    /// has nothing older left, so no page can ever arrive. A failed read that
+    /// can still recover keeps the 15 s bound — closing it here would also
+    /// end the settle window, which re-arms the thin-page chain and turns a
+    /// dead link into a burst of sequential reads (red-team review
+    /// 2026-12-06).
     private func closeHistoryCycleIfPageNeverCame(generation: Int, gainedRows: Bool) {
-        guard !gainedRows, let controller, controller.historyPaging,
+        guard !gainedRows, !model.session.canLoadOlder,
+              let controller, controller.historyPaging,
               adapter.pendingHistoryRequest?.generation == generation else { return }
         adapter.pendingHistoryRequest = nil
         ClientDiagnosticsLog.shared.record(

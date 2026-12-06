@@ -502,7 +502,10 @@ final class AppState {
         if !libraryMode {
             if _connectors != repository.connectors {
                 connectors = repository.connectors
-                ConnectorNameMemo.remember(connectors)
+                // The untracked mirror, not the tracked accessor: this call
+                // runs synchronously from callbacks that can fire inside a
+                // SwiftUI update (see the note above).
+                ConnectorNameMemo.remember(_connectors)
             }
             if _projects != repository.projects { projects = repository.projects }
         }

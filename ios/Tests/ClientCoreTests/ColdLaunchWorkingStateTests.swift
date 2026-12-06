@@ -34,7 +34,11 @@ import Testing
         let data = try sessionData(.running, fresh: true, sessionID: "sess-cold-launch-fresh")
         let runtime = V2SessionRuntimeModel()
         runtime.update(data, connection: .connected)
-        #expect(RuntimeFreshnessMemo.lastFresh(data.session.id) != nil)
+        // Not just "some value exists": the defaults outlive the process, so
+        // a nil check passes on a stale entry even when the fresh apply wrote
+        // nothing (red-team review 2026-12-06). The timestamp must be *now*.
+        let last = try #require(RuntimeFreshnessMemo.lastFresh(data.session.id))
+        #expect(abs(last.timeIntervalSinceNow) < 5)
     }
 
     /// Snapshot payload with the status and session id swapped, so the

@@ -865,12 +865,29 @@ final class V2SessionModel: Identifiable {
         catch { if isValid { failure = V2ClientFailure(error) } }
     }
 
-    func loadOlder(anchorOrderSeq: Int? = nil) async {
-        guard let repository, isValid, !isLoadingHistory else { return }
+    /// Loads one older page and reports whether the held window gained rows.
+    ///
+    /// A read that gains nothing (the conversation's start, or a failed read)
+    /// has no snapshot for the timeline adapter to carry, so the bridge must
+    /// close its history-paging cycle itself — otherwise `historyPaging` stays
+    /// set until the controller's 15 s bound and every status-bar tap in that
+    /// window is queued and dropped (b2050 device 2026-12-06 10:01:10: the
+    /// page answered `rows=0 hasMore=0`, 14 taps logged `queued reason=paging`,
+    /// and the tap only replayed when the bound fired at 10:01:25.78).
+    @discardableResult
+    func loadOlder(anchorOrderSeq: Int? = nil) async -> Bool {
+        guard let repository, isValid, !isLoadingHistory else { return false }
+        let rowsBefore = timeline.count
+        let firstBefore = timeline.first?.id
         isLoadingHistory = true
         defer { isLoadingHistory = false }
-        do { _ = try await repository.loadOlder(sessionId: id, anchorOrderSeq: anchorOrderSeq) }
-        catch { if isValid { failure = V2ClientFailure(error) } }
+        do {
+            _ = try await repository.loadOlder(sessionId: id, anchorOrderSeq: anchorOrderSeq)
+            return timeline.count != rowsBefore || timeline.first?.id != firstBefore
+        } catch {
+            if isValid { failure = V2ClientFailure(error) }
+            return false
+        }
     }
 
     /// The reader returned to the newest edge of the held window; live creates

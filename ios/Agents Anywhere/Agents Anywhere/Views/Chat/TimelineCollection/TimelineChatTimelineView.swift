@@ -962,9 +962,10 @@ final class TimelineChatBridge: ObservableObject {
         // (rows that merge into an already-visible group, so the group count
         // and the window size both stay put) can continue automatically.
         let itemsBefore = controller.items.count
+        let generation = historyGeneration
         Task { @MainActor [weak self] in
             guard let self else { return }
-            await self.model.session.loadOlder(anchorOrderSeq: anchorOrderSeq)
+            let gainedRows = await self.model.session.loadOlder(anchorOrderSeq: anchorOrderSeq)
             self.adapter.historyLoadDirection = nil
             self.isLoadingOlder = false
 #if AA_TIMELINE_PROBE
@@ -975,9 +976,33 @@ final class TimelineChatBridge: ObservableObject {
                 + "older=\(self.model.session.hasOlderItems ? 1 : 0) "
                 + "local=\(self.model.session.localOlderAvailable ? 1 : 0)")
 #endif
+            self.closeHistoryCycleIfPageNeverCame(generation: generation,
+                                                  gainedRows: gainedRows)
             self.updateHistoryAvailability()
             self.continueOlderIfZeroProgress(itemsBefore: itemsBefore)
         }
+    }
+
+    /// A read that gains no rows has no snapshot for the adapter to carry, so
+    /// nothing ends the controller's history-paging cycle: `historyPaging`
+    /// stays set until its 15 s bound and every status-bar tap in that window
+    /// is queued and dropped (b2050 device 2026-12-06: the request answered
+    /// `rows=0 hasMore=0` at 10:01:10.99, 14 taps logged `queued
+    /// reason=paging` through 10:01:24.50, and the queued tap only replayed
+    /// when the bound fired at 10:01:25.78).
+    ///
+    /// The pending marker is still this generation's only when no refresh
+    /// consumed it — a page that did arrive is already being applied, and
+    /// its apply ends the cycle through the normal path.
+    private func closeHistoryCycleIfPageNeverCame(generation: Int, gainedRows: Bool) {
+        guard !gainedRows, let controller, controller.historyPaging,
+              adapter.pendingHistoryRequest?.generation == generation else { return }
+        adapter.pendingHistoryRequest = nil
+        ClientDiagnosticsLog.shared.record(
+            kind: "timeline.history.anchor", sessionID: model.session.id,
+            detail: ["line": "end-empty gen=\(generation) rows=\(model.session.timeline.count)"],
+            dedupe: false)
+        controller.cancelHistoryRequest()
     }
 
     /// A gesture-triggered page that produced no visible rows keeps loading

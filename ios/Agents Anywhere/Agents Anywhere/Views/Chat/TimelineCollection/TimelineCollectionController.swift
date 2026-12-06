@@ -533,8 +533,22 @@ final class TimelineCollectionController: UIViewController {
                         // band (b1923 device 22:47: fly target -77 = -113
                         // + 36, spinner drawn under the title bar). A
                         // loading spinner is the top the reader should see.
-                        guard TimelineTopSpinnerPlacement.enabled else { return false }
-                        return (self.layout.attributes(for: item.itemID)?.frame.height ?? 0) > 0.5
+                        //
+                        // A *resident* band is not a loading spinner: since
+                        // b1935 the 36 pt band is sticky once the page has
+                        // shown it, so its height outlives the request. A tap
+                        // aligned to it left the whole empty band above the
+                        // first message (b2050 device 2026-12-06
+                        // 10:01:30/34/37 arrived at `reading(prompt:older,
+                        // -16)`; the same tap after a reopen landed on
+                        // `g:3cb…` with no gap). Only the drawn spinner may
+                        // be the tap target.
+                        guard TimelineTopSpinnerPlacement.enabled,
+                              let content = self.content,
+                              case .olderPrompt(_, let isLoading, _, _) =
+                                  content.contentSignature(for: item)
+                        else { return false }
+                        return isLoading
                     case .latestPrompt, .tail: return false
                     default: return true
                     }

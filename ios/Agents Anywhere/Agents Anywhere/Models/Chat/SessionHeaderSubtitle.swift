@@ -10,7 +10,13 @@ enum SessionHeaderSubtitle {
         let configured = metadata?.runtimeName ?? metadata?.runtime
         let runtime = configured ?? fallbackRuntimeName
         let name = runtime ?? String(localized: "Agent")
-        let device = deviceName ?? metadata?.connectorId
-        return [name, device].compactMap { $0 }.joined(separator: " · ")
+        // The device segment is a *name* only. It used to fall back to
+        // `metadata.connectorId`, which the reader saw as a raw id
+        // (`Claude · conn_s2HhYD2EJC0…`) on every cold start until the
+        // dashboard library's connector list landed (b2052 device 2026-12-06).
+        // An unknown device is better left out than spelled as an id; the
+        // caller supplies the last known name from `ConnectorNameMemo` so the
+        // first frame usually has it.
+        return [name, deviceName].compactMap { $0 }.joined(separator: " · ")
     }
 }

@@ -32,8 +32,13 @@ struct SessionPageHost: View {
         let session = services.sessionRepository.session(id: sessionID)
         let summary = sessions.first { $0.id == sessionID }
         let connectorID = session.metadata?.connectorId ?? summary?.connectorId
+        // Cold launch restores this tab before the library's connector rows
+        // exist; the memo keeps the last resolved name so the header never
+        // spells the device as a raw connector id (b2052 device 2026-12-06).
+        let deviceName = connectors.first { $0.id == connectorID }?.name
+            ?? connectorID.flatMap { ConnectorNameMemo.name(for: $0) }
         SessionChatView(model: chatPane.pane(for: session, services: services), services: services,
-            deviceName: connectors.first { $0.id == connectorID }?.name,
+            deviceName: deviceName,
             fallbackTitle: summary?.title,
             fallbackRuntimeName: summary?.runtimeName ?? summary?.runtime,
             paneRole: paneRole,

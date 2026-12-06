@@ -500,7 +500,10 @@ final class AppState {
         // foreground on `\AppState.isDashboardLoading`, after the shell
         // itself stopped reading it).
         if !libraryMode {
-            if _connectors != repository.connectors { connectors = repository.connectors }
+            if _connectors != repository.connectors {
+                connectors = repository.connectors
+                ConnectorNameMemo.remember(connectors)
+            }
             if _projects != repository.projects { projects = repository.projects }
         }
 #if AA_TIMELINE_PROBE
@@ -1108,6 +1111,7 @@ final class AppState {
     /// The element views move to the library itself in P3; until then this is
     /// the single bridge.
     private func applyLibraryRows(_ rows: DashboardRows, services: V2ClientServices) {
+        ConnectorNameMemo.remember(rows.connectors)
         if connectors != rows.connectors { connectors = rows.connectors }
         if projects != rows.projects { projects = rows.projects }
         if sessions != rows.sessions { sessions = rows.sessions }

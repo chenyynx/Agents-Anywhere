@@ -19,6 +19,11 @@ nonisolated enum ConnectorNameMemo {
         return stored[connectorID]
     }
 
+    /// Sign-out must not leave another account's device names behind.
+    static func clear() {
+        UserDefaults.standard.removeObject(forKey: key)
+    }
+
     /// Records every named connector. No write when nothing changed: this runs
     /// on every dashboard publish.
     static func remember(_ connectors: [V2Connector]) {

@@ -971,6 +971,8 @@ final class AppState {
         connectors = []
         sessions = []
         projects = []
+        ConnectorNameMemo.clear()
+        RuntimeFreshnessMemo.clear()
         dashboardLoading.untrackedIsLoading = false
         dashboardLoading.isLoading = false
         hasLoadedConnectors = false

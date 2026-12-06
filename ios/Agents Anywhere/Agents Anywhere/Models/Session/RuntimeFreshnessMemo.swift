@@ -39,6 +39,12 @@ enum RuntimeFreshnessMemo {
         UserDefaults.standard.set(stored, forKey: key)
     }
 
+    /// Sign-out must not leave another account's session markers behind.
+    static func clear() {
+        lastWrite.removeAll()
+        UserDefaults.standard.removeObject(forKey: key)
+    }
+
     /// The last fresh time for this session, or nil once it is older than the
     /// window — the same 30 minutes that bound a reconnect's last known state.
     static func lastFresh(_ sessionID: V2SessionID, now: Date = Date()) -> Date? {

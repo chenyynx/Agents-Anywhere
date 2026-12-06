@@ -3822,7 +3822,11 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
     private func makeSignature(for item: TimelineListItem) -> TimelineContentSignature {
         switch item {
         case .olderPrompt:
-            return .olderPrompt(pullReady: olderPullReady, isLoading: isLoadingOlder,
+            // `olderPromptIsLoading`, not just `isLoadingOlder`: the sentinel
+            // row draws its spinner during a latest read too, and callers
+            // (the status-bar tap target) must see the same state the row
+            // draws (red-team review 2026-12-06).
+            return .olderPrompt(pullReady: olderPullReady, isLoading: olderPromptIsLoading,
                                 keepsPrompt: keepsOlderPrompt, hasOlderItems: model.session.canLoadOlder)
         case .latestPrompt:
             return .latestPrompt(pullReady: latestPullReady, isLoading: isLoadingLatest,

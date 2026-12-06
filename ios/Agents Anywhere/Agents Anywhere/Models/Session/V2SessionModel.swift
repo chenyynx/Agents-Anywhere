@@ -59,7 +59,7 @@ final class V2SessionRuntimeModel {
     var wasFreshRecently: Bool {
         if isFresh { return true }
         guard let lostFreshnessAt else { return false }
-        return Date().timeIntervalSince(lostFreshnessAt) < 30 * 60
+        return Date().timeIntervalSince(lostFreshnessAt) < RuntimeFreshnessMemo.window
     }
     /// Optimistic turn end after an accepted interrupt. The ack proves the
     /// runtime stopped the turn, but the frames that say so can be late or
@@ -888,18 +888,15 @@ final class V2SessionModel: Identifiable {
     @discardableResult
     func loadOlder(anchorOrderSeq: Int? = nil) async -> Bool {
         guard let repository, isValid, !isLoadingHistory else { return false }
-        // A history page only ever prepends, so a *changed first row* is the
-        // page's signature. The row count was the first draft and it lied:
-        // a live row appended at the newer edge while the read was in flight
-        // also moves the count, and then an empty page reads as "arrived" and
-        // its paging cycle pins until the 15 s bound again (the b2050 shape,
-        // now only during a streaming turn).
+        // A history page only ever prepends, so the first row is its signal —
+        // see `OlderPageSignal` for why the row count must not participate.
         let firstBefore = timeline.first?.id
         isLoadingHistory = true
         defer { isLoadingHistory = false }
         do {
             _ = try await repository.loadOlder(sessionId: id, anchorOrderSeq: anchorOrderSeq)
-            return timeline.first?.id != firstBefore
+            return OlderPageSignal.pageArrived(firstRowBefore: firstBefore,
+                                               firstRowAfter: timeline.first?.id)
         } catch {
             if isValid { failure = V2ClientFailure(error) }
             return false

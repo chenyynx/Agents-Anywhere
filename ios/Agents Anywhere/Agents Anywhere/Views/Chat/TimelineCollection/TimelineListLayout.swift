@@ -217,6 +217,36 @@ final class TimelineListLayout: UICollectionViewLayout {
             // from the hosting geometry report (`rowMeasured`), not a second
             // self-measure.
             let hasMeasuredHeight = heights.isMeasured(itemID: item.itemID, width: key.width)
+            // A row that has no measurement but is laid out far below what the
+            // content-aware estimate says is drawing into a stale height, and
+            // every such row corrects when it scrolls into view — the content
+            // under the reader moves (b2040, 2026-12-06 08:12:04: seven rows
+            // at 29 pt while their content was 99–292). This names the row and
+            // the tier that answered so the source is read, not guessed: the
+            // two candidate tiers have opposite fixes.
+            if ClientDiagnosticsLog.shared.isEnabled,
+               fixedHeight == nil, streamingHeight == nil,
+               !hasMeasuredHeight,
+               height < estimate.height * 0.5, estimate.height > 44 {
+                let tier = heights.tieredHeight(for: key)
+                let displayed = heights.displayedHeight(for: item.itemID)
+                let source: String
+                if let tier, abs(tier - height) < 0.5 { source = "tier" }
+                else if let displayed, abs(displayed - height) < 0.5 {
+                    source = heights.hasEverBeenDisplayed(item.itemID) ? "displayed" : "displayed-never-shown"
+                } else { source = "fallback" }
+                var detail = ["item": item.itemID,
+                              "height": String(format: "%.1f", height),
+                              "estimate": String(format: "%.1f", estimate.height),
+                              "source": source,
+                              "revision": String(key.contentRevision)]
+                if let tier { detail["tier"] = String(format: "%.1f", tier) }
+                if let displayed { detail["displayed"] = String(format: "%.1f", displayed) }
+                // Default dedupe: one line per (item, height, estimate); a
+                // window of unmeasured rows must not flood the trail.
+                ClientDiagnosticsLog.shared.record(
+                    kind: "timeline.height.stale", detail: detail)
+            }
             // Pending stays key-level: the controller still owes this key a
             // real measurement even when the row was measured under an
             // earlier revision. A state-constant row is never owed one.

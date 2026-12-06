@@ -301,10 +301,19 @@ struct TimelineChatTimelineView: View, Equatable {
                     // the app pulling the page to the bottom on its own: a
                     // `timeline.bottom.request` with forced=1 and no
                     // `timeline.pill.tap` beside it is the app's doing.
+                    // `dedupe: false`: the line is identical every time
+                    // (`pane` is the only field), and the default dedupe
+                    // window is 10 minutes (ClientDiagnosticsLog.repeatWindow).
+                    // With it, only the reader's first pill tap in a session
+                    // reached the log and every later one was dropped —
+                    // b2040 (2026-12-06 08:04–08:12) showed seven forced
+                    // bottom requests with no tap beside them, which read as
+                    // "the app pulled the page by itself" and was wrong.
                     ClientDiagnosticsLog.shared.record(
                         kind: "timeline.pill.tap",
                         sessionID: model.session.id,
-                        detail: ["pane": paneRole.rawValue])
+                        detail: ["pane": paneRole.rawValue],
+                        dedupe: false)
                     bridge.controller?.allowLatestAfterHistoryGesture()
                     bridge.controller?.requestBottom(animated: true, forced: true, source: "pill")
                 }

@@ -217,9 +217,6 @@ final class TimelineListLayout: UICollectionViewLayout {
             // from the hosting geometry report (`rowMeasured`), not a second
             // self-measure.
             let hasMeasuredHeight = heights.isMeasured(itemID: item.itemID, width: key.width)
-            // Pending stays key-level: the controller still owes this key a
-            // real measurement even when the row was measured under an
-            // earlier revision. A state-constant row is never owed one.
             if fixedHeight != nil {
                 heights.resolvePending(item.itemID)
             } else if heights.hasMeasuredOrPrecalcHeight(for: key) {

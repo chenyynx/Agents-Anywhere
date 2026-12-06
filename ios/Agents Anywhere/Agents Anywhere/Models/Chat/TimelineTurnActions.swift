@@ -318,16 +318,41 @@ enum TimelineTurnActions {
                                         existing: Set<String>,
                                         stateSeq: Int) -> FooterScanResult
     where S.Element == V2TimelineItem {
+        footerScan(entries: rows.lazy.map { item in
+            FooterScanEntry(id: item.id,
+                            isActive: item.status.isActive,
+                            updatedSeq: item.updatedSeq,
+                            isBackgroundHandoff: isBackgroundHandoffRow(item),
+                            isChildRow: SubAgentProgress.parentItemID(item) != nil)
+        }, existing: existing, stateSeq: stateSeq)
+    }
+
+    /// One row as the footer scan reads it. The two JSON probes
+    /// (`isBackgroundHandoff`, `isChildRow`) are the expensive part; the
+    /// adapter takes them from `ChatTimelineRowModel.scanFacts`, which
+    /// computes them once per row version instead of once per refresh.
+    nonisolated struct FooterScanEntry: Equatable {
+        let id: String
+        let isActive: Bool
+        let updatedSeq: Int
+        let isBackgroundHandoff: Bool
+        let isChildRow: Bool
+    }
+
+    static func footerScan<S: Sequence>(entries: S,
+                                        existing: Set<String>,
+                                        stateSeq: Int) -> FooterScanResult
+    where S.Element == FooterScanEntry {
         var coverage = FooterStateCoverage()
         var latched: Set<String> = []
         var present: Set<String>? = existing.isEmpty ? nil : []
-        for item in rows {
+        for item in entries {
             present?.insert(item.id)
-            let backgroundFlag = isBackgroundHandoffRow(item)
-            if item.status.isActive, backgroundFlag { latched.insert(item.id) }
+            let backgroundFlag = item.isBackgroundHandoff
+            if item.isActive, backgroundFlag { latched.insert(item.id) }
             let seq = item.updatedSeq
             if seq > coverage.maxAnySeq { coverage.maxAnySeq = seq }
-            guard SubAgentProgress.parentItemID(item) == nil else { continue }
+            guard !item.isChildRow else { continue }
             let isBackground = existing.contains(item.id)
                 || latched.contains(item.id)
                 || backgroundFlag

@@ -891,7 +891,11 @@ import Testing
     @Test func headerSubtitleMatchesTheChatHeaderLine() throws {
         let meta: V2SessionMeta = try decode(try fixtureObject("snapshot")["session"] as! [String: Any])
         #expect(SessionHeaderSubtitle.text(metadata: meta, deviceName: "phone", fallbackRuntimeName: nil) == "Work · phone")
-        #expect(SessionHeaderSubtitle.text(metadata: meta, deviceName: nil, fallbackRuntimeName: nil) == "Work · device")
+        // An unknown device is left out, never spelled as the raw connector
+        // id: the old `?? connectorId` fallback put `conn_s2HhYD2EJC0…` in the
+        // header on every cold start until the dashboard library landed
+        // (b2052 device 2026-12-06). Reverting the fallback turns this red.
+        #expect(SessionHeaderSubtitle.text(metadata: meta, deviceName: nil, fallbackRuntimeName: nil) == "Work")
         #expect(SessionHeaderSubtitle.text(metadata: nil, deviceName: "phone", fallbackRuntimeName: "Claude") == "Claude · phone")
         #expect(SessionHeaderSubtitle.text(metadata: nil, deviceName: nil, fallbackRuntimeName: nil)
             == String(localized: "Agent"))

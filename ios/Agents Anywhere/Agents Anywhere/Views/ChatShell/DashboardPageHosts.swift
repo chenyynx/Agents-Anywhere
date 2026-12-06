@@ -10,7 +10,12 @@ import SwiftUI
 /// that shows the list.
 
 struct SessionPageHost: View {
-    let appState: AppState
+    /// Read here, not passed in by the shell: the shell constructing this
+    /// host with its own `appState` subscribed `ChatShellView` (and the
+    /// drawer and tab pages under it) to every property this body touches,
+    /// because SwiftUI records the dependency on the view that *reads* the
+    /// observable. The page's own body now owns that subscription.
+    @Environment(AppState.self) private var appState
     let services: V2ClientServices
     let chatPane: ChatPaneStore
     let library: DashboardLibrary?
@@ -27,8 +32,13 @@ struct SessionPageHost: View {
         let session = services.sessionRepository.session(id: sessionID)
         let summary = sessions.first { $0.id == sessionID }
         let connectorID = session.metadata?.connectorId ?? summary?.connectorId
+        // Cold launch restores this tab before the library's connector rows
+        // exist; the memo keeps the last resolved name so the header never
+        // spells the device as a raw connector id (b2052 device 2026-12-06).
+        let deviceName = connectors.first { $0.id == connectorID }?.name
+            ?? connectorID.flatMap { ConnectorNameMemo.name(for: $0) }
         SessionChatView(model: chatPane.pane(for: session, services: services), services: services,
-            deviceName: connectors.first { $0.id == connectorID }?.name,
+            deviceName: deviceName,
             fallbackTitle: summary?.title,
             fallbackRuntimeName: summary?.runtimeName ?? summary?.runtime,
             paneRole: paneRole,
@@ -41,7 +51,12 @@ struct SessionPageHost: View {
 }
 
 struct NewSessionPageHost: View {
-    let appState: AppState
+    /// Read here, not passed in by the shell: the shell constructing this
+    /// host with its own `appState` subscribed `ChatShellView` (and the
+    /// drawer and tab pages under it) to every property this body touches,
+    /// because SwiftUI records the dependency on the view that *reads* the
+    /// observable. The page's own body now owns that subscription.
+    @Environment(AppState.self) private var appState
     let services: V2ClientServices
     let library: DashboardLibrary?
     let onMenu: () -> Void
@@ -58,7 +73,7 @@ struct NewSessionPageHost: View {
     var body: some View {
         NewSessionView(model: services.newSession, connectors: connectors, sessions: sessions,
             repository: services.dashboardRepository, library: library,
-            dashboardLoading: appState.isDashboardLoading,
+            dashboardLoading: appState.dashboardLoading.isLoading,
             dashboardError: appState.connectorsError,
             onMenu: onMenu,
             showsMenuButton: showsMenuButton,
@@ -70,7 +85,14 @@ struct NewSessionPageHost: View {
 }
 
 struct DevicePageHost: View {
-    let appState: AppState
+    /// Read here, not passed in by the shell: the shell constructing this
+    /// host with its own `appState` subscribed `ChatShellView` (and the
+    /// drawer and tab pages under it) to every property this body touched,
+    /// because SwiftUI records the dependency on the view that *reads* the
+    /// observable. The loading flag itself now lives on
+    /// `DashboardLoadingState` (a `let` on `AppState`): only a view that
+    /// reads `isLoading` observes it, and that is this page, not the shell.
+    @Environment(AppState.self) private var appState
     let library: DashboardLibrary?
     /// nil opens the tab root: the first online device, else the first device.
     let connectorId: V2ConnectorID?
@@ -129,7 +151,7 @@ struct DevicePageHost: View {
                 .id(id)
         } else if targetConnectorID != nil
                     || !appState.hasLoadedConnectors
-                    || appState.isDashboardLoading {
+                    || appState.dashboardLoading.isLoading {
             // The connector list has not been published yet (library first
             // read, services still being built, or cold-start cache restore):
             // this is a loading state, not "you have no devices".

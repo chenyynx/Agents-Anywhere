@@ -233,6 +233,15 @@ final class TimelineCollectionController: UIViewController {
     /// and the only question is which kind of request ran while the reader
     /// was parked in history (pp 2026-11-26).
     private var lastBottomRequestLogAt: CFTimeInterval = 0
+    /// Status-bar taps that never reach `scrollViewShouldScrollToTop`: UIKit
+    /// sends the tap only when exactly one on-screen scroll view in the
+    /// window has `scrollsToTop` set, and nothing in the app clears it
+    /// (2026-12-06: four device logs, one `timeline.scrollToTop` line against
+    /// repeated failed taps). Probe: at a drag start, at most every 5 s, list
+    /// the window's visible scroll views that claim it; one line when the
+    /// set changes, so the rival is named before anything is changed.
+    private var scrollToTopRivalSignature: String?
+    private var scrollToTopRivalCheckedAt: CFTimeInterval = 0
     private var didStartAnchorDriver = false
     /// A "load latest" return may span a full-window replacement. UIKit
     /// re-anchors a snapshot that replaces every id, and the animated target
@@ -524,8 +533,22 @@ final class TimelineCollectionController: UIViewController {
                         // band (b1923 device 22:47: fly target -77 = -113
                         // + 36, spinner drawn under the title bar). A
                         // loading spinner is the top the reader should see.
-                        guard TimelineTopSpinnerPlacement.enabled else { return false }
-                        return (self.layout.attributes(for: item.itemID)?.frame.height ?? 0) > 0.5
+                        //
+                        // A *resident* band is not a loading spinner: since
+                        // b1935 the 36 pt band is sticky once the page has
+                        // shown it, so its height outlives the request. A tap
+                        // aligned to it left the whole empty band above the
+                        // first message (b2050 device 2026-12-06
+                        // 10:01:30/34/37 arrived at `reading(prompt:older,
+                        // -16)`; the same tap after a reopen landed on
+                        // `g:3cb…` with no gap). Only the drawn spinner may
+                        // be the tap target.
+                        guard TimelineTopSpinnerPlacement.enabled,
+                              let content = self.content,
+                              case .olderPrompt(_, let isLoading, _, _) =
+                                  content.contentSignature(for: item)
+                        else { return false }
+                        return isLoading
                     case .latestPrompt, .tail: return false
                     default: return true
                     }
@@ -755,7 +778,14 @@ final class TimelineCollectionController: UIViewController {
                              "contentH": String(format: "%.1f", contentHeight),
                              "frameH": String(format: "%.1f", frameHeight),
                              "delta": String(format: "%.1f", contentHeight - frameHeight),
-                             "isMeasured": isMeasured ? "1" : "0"],
+                             "isMeasured": isMeasured ? "1" : "0",
+                             // The row's text is a deferred summary, so the
+                             // 52 pt content here is not the row's real one:
+                             // the height will grow again when the content
+                             // lands, and no measurement change can stop it.
+                             "deferred": content.isContentDeferred(for: item) ? "1" : "0",
+                             "estimate": String(format: "%.1f",
+                                 content.estimateKind(for: item).height)],
                     dedupe: false)
             }
         } else {
@@ -1123,7 +1153,14 @@ final class TimelineCollectionController: UIViewController {
         }
         guard let pending = pendingApply else { return }
         pendingApply = nil
+        let costStart = CACurrentMediaTime()
+        let changed = ClientDiagnosticsLog.shared.isEnabled
+            ? pending.items.count - Set(currentItems).intersection(pending.items).count
+            : 0
         apply(items: pending.items, animating: pending.animating)
+        noteReloadCost(start: costStart, refreshed: costStart, built: costStart,
+                       applied: CACurrentMediaTime(), items: pending.items.count,
+                       changed: changed, reused: true)
     }
 
     // MARK: - Top scroll-edge registration (b1926)
@@ -1252,6 +1289,16 @@ final class TimelineCollectionController: UIViewController {
 
     // MARK: - Snapshot
 
+    /// The reload cost waiting for the end of this main-queue turn
+    /// (`noteReloadCost`).
+    private var pendingReloadCost: (start: CFTimeInterval, applied: CFTimeInterval,
+                                    turn: TimelineReloadCostTurn, epoch: Int)?
+    /// The split of the `apply` the current `reloadFromContent` ran, for
+    /// `timeline.reload.cost` (`a.*`). Cleared before each reload's apply, so
+    /// an apply from another path (a parked apply landing) is never
+    /// attributed to a reload. Diagnostics only.
+    private var lastApplySplit: [String: String]?
+
     func reloadFromContent(animating: Bool = false) {
         guard let content else { return }
         // Reading `contentGeneration` is what runs the adapter's refresh
@@ -1265,10 +1312,146 @@ final class TimelineCollectionController: UIViewController {
             return
         }
         reloadDeferred = false
-        guard content.contentGeneration != lastReloadGeneration else { return }
-        lastReloadGeneration = content.contentGeneration
+        // 2026-12-06: split the return-to-chat cost (208–350 ms windows on
+        // b2033) into adapter refresh, item build, apply, and the run-loop
+        // turn after it (layout + cell materialization + commit).
+        let costStart = CACurrentMediaTime()
+        let generation = content.contentGeneration
+        let refreshed = CACurrentMediaTime()
+        guard generation != lastReloadGeneration else {
+            noteReloadCost(start: costStart, refreshed: refreshed, built: refreshed,
+                           applied: refreshed, items: currentItems.count, changed: 0,
+                           reused: true, noOp: true)
+            return
+        }
+        lastReloadGeneration = generation
         let items = (0..<content.itemCount).map { content.item(at: $0) }
+        let built = CACurrentMediaTime()
+        // Diagnostic only: skip the O(n) diff when no one reads it. This runs
+        // on every streaming flush, the exact path the branch exists to make
+        // cheap (red-team review 2026-12-06).
+        let changed = ClientDiagnosticsLog.shared.isEnabled
+            ? items.count - Set(currentItems).intersection(items).count
+            : 0
+        lastApplySplit = nil
         apply(items: items, animating: animating)
+        let applySplit = lastApplySplit
+        lastApplySplit = nil
+        noteReloadCost(start: costStart, refreshed: refreshed, built: built,
+                       applied: CACurrentMediaTime(), items: items.count, changed: changed,
+                       reused: false, applySplit: applySplit)
+    }
+
+    /// Logs one reload's split when it cost a frame or more. `turnMs` is the
+    /// wait until the main queue runs again: the layout pass, new cells and
+    /// the commit that the apply scheduled.
+    ///
+    /// b2035 review (2026-12-06):
+    /// - Every reload logged twice: the same-generation re-read that follows
+    ///   an apply in the same main-queue turn measured that same turn again
+    ///   (refresh 0.0). Reloads in one turn now coalesce into one line, and a
+    ///   same-generation re-read is only reported when its refresh itself
+    ///   cost 4 ms or more.
+    /// - A turn that spans the app's suspension measured the time in the
+    ///   background (667–895 ms entries). A reload that starts in the
+    ///   background, or whose turn ends after a background transition, is
+    ///   dropped.
+    ///
+    /// b2036 review (2026-12-06): the coalesced line kept the first reload's
+    /// `r.*` split, which on a cached open is the empty pane (`r.rows 0`)
+    /// while the 3,000-row build ran in the same turn. The merge now keeps
+    /// the split of the reload that refreshed the most rows and names it
+    /// (`TimelineReloadCostTurn`: `r.from`, `reloadRows`, `reloadMs`).
+    private func noteReloadCost(start: CFTimeInterval, refreshed: CFTimeInterval,
+                                built: CFTimeInterval, applied: CFTimeInterval,
+                                items: Int, changed: Int, reused: Bool,
+                                noOp: Bool = false,
+                                applySplit: [String: String]? = nil) {
+        let refreshStages = content?.takeRefreshCost()
+        guard ClientDiagnosticsLog.shared.isEnabled else { return }
+        guard UIApplication.shared.applicationState != .background else { return }
+        let refreshMilliseconds = (refreshed - start) * 1000
+        if noOp, refreshMilliseconds < 4 { return }
+        let ms = Self.costMilliseconds
+        var base: [String: String] = [
+            "refreshMs": ms(start, refreshed),
+            "buildMs": ms(refreshed, built),
+            "applyMs": ms(built, applied),
+            "items": String(items),
+            "changed": String(changed),
+            "reused": reused ? "1" : "0",
+            "hidden": pageHidden ? "1" : "0",
+            "parked": pendingApply == nil ? "0" : "1",
+        ]
+        if noOp { base["noop"] = "1" }
+        let reloadMilliseconds = (applied - start) * 1000
+        if var pending = pendingReloadCost {
+            // A later reload in the same main-queue turn: one line. The
+            // first reload keeps the controller fields; the stage split
+            // comes from the reload that refreshed the most rows.
+            pending.turn.add(fields: base, stages: refreshStages,
+                             milliseconds: reloadMilliseconds, apply: applySplit)
+            pending.applied = applied
+            pendingReloadCost = pending
+            return
+        }
+        pendingReloadCost = (start: start, applied: applied,
+                             turn: TimelineReloadCostTurn(fields: base, stages: refreshStages,
+                                                          milliseconds: reloadMilliseconds,
+                                                          apply: applySplit),
+                             epoch: TimelineAppLifecycleEpoch.current)
+        let sessionID = diagnosticSessionID
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let pending = self.pendingReloadCost else { return }
+            self.pendingReloadCost = nil
+            guard pending.epoch == TimelineAppLifecycleEpoch.current,
+                  UIApplication.shared.applicationState != .background else { return }
+            var detail = pending.turn.detail
+            let now = CACurrentMediaTime()
+            let total = (now - pending.start) * 1000
+            guard total >= 16 else { return }
+            detail["turnMs"] = ms(pending.applied, now)
+            detail["totalMs"] = String(format: "%.1f", total)
+            ClientDiagnosticsLog.shared.record(
+                kind: "timeline.reload.cost",
+                sessionID: sessionID,
+                detail: detail,
+                dedupe: false)
+        }
+    }
+
+    /// Records the split of the apply that just ran (see `lastApplySplit`):
+    /// `prepMs` entries, signatures and height keys; `measureMs` the
+    /// synchronous measurement of `measured` rows; `snapMs` the rest up to
+    /// the snapshot hand-off; `diffMs` the synchronous part of
+    /// `dataSource.apply` (UIKit's diff and batch update, plus the completion
+    /// when UIKit runs it inline); `ms` the whole. `path` is `fast` or
+    /// `snapshot.<reason>` (the `timeline.update.path` reason).
+    private func noteApplySplit(start: CFTimeInterval, measureStart: CFTimeInterval,
+                                measureEnd: CFTimeInterval, measured: Int,
+                                snapshotBuilt: CFTimeInterval?, diffApplied: CFTimeInterval?,
+                                path: String) {
+        guard ClientDiagnosticsLog.shared.isEnabled else { return }
+        let ms = Self.costMilliseconds
+        let end = diffApplied ?? snapshotBuilt ?? CACurrentMediaTime()
+        var split: [String: String] = [
+            "ms": ms(start, end),
+            "prepMs": ms(start, measureStart),
+            "measureMs": ms(measureStart, measureEnd),
+            "measured": String(measured),
+            "path": path,
+        ]
+        if let snapshotBuilt {
+            split["snapMs"] = ms(measureEnd, snapshotBuilt)
+            if let diffApplied { split["diffMs"] = ms(snapshotBuilt, diffApplied) }
+        } else {
+            split["snapMs"] = ms(measureEnd, end)
+        }
+        lastApplySplit = split
+    }
+
+    private static func costMilliseconds(_ a: CFTimeInterval, _ b: CFTimeInterval) -> String {
+        String(format: "%.1f", (b - a) * 1000)
     }
 
     /// Measures changed/new items before the snapshot applies, then applies.
@@ -1335,6 +1518,10 @@ final class TimelineCollectionController: UIViewController {
         }
         hasAppliedSnapshot = true
         isPerformingSnapshot = true
+        // Release-build split of this apply for `timeline.reload.cost`
+        // (`a.*`): which part of a structural apply costs the frame decides
+        // whether a targeted tail update would pay (package 2, 2026-12-06).
+        let splitStart = CACurrentMediaTime()
 #if AA_TIMELINE_PROBE
         let probeApplyStart = CACurrentMediaTime()
 #endif
@@ -1569,6 +1756,7 @@ final class TimelineCollectionController: UIViewController {
             "apply.heightKey", seconds: CACurrentMediaTime() - probeHeightKeyStart)
         let probeMeasureStart = CACurrentMediaTime()
 #endif
+        let splitMeasureStart = CACurrentMediaTime()
         if !applyingHistoryPage {
             // The history page's new rows are offscreen above the reading
             // anchor; let the layout's estimates place them and let cells
@@ -1576,6 +1764,8 @@ final class TimelineCollectionController: UIViewController {
             // Other applies while the request is in flight still measure.
             measureSynchronously(toMeasure, width: columnWidth)
         }
+        let splitMeasureEnd = CACurrentMediaTime()
+        let splitMeasured = applyingHistoryPage ? 0 : toMeasure.count
 #if AA_TIMELINE_PROBE
         TimelineProbeStore.shared.noteStage(
             "apply.measure", seconds: CACurrentMediaTime() - probeMeasureStart)
@@ -1684,6 +1874,9 @@ final class TimelineCollectionController: UIViewController {
                 }
                 currentItems = items
                 isPerformingSnapshot = false
+                noteApplySplit(start: splitStart, measureStart: splitMeasureStart,
+                               measureEnd: splitMeasureEnd, measured: splitMeasured,
+                               snapshotBuilt: nil, diffApplied: nil, path: "fast")
                 diagFastHits += 1
                 diagLastFastItem = streamedItem.itemID
                 noteUpdatePath(streamedItem.itemID, path: "fast", reason: "ok")
@@ -1761,6 +1954,14 @@ final class TimelineCollectionController: UIViewController {
 #endif
         currentItems = items
         layoutStructureRevision &+= 1
+        let splitSnapshotBuilt = CACurrentMediaTime()
+        defer {
+            noteApplySplit(start: splitStart, measureStart: splitMeasureStart,
+                           measureEnd: splitMeasureEnd, measured: splitMeasured,
+                           snapshotBuilt: splitSnapshotBuilt,
+                           diffApplied: CACurrentMediaTime(),
+                           path: "snapshot." + missReason)
+        }
         dataSource.apply(snapshot, animatingDifferences: animating) { [weak self] in
             guard let self else { return }
 #if AA_TIMELINE_PROBE
@@ -2027,7 +2228,12 @@ final class TimelineCollectionController: UIViewController {
         // The deferred request must not fire after the reader moved on their
         // own (e.g. dragged up to the top while the request was queued).
         guard request.generation == pagingPolicy.readerIntentGeneration else { return }
-        requestBottom(animated: request.animated, forced: request.forced)
+        // Keep the original caller in the log: replaying without it tagged a
+        // reader's own parked pill tap as `other`, and the schema's "a forced
+        // request with no pill tap beside it is the app's doing" rule then
+        // read it as a programmatic pull.
+        requestBottom(animated: request.animated, forced: request.forced,
+                      source: request.source + "/gesture-replay")
     }
 
     private func applyPreferredHeights(for items: [TimelineListItem],
@@ -2252,6 +2458,16 @@ final class TimelineCollectionController: UIViewController {
 
     /// No legitimate timeline row is shorter than a text line. A value below
     /// this is the hosting probe or a pre-parse stack spacing, never a row.
+    ///
+    /// 8 is only the last resort, not the gate: the two pre-apply paths that
+    /// write a `.measured` tier (`measureSynchronously`'s document and
+    /// offscreen passes) pass `plausibleFloor(for:)` as their minimum, the
+    /// same floor the visible-cell fit uses, because a row whose content has
+    /// not laid out yet answers with its stack spacing — 10 pt on b2039
+    /// (2026-12-06 07:29:39, six rows drawn into a 10 pt frame). Written as a
+    /// measurement that value is self-locking: `set(.measured)` records the
+    /// width, `resolvedHeight` returns the measured tier first, and
+    /// `preferredLayoutAttributesFitting` then refuses to fit the cell again.
     private static let minimumPlausibleHeight: CGFloat = 8
     private static let pendingMeasurementAttempts = 6
     private static let pendingMeasurementInterval = Duration.milliseconds(150)
@@ -2290,6 +2506,28 @@ final class TimelineCollectionController: UIViewController {
     private func plausibleFloor(for item: TimelineListItem) -> CGFloat {
         guard let content else { return Self.minimumPlausibleHeight }
         return max(Self.minimumPlausibleHeight, content.estimateKind(for: item).height * 0.2)
+    }
+
+    /// A pre-apply measurement was refused by the row's floor, so the estimate
+    /// stands until the visible cell fits. Throttled by the log's default
+    /// dedupe (identical item/raw/floor collapses for ten minutes): a row can
+    /// be re-measured on every apply while it streams, and this must not add a
+    /// line per pass. `path` is `document` or `offscreen`.
+    private func notePreApplyHeightRejected(item: TimelineListItem, raw: CGFloat,
+                                            floor: CGFloat, path: String) {
+        notePreApplyHeightRejected(itemID: item.itemID, raw: raw, floor: floor, path: path)
+    }
+
+    private func notePreApplyHeightRejected(itemID: String, raw: CGFloat,
+                                            floor: CGFloat, path: String) {
+        guard ClientDiagnosticsLog.shared.isEnabled else { return }
+        ClientDiagnosticsLog.shared.record(
+            kind: "timeline.measure.rejected",
+            sessionID: diagnosticSessionID,
+            detail: ["item": itemID,
+                     "path": path,
+                     "raw": String(format: "%.1f", raw),
+                     "floor": String(format: "%.1f", floor)])
     }
 
     private func measureSynchronously(_ items: [TimelineListItem], width: CGFloat) {
@@ -2425,7 +2663,12 @@ final class TimelineCollectionController: UIViewController {
             let raw = AssistantMarkdownTextLayout.measure(
                 document, width: width, displayScale: traitCollection.displayScale)
                 + footerHeight
-            guard let height = validatedHeight(raw) else { continue }
+            let floor = plausibleFloor(for: item)
+            guard let height = validatedHeight(raw, minimum: floor) else {
+                notePreApplyHeightRejected(item: item, raw: raw, floor: floor,
+                                           path: "document")
+                continue
+            }
             layout.heights.set(height, for: key, tier: .measured)
             documentHeights[item.itemID] = height
         }
@@ -2455,13 +2698,29 @@ final class TimelineCollectionController: UIViewController {
         }
         guard !requests.isEmpty else { return }
         let plan = measurementPipeline.plan(requests)
+        // Built one by one: `Dictionary(uniqueKeysWithValues:)` traps on a
+        // duplicate key, and a window with a repeated item id must not crash
+        // the measurement pass.
+        var floors: [String: CGFloat] = [:]
+        floors.reserveCapacity(items.count)
+        for item in items { floors[item.itemID] = plausibleFloor(for: item) }
         for request in plan.measureBeforeApply {
             // Async Markdown answers an offscreen pass with its pre-parse
-            // stack spacing (measured 2.0pt for a 1471pt group). Never write
+            // stack spacing (measured 2.0pt for 1471pt of content). Never write
             // that as a row height; the estimate stands until the visible
-            // cell reports its real fitting height.
-            guard let raw = measurer.measure(itemID: request.itemID, width: width),
-                  let height = validatedHeight(raw) else { continue }
+            // cell reports its real fitting height. The measurer's own guard
+            // only rejects `<= 1` (TimelineHostingHeightMeasurer.measure), so
+            // the row's floor is what keeps a spacing answer out of the
+            // measured tier, which self-locks once written.
+            let floor = floors[request.itemID] ?? Self.minimumPlausibleHeight
+            guard let raw = measurer.measure(itemID: request.itemID, width: width) else {
+                continue
+            }
+            guard let height = validatedHeight(raw, minimum: floor) else {
+                notePreApplyHeightRejected(itemID: request.itemID, raw: raw,
+                                           floor: floor, path: "offscreen")
+                continue
+            }
             layout.heights.set(height, for: request.key, tier: .measured)
         }
     }
@@ -4847,6 +5106,7 @@ extension TimelineCollectionController: UICollectionViewDelegate {
 
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
         guard !navigationSuspended else { return }
+        logScrollToTopRivalsIfChanged(scrollView)
         // Every build (tab-shell A/B, 2026-12-01): the frame window is a
         // display link plus counters; the stack sampler inside it stays
         // probe-only (`TabSwitchProbe` guards it).
@@ -5018,6 +5278,39 @@ extension TimelineCollectionController: UICollectionViewDelegate {
         replayPendingGestureBottomRequest()
     }
 
+    /// See `scrollToTopRivalSignature` in the class body for why this probe
+    /// exists and how often it may write a line.
+    private func logScrollToTopRivalsIfChanged(_ scrollView: UIScrollView) {
+        guard ClientDiagnosticsLog.shared.isEnabled, let window = scrollView.window else { return }
+        let now = CACurrentMediaTime()
+        guard now - scrollToTopRivalCheckedAt >= 5 else { return }
+        scrollToTopRivalCheckedAt = now
+        var claims: [String] = []
+        var stack: [UIView] = [window]
+        while let view = stack.popLast() {
+            if view.isHidden || view.alpha < 0.01 { continue }
+            if let candidate = view as? UIScrollView, candidate.scrollsToTop {
+                let frame = candidate.convert(candidate.bounds, to: window)
+                if frame.intersects(window.bounds) {
+                    let mark = candidate === scrollView ? "*" : ""
+                    claims.append(String(format: "%@%@@%.0f,%.0f,%.0fx%.0f", mark,
+                                         String(describing: type(of: candidate)),
+                                         frame.minX, frame.minY, frame.width, frame.height))
+                }
+            }
+            stack.append(contentsOf: view.subviews)
+        }
+        claims.sort()
+        let signature = claims.joined(separator: "|")
+        guard signature != scrollToTopRivalSignature else { return }
+        scrollToTopRivalSignature = signature
+        ClientDiagnosticsLog.shared.record(
+            kind: "timeline.scrollToTop.rivals", sessionID: diagnosticSessionID,
+            detail: ["count": String(claims.count),
+                     "views": String(signature.prefix(600))],
+            dedupe: false)
+    }
+
     func scrollViewShouldScrollToTop(_ scrollView: UIScrollView) -> Bool {
         // UIKit's status-bar tap is the only production caller. Its fly logs
         // as `timeline.mover start trigger=explicit` with a `reading(first
@@ -5164,5 +5457,28 @@ enum TimelineHistoryAnchorKeep {
 enum TimelineTopSpinnerPlacement {
     static var enabled: Bool {
         UserDefaults.standard.object(forKey: "TimelineTopSpinnerPlacement.enabled") as? Bool ?? true
+    }
+}
+
+/// Counts the app's transitions to the background. A diagnostics interval
+/// that starts in one epoch and ends in another spanned a suspension, so its
+/// wall time is not main-thread work.
+@MainActor
+enum TimelineAppLifecycleEpoch {
+    private static var value = 0
+    private static var observer: NSObjectProtocol?
+
+    static var current: Int {
+        installIfNeeded()
+        return value
+    }
+
+    private static func installIfNeeded() {
+        guard observer == nil else { return }
+        observer = NotificationCenter.default.addObserver(
+            forName: UIApplication.didEnterBackgroundNotification,
+            object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { value &+= 1 }
+        }
     }
 }

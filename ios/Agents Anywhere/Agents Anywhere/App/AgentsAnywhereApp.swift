@@ -104,10 +104,15 @@ struct AgentsAnywhereApp: App {
                 .preferredColorScheme(appearance.colorScheme)
                 .onChange(of: scenePhase) { _, phase in
                     if phase == .background {
+                        // A display link stops ticking behind the app; drop the
+                        // foreground window instead of logging the background
+                        // stay as a main-thread stall.
+                        TabSwitchProbe.shared.noteBackground()
                         appState.setAppInBackground(true)
                         ClientDiagnosticsLog.shared.record(
                             kind: "app.background", dedupe: false)
                     } else if phase == .active {
+                        TabSwitchProbe.shared.beginForeground()
                         appState.setAppInBackground(false)
                         ClientDiagnosticsLog.shared.record(
                             kind: "app.foreground", dedupe: false)

@@ -47,7 +47,6 @@ struct SessionChatView: View, Equatable {
     /// (untracked `current…`), never in body, so a drawer flip does not
     /// re-run this page.
     @Environment(\.drawerMotion) private var drawerMotion
-    @Environment(\.scenePhase) private var scenePhase
     /// The last visibility this page acted on; nil until the first onAppear.
     @State private var pageVisibility: Bool?
     /// A turn that ends while the tab is hidden never plays the completion
@@ -1009,7 +1008,10 @@ struct SessionChatView: View, Equatable {
         .onChange(of: model.revealPending) { was, pending in
             guard was, !pending, replayCueArmed else { return }
             replayCueArmed = false
-            guard scenePhase == .active, shellTabVisible, !shellTabTransitioning,
+            // Live state, not `@Environment(\.scenePhase)`: the environment
+            // value re-ran this whole page on every background/foreground
+            // phase change (2026-12-06 foreground stall).
+            guard UIApplication.shared.applicationState == .active, shellTabVisible, !shellTabTransitioning,
                   !(drawerMotion?.currentIsTransitioning ?? false),
                   HapticGate.statusAllowed() else { return }
             replayCueTick &+= 1

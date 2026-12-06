@@ -2,11 +2,16 @@ import QuartzCore
 import SwiftUI
 
 struct ChatSidebarView: View {
-    /// Passed as plain values: the sidebar must not re-evaluate for every
-    /// published AppState change. The session lists are read here instead of
-    /// being passed down, so a dashboard snapshot re-evaluates the sidebar —
-    /// not the shell root that owns this view.
-    let appState: AppState
+    /// Read here, not passed in by the shell: the shell constructing this
+    /// sidebar with its own `appState` subscribed `ChatShellView` (and the
+    /// drawer and tab pages under it) to every property this body touches,
+    /// because SwiftUI records the dependency on the view that *reads* the
+    /// observable. `isDashboardLoading` flips on each return to the
+    /// foreground, so every return rebuilt the shell once (b2039 log,
+    /// 2026-12-06: `body.changes` showed `ChatShellView:
+    /// \AppState.isDashboardLoading changed.` in 8 of 11 returns). The
+    /// sidebar's own body now owns that subscription.
+    @Environment(AppState.self) private var appState
     let agentSetup: AgentSetupCoordinator?
     let safeAreaInsets: EdgeInsets
     /// The local-database dashboard source; nil falls back to the legacy
@@ -31,8 +36,14 @@ struct ChatSidebarView: View {
     /// The legacy (drawer) shell's selected device.
     let legacyDeviceId: V2ConnectorID?
     let selectedSessionId: V2SessionID?
-    let isLoadingDevices: Bool
-    let isLoadingSessions: Bool
+    /// Read here, not by the shell. `dashboardLoading.isLoading` flips on
+    /// every dashboard refresh, i.e. on every return to the foreground, and
+    /// an `@Observable` property read subscribes the *reading* view: b2046
+    /// still rebuilt `ChatShellView` three times per return until the flag
+    /// moved onto its own object (`DashboardLoadingState`, a `let` on
+    /// `AppState`, so naming it subscribes nothing).
+    private var isLoadingDevices: Bool { appState.dashboardLoading.isLoading && !appState.hasLoadedConnectors }
+    private var isLoadingSessions: Bool { appState.dashboardLoading.isLoading && !appState.hasLoadedSessions }
     let onNewSession: () -> Void
     let onOpenDevice: (V2ConnectorID) -> Void
     let onOpenSession: (V2SessionID) -> Void

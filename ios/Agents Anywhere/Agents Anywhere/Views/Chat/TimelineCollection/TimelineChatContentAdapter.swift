@@ -330,8 +330,39 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
     /// after it in the layout's prepare loop, so this is the column the
     /// estimate must use without threading a width through the provider.
     private var lastWidth: CGFloat = 0
-    /// Reuses the chat profile's units across stream ticks.
-    private var chatGroupingCache = TimelineChatGroupingCache()
+    /// Reuses the chat profile's units across stream ticks — and, through
+    /// `TimelineChatGroupingCacheStore`, across adapters: a reopened session
+    /// starts from the cache its previous adapter left behind. Always read
+    /// through `ownedGroupingLease()`, which drops a lease another adapter
+    /// for the same session has taken over.
+    private var groupingLease: TimelineChatGroupingCacheLease?
+    /// The lease arrived with a previous adapter's input; the first refresh
+    /// with rows reports `seeded` on `timeline.reload.cost`.
+    private var groupingSeedPending = false
+    /// The frozen prefix of the presented window: rows whose object and
+    /// snapshot version are unchanged since the previous refresh. Updated
+    /// on every steps refresh; the grouping cache is called on every one with
+    /// rows, and a refresh without rows leaves the tracker empty, so the
+    /// count it returns never promises more than the cache's previous input
+    /// (a lease that changed hands ignores the hint: its new cache has no
+    /// input, or the new owner's tracker starts empty).
+    private var rowPrefixTracker = TimelineRowPrefixTracker()
+    /// Row id → row, first occurrence wins; kept across refreshes and
+    /// patched from the frozen prefix (`refreshRowIndex`).
+    private var rowIndexByID: [String: ChatTimelineRowModel] = [:]
+    private var rowIndexRows: [ChatTimelineRowModel] = []
+    /// `userOrderPrefixMax[i]`: the newest `orderSeq` of a turn-opening user
+    /// row among `rowIndexRows[0...i]` (`Int.min` when none).
+    private var userOrderPrefixMax: [Int] = []
+    private var rowIndexHadDuplicates = false
+    /// Stage split of the last `refresh()`, for `timeline.reload.cost`;
+    /// handed out once by `takeRefreshCost()`.
+    private var lastRefreshCost: [String: String]?
+
+    func takeRefreshCost() -> [String: String]? {
+        defer { lastRefreshCost = nil }
+        return lastRefreshCost
+    }
     /// The carried-id count last written to `timeline.group.identity`.
     private var lastLoggedCarriedCount = 0
     /// The last grouping shape written to diagnostics. A live turn changes it
@@ -660,8 +691,30 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
         heightMemo = TimelineAdapterHeightMemo.memo(for: model.session.id)
         typography = Self.currentTypography()
         codeTypography = Self.currentTypography(scale: CodePageTheme.markdownScale)
+        // Only the steps profile groups with the cache. A Code-mode adapter
+        // for the same session must not take the lease away from a steps
+        // adapter (it would force that one onto a private cache for nothing).
+        if renderMode == .steps, TimelineChatGroupingCacheStore.enabled {
+            TimelineChatGroupingCacheMemoryPressure.installIfNeeded()
+            let lease = TimelineChatGroupingCacheStore.shared.checkout(
+                sessionID: model.session.id, owner: self)
+            groupingLease = lease
+            groupingSeedPending = lease.cache.hasPriorInput
+        }
         refresh()
         needsRefresh = false
+    }
+
+    /// This adapter's grouping cache. A lease the store handed to a newer
+    /// adapter for the same session is no longer ours: continue on a private
+    /// cache, which regroups once (its empty state ignores the frozen-prefix
+    /// hint and advertises no reusable units).
+    private func ownedGroupingLease() -> TimelineChatGroupingCacheLease {
+        if let lease = groupingLease, lease.isOwned(by: self) { return lease }
+        let lease = TimelineChatGroupingCacheLease(owner: self)
+        groupingLease = lease
+        groupingSeedPending = false
+        return lease
     }
 
     var measurer: TimelineHostingHeightMeasurer {
@@ -941,7 +994,22 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
                     text: oneLine ? "" : row.text,
                     attachmentCount: oneLine ? 0 : attachments(of: row.snapshot).count))
             }
-            return .text(textEstimate(for: item, rows: textRows, minimum: 44))
+            // A one-line chat row measures 52–53 pt (b2043, 2026-12-06
+            // 08:44:57 and 08:45:05: contentH 53 and 52 against a 44 pt
+            // frame), so the generic 44 pt text floor is 8–9 pt short and
+            // every short row corrects when it is first drawn — the content
+            // under the reader moves by that much each time a row enters.
+            // 52 is the smallest height these rows actually take.
+            // Only a group that draws body text takes the chat floor. A
+            // tool / marker / status-only group draws one collapsed line —
+            // 33–36 pt (CodeCollapsedToolRow's own note) — so the 52 pt
+            // message floor would over-reserve 16–19 pt and the first fit
+            // would give it back under the reader.
+            let drawsMessageText = textRows.contains { !$0.text.isEmpty }
+            return .text(textEstimate(for: item, rows: textRows,
+                                      minimum: drawsMessageText
+                                          ? TimelineHeightEstimate.chatRowMinimumHeight
+                                          : TimelineHeightEstimate.officialMinimum))
         }
     }
 
@@ -1660,11 +1728,26 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
         return text
     }
 
+    func isContentDeferred(for item: TimelineListItem) -> Bool {
+        guard case .group(let id) = item, let group = groupsByID[id] else { return false }
+        let cwd = model.session.metadata?.cwd
+        return group.rows.contains { $0.entry(cwd: cwd).deferred }
+    }
+
     func measurementContent(for item: TimelineListItem) -> TimelineMeasurementContent {
         switch item {
         case .tail: return .tail
         case .notice, .pending: return .interactive
         case .group(let id):
+            // A standalone compaction divider draws a synchronous SwiftUI
+            // stack (a squiggle, a label, a squiggle), so the offscreen pass
+            // can measure the real view. It must: its declared estimate is a
+            // font metric (ceil(lineHeight) + 32 = 49 pt), but the drawn row
+            // measured 107 pt on b2043 (2026-12-06 08:43), so every session
+            // open corrected it by 58 pt with no offset compensation and
+            // moved everything below the divider (pp: the failed-compaction
+            // divider jumps on every open).
+            if compactGroupRow(id) != nil { return .plainText }
             guard let group = groupsByID[id] else { return .markdown }
             return groupHasInteractiveContent(group) ? .interactive : .markdown
         case .olderPrompt, .latestPrompt, .workingStatus: return .plainText
@@ -2321,6 +2404,12 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
         guard !isRefreshing else { return }
         isRefreshing = true
         defer { isRefreshing = false }
+        var stageClock = RefreshStageClock()
+        var frozenRowCount = -1
+        /// `reusableUnitCount` of this refresh's grouping-cache call; 0 when
+        /// the cache was not called. Read once, right after the call.
+        var cacheReusableUnits = 0
+        var seededReuse: Int?
         controller?.diagnosticSessionID = model.session.id
 #if AA_TIMELINE_PROBE
         let probeRefreshStart = CACurrentMediaTime()
@@ -2399,18 +2488,43 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
 #endif
             // Incremental: a stream tick replaces the tail, so the units
             // before the change are reused (see TimelineChatGroupingCache).
-            let timelineRows = model.timeline.rows.map(\.snapshot)
-            // Step-group ids stay stable when history paging prepends older
-            // steps to a group that straddled the page edge. The map lives in
-            // the per-session memo, not this adapter: the saved scroll anchor
-            // (`g:<id>`) and cached heights outlive a view rebuild (tab
-            // switch), and a fresh map would rename the group back.
-            chatUnits = heightMemo.groupIdentity.stabilize(chatGroupingCache.units(
-                items: timelineRows,
-                profile: profile,
-                interactionTargets: interactionTargets,
-                standaloneTargets: standaloneTargets,
-                cwd: model.session.metadata?.cwd))
+            let presentedRows = model.timeline.rows
+            let timelineRows = presentedRows.map(\.snapshot)
+            let frozenRows = rowPrefixTracker.update(presentedRows)
+            frozenRowCount = frozenRows
+            if timelineRows.isEmpty {
+                // An empty window groups to nothing. Skip the cache and the
+                // identity pass: a cached open builds its adapter before the
+                // presentation has published (b2036: `r.rows 0` reload, then
+                // the 3,000-row build in the same turn), and feeding them the
+                // empty input would wipe the previous adapter's grouping and
+                // the carried step-group ids the reopen is about to reuse.
+                // The tracker was just emptied, so the next call promises no
+                // frozen prefix and the cache compares the whole window.
+                chatUnits = []
+                cacheReusableUnits = 0
+            } else {
+                let lease = ownedGroupingLease()
+                // Step-group ids stay stable when history paging prepends
+                // older steps to a group that straddled the page edge. The
+                // map lives in the per-session memo, not this adapter: the
+                // saved scroll anchor (`g:<id>`) and cached heights outlive a
+                // view rebuild (tab switch), and a fresh map would rename the
+                // group back.
+                chatUnits = heightMemo.groupIdentity.stabilize(lease.cache.units(
+                    items: timelineRows,
+                    profile: profile,
+                    interactionTargets: interactionTargets,
+                    standaloneTargets: standaloneTargets,
+                    cwd: model.session.metadata?.cwd,
+                    frozenPrefix: frozenRows))
+                cacheReusableUnits = lease.cache.reusableUnitCount
+                if groupingSeedPending {
+                    groupingSeedPending = false
+                    seededReuse = cacheReusableUnits
+                }
+            }
+            stageClock.mark("groupMs")
             let carried = heightMemo.groupIdentity.lastCarriedCount
             if carried != lastLoggedCarriedCount {
                 // Carried ids persist, so log only when the count moves (a
@@ -2486,12 +2600,10 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
             TimelineProbeStore.shared.noteStage(
                 "adapter.group", seconds: CACurrentMediaTime() - probeGroupStart)
 #endif
-            for row in model.timeline.rows {
-                if rowsByID[row.id] == nil { rowsByID[row.id] = row }
-                if row.snapshot.startsVisibleTurn {
-                    chatLastUserOrder = max(chatLastUserOrder, row.snapshot.orderSeq)
-                }
-            }
+            refreshRowIndex(presentedRows, frozen: frozenRows)
+            rowsByID = rowIndexByID
+            chatLastUserOrder = userOrderPrefixMax.last ?? Int.min
+            stageClock.mark("indexMs")
             let turnGroupIDs = TimelineRunningTurnStepGroups.ids(
                 units: chatUnits,
                 orderSeq: { rowsByID[$0]?.snapshot.orderSeq },
@@ -2574,10 +2686,9 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
            latest.delivery != .sending, !publishedPendingIDs.contains(latest.id) {
             // The echo retires the pending row from the presentation on the
             // same transition; its timeline row is the published send frame.
-            echoedPendingIDs = Set(model.timeline.rows.compactMap { row -> String? in
-                guard row.snapshot.role == .user else { return nil }
-                return row.snapshot.source["clientMessageId"]?.stringValue
-            }.filter { $0 == latest.id })
+            echoedPendingIDs = model.timeline.rows.contains {
+                $0.scanFacts.userClientMessageID == latest.id
+            } ? [latest.id] : []
         }
         let runtimeIsInFlight = model.session.runtime.state?.status.isTurnInFlight == true
         let hasWorkingStatus = SendFramePresentation.showsWorkingRow(
@@ -2675,7 +2786,7 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
             // refresh's values instead of re-projecting their rows. The three
             // arrays all come from the same cache call; the min is only a
             // bounds guard so no future path can index past either.
-            let reusableUnits = min(chatGroupingCache.reusableUnitCount,
+            let reusableUnits = min(cacheReusableUnits,
                                     lastChatUnits.count,
                                     lastChatBuilds.count,
                                     chatUnits.count)
@@ -2855,6 +2966,7 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
                 groups.append(group)
             }
         }
+        stageClock.mark("buildMs")
         // While a working status row narrates the turn, the compaction marker
         // draws nothing (round31 §5: the official transcript has one working
         // row, not a second progress line). Dropping the group keeps its
@@ -2907,9 +3019,8 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
         if pendingRecords.isEmpty {
             pending = []
         } else {
-            let echoedClientIDs = Set(model.timeline.rows.compactMap { row -> String? in
-                guard row.snapshot.role == .user else { return nil }
-                return row.snapshot.source["clientMessageId"]?.stringValue
+            let echoedClientIDs = Set(model.timeline.rows.compactMap {
+                $0.scanFacts.userClientMessageID
             })
             pending = pendingRecords.filter { !echoedClientIDs.contains($0.id) }
         }
@@ -3012,10 +3123,7 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
         // longer opening a new turn; it must not force the previous turn's
         // commit or the new turn's footer.
         let submittingPendingHasEcho = submittingPendingID.map { id in
-            model.timeline.rows.contains { row in
-                row.snapshot.role == .user
-                    && row.snapshot.source["clientMessageId"]?.stringValue == id
-            }
+            model.timeline.rows.contains { $0.scanFacts.userClientMessageID == id }
         } ?? false
         let latestTurnOpen = turnFooterGate.update(
             userKey: submittingPendingID ?? latestUserRowID,
@@ -3063,10 +3171,14 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
 #if AA_TIMELINE_PROBE
         let probeFooterStart = CACurrentMediaTime()
 #endif
+        stageClock.mark("routeMs")
+        // Per-row probes come from the row's cached facts (computed once per
+        // row version), so a settled window costs a field read per row.
         let footerScan = TimelineTurnActions.footerScan(
-            rows: model.timeline.rows.lazy.map(\.snapshot),
+            entries: model.timeline.rows.lazy.map { $0.scanFacts.footerEntry(for: $0.snapshot) },
             existing: backgroundDispatchedItemIDs,
             stateSeq: model.session.runtime.state?.updatedSeq ?? 0)
+        stageClock.mark("footerMs")
 #if AA_TIMELINE_PROBE
         TimelineProbeStore.shared.noteStage(
             "adapter.index.footer", seconds: CACurrentMediaTime() - probeFooterStart)
@@ -3257,6 +3369,7 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
         TimelineProbeStore.shared.noteStage(
             "adapter.index.turnActions", seconds: CACurrentMediaTime() - probeTurnActionsStart)
 #endif
+        stageClock.mark("actionsMs")
         // A userless episode must not take the finished turn's footer away:
         // the build suppresses the latest bucket, but the bucket on screen is
         // already finished, so the closed state's footers stay. Browsing an
@@ -3308,7 +3421,12 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
         // cache exists to avoid).
         // Shared across remounts: an empty or partial first refresh must
         // not wipe it, so prune only once it outgrows the live window.
-        if heightMemo.heightRevision.count > max(400, groupsByID.count * 2) {
+        // An empty window is never a reason: a cached open's first refresh
+        // runs before the presentation publishes (b2036, `r.rows 0`), and with
+        // more than 400 memo entries the bound alone (`max(400, 0)`) cleared
+        // every row's revision the reopen was about to reuse.
+        if !model.timeline.rows.isEmpty,
+           heightMemo.heightRevision.count > max(400, groupsByID.count * 2) {
             heightMemo.heightRevision = heightMemo.heightRevision.filter { key, _ in
                 guard key.hasPrefix("g:") else { return false }
                 return groupsByID[String(key.dropFirst(2))] != nil
@@ -3375,6 +3493,7 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
             "adapter.index", seconds: CACurrentMediaTime() - probeIndexStart)
 #endif
 
+        stageClock.mark("streamMs")
         var signatures: [TimelineListItem: TimelineContentSignature] = [:]
         var entries: [TimelineContentEntry] = []
         entries.reserveCapacity(identity.items.count)
@@ -3390,6 +3509,7 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
         TimelineProbeStore.shared.noteStage(
             "adapter.signature", seconds: CACurrentMediaTime() - probeSignatureStart)
 #endif
+        stageClock.mark("signMs")
         // Send-frame probe (pp 2026-11-16): the standalone working row and the
         // pending bubble come from two sources — `session.pendingMessages`
         // (synchronous) and the presentation's `pendingMessages` (published on
@@ -3496,6 +3616,56 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
         }
 #endif
         noteQueueHandoffIfNeeded()
+        stageClock.mark("tailMs")
+        var cost: [String: String] = [:]
+        for (name, ms) in stageClock.stages { cost[name] = String(format: "%.1f", ms) }
+        cost["rows"] = String(model.timeline.rows.count)
+        if frozenRowCount >= 0 { cost["frozen"] = String(frozenRowCount) }
+        cost["regroupUnits"] = renderMode == .steps
+            ? String(chatUnits.count - min(cacheReusableUnits, chatUnits.count))
+            : "-"
+        // First refresh with rows on a cache a previous adapter left: how
+        // many units the reopen took over (all of them when the window is
+        // unchanged).
+        if let seededReuse { cost["seeded"] = String(seededReuse) }
+        lastRefreshCost = cost
+    }
+
+    /// Patches the row index from the frozen prefix: only rows at or after
+    /// `frozen` are removed and re-inserted. `frozen` comes from the same
+    /// `rowPrefixTracker.update` call, whose previous input is
+    /// `rowIndexRows`. A window that had duplicate ids rebuilds in full,
+    /// because removing a tail row could then drop the prefix's entry for
+    /// the same id.
+    private func refreshRowIndex(_ rows: [ChatTimelineRowModel], frozen: Int) {
+        var keep = min(frozen, rowIndexRows.count, rows.count)
+        if rowIndexHadDuplicates { keep = 0 }
+        var index: [String: ChatTimelineRowModel] = [:]
+        swap(&index, &rowIndexByID)
+        var orders: [Int] = []
+        swap(&orders, &userOrderPrefixMax)
+        if keep == 0 {
+            index.removeAll(keepingCapacity: true)
+            orders.removeAll(keepingCapacity: true)
+        } else {
+            for row in rowIndexRows[keep...] where index[row.id] === row {
+                index.removeValue(forKey: row.id)
+            }
+            orders.removeSubrange(keep...)
+        }
+        orders.reserveCapacity(rows.count)
+        var newest = keep > 0 ? orders[keep - 1] : Int.min
+        for row in rows[keep...] {
+            if index[row.id] == nil { index[row.id] = row }
+            if row.scanFacts.startsVisibleTurn {
+                newest = max(newest, row.snapshot.orderSeq)
+            }
+            orders.append(newest)
+        }
+        rowIndexHadDuplicates = index.count != rows.count
+        rowIndexByID = index
+        userOrderPrefixMax = orders
+        rowIndexRows = rows
     }
 
     /// Viewport numbers are logged with `-1` when unmeasured. A NaN can slip
@@ -3652,7 +3822,11 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
     private func makeSignature(for item: TimelineListItem) -> TimelineContentSignature {
         switch item {
         case .olderPrompt:
-            return .olderPrompt(pullReady: olderPullReady, isLoading: isLoadingOlder,
+            // `olderPromptIsLoading`, not just `isLoadingOlder`: the sentinel
+            // row draws its spinner during a latest read too, and callers
+            // (the status-bar tap target) must see the same state the row
+            // draws (red-team review 2026-12-06).
+            return .olderPrompt(pullReady: olderPullReady, isLoading: olderPromptIsLoading,
                                 keepsPrompt: keepsOlderPrompt, hasOlderItems: model.session.canLoadOlder)
         case .latestPrompt:
             return .latestPrompt(pullReady: latestPullReady, isLoading: isLoadingLatest,
@@ -4504,4 +4678,40 @@ final class TimelineAdapterHeightMemo {
             }
         }
     }
+}
+
+/// Empties `TimelineChatGroupingCacheStore` on a memory warning; adapters
+/// that hold a lease keep theirs.
+@MainActor
+enum TimelineChatGroupingCacheMemoryPressure {
+    private static var observer: NSObjectProtocol?
+
+    static func installIfNeeded() {
+        guard observer == nil else { return }
+        observer = NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification,
+            object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated {
+                TimelineChatGroupingCacheStore.shared.removeAll()
+            }
+        }
+    }
+}
+
+/// Wall-clock split of one adapter refresh. Ten `CACurrentMediaTime` reads
+/// per refresh; the result rides on `timeline.reload.cost` so a slow refresh
+/// names its stage on a release build (the probe build's stage store is not
+/// compiled into the IPA the reader runs).
+struct RefreshStageClock {
+    private var last = CACurrentMediaTime()
+    private let start = CACurrentMediaTime()
+    private(set) var stages: [(String, Double)] = []
+
+    mutating func mark(_ name: String) {
+        let now = CACurrentMediaTime()
+        stages.append((name, (now - last) * 1000))
+        last = now
+    }
+
+    var totalMilliseconds: Double { (CACurrentMediaTime() - start) * 1000 }
 }

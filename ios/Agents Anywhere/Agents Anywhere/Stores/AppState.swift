@@ -29,7 +29,10 @@ final class AppState {
     private(set) var connectors: [V2Connector] = []
     private(set) var sessions: [V2SessionMeta] = []
     private(set) var projects: [V2Project] = []
-    private(set) var isDashboardLoading = false
+    /// The dashboard's loading flags, read by the views that draw a spinner
+    /// — never by the shell. See `DashboardLoadingState` for why this is a
+    /// `let` on a separate object instead of a property here.
+    let dashboardLoading = DashboardLoadingState()
     private(set) var hasLoadedConnectors = false
     private(set) var hasLoadedSessions = false
     var authError: String?
@@ -83,6 +86,14 @@ final class AppState {
     /// The product (not the Settings probe) started the keep-alive ladder for
     /// the current background window; only that instance is auto-stopped.
     @ObservationIgnored private var autoKeepAlive = false
+    /// The ladder's stop, held back after a return to the foreground. Its
+    /// `AVAudioEngine.stop` + `AVAudioSession.setActive(false)` are
+    /// synchronous on the main thread (2026-12-06 log: up to 118 ms, p50
+    /// 18 ms) and used to land inside the very first frames after the user
+    /// came back; a quick trip out and back again now keeps the ladder
+    /// running instead of a stop/start pair (104 restarts that day).
+    @ObservationIgnored private var keepAliveStopTask: Task<Void, Never>?
+    nonisolated static let keepAliveForegroundStopDelay: Duration = .seconds(2)
     /// While the app is backgrounded the ladder and the long poll stay up for
     /// the whole window (P3 常驻), so a turn that starts after the user leaves
     /// still reaches them. The loop reads the server's records directly.
@@ -434,7 +445,7 @@ final class AppState {
     }
 
     func refreshDashboardIfStale(minimumInterval: TimeInterval = 1.5) async {
-        if isDashboardLoading { return }
+        if dashboardLoading.untrackedIsLoading { return }
         if let lastDashboardRefreshAt,
            Date().timeIntervalSince(lastDashboardRefreshAt) < minimumInterval
         {
@@ -480,35 +491,52 @@ final class AppState {
 #endif
         let repository = services.dashboardRepository
         // Each tracked write invalidates every view reading that property; only publish real changes.
+        // The comparisons read the macro's backing storage (`_x`), not the
+        // tracked accessor: this runs synchronously from callbacks that can
+        // fire inside a SwiftUI update (the read coordinator's `onChange`
+        // from the shell's visible-session sync on each return to the
+        // foreground), and a tracked read there subscribed the shell to
+        // `isDashboardLoading` (b2033 log: one `ChatShellView` rebuild per
+        // foreground on `\AppState.isDashboardLoading`, after the shell
+        // itself stopped reading it).
         if !libraryMode {
-            if connectors != repository.connectors { connectors = repository.connectors }
-            if projects != repository.projects { projects = repository.projects }
+            if _connectors != repository.connectors {
+                connectors = repository.connectors
+                // The untracked mirror, not the tracked accessor: this call
+                // runs synchronously from callbacks that can fire inside a
+                // SwiftUI update (see the note above).
+                ConnectorNameMemo.remember(_connectors)
+            }
+            if _projects != repository.projects { projects = repository.projects }
         }
 #if AA_TIMELINE_PROBE
         let probeFromSessions = CFAbsoluteTimeGetCurrent()
 #endif
         var sessionsChanged = false
         if !libraryMode {
-            sessionsChanged = sessions != repository.sessions
+            sessionsChanged = _sessions != repository.sessions
             if sessionsChanged { sessions = repository.sessions }
         }
 #if AA_TIMELINE_PROBE
         let probeCompared = CFAbsoluteTimeGetCurrent()
 #endif
-        if isDashboardLoading != repository.isLoading { isDashboardLoading = repository.isLoading }
-        if hasLoadedConnectors != repository.hasLoaded { hasLoadedConnectors = repository.hasLoaded }
-        if hasLoadedSessions != repository.hasLoaded { hasLoadedSessions = repository.hasLoaded }
-        if dashboardError != repository.error { dashboardError = repository.error }
-        if connectorsError != repository.error { connectorsError = repository.error }
-        if sessionsError != repository.error { sessionsError = repository.error }
+        if dashboardLoading.untrackedIsLoading != repository.isLoading {
+            dashboardLoading.untrackedIsLoading = repository.isLoading
+            dashboardLoading.isLoading = repository.isLoading
+        }
+        if _hasLoadedConnectors != repository.hasLoaded { hasLoadedConnectors = repository.hasLoaded }
+        if _hasLoadedSessions != repository.hasLoaded { hasLoadedSessions = repository.hasLoaded }
+        if _dashboardError != repository.error { dashboardError = repository.error }
+        if _connectorsError != repository.error { connectorsError = repository.error }
+        if _sessionsError != repository.error { sessionsError = repository.error }
         services.sessionReads.setActive(!isInBackground)
         services.sessionReads.updateConnectivity(repository.isFresh ? services.connectivity.status : .init(availability: .offline))
         if !libraryMode {
-            services.sessionRepository.applyMetadata(sessions)
+            services.sessionRepository.applyMetadata(_sessions)
             services.updateAgentConnections()
             if repository.hasLoaded {
-                services.newSession.updateProjects(projects)
-                services.newSession.updateConnectors(connectors)
+                services.newSession.updateProjects(_projects)
+                services.newSession.updateConnectors(_connectors)
             }
         }
 #if AA_TIMELINE_PROBE
@@ -943,7 +971,10 @@ final class AppState {
         connectors = []
         sessions = []
         projects = []
-        isDashboardLoading = false
+        ConnectorNameMemo.clear()
+        RuntimeFreshnessMemo.clear()
+        dashboardLoading.untrackedIsLoading = false
+        dashboardLoading.isLoading = false
         hasLoadedConnectors = false
         hasLoadedSessions = false
         lastDashboardRefreshAt = nil
@@ -1085,6 +1116,7 @@ final class AppState {
     /// The element views move to the library itself in P3; until then this is
     /// the single bridge.
     private func applyLibraryRows(_ rows: DashboardRows, services: V2ClientServices) {
+        ConnectorNameMemo.remember(rows.connectors)
         if connectors != rows.connectors { connectors = rows.connectors }
         if projects != rows.projects { projects = rows.projects }
         if sessions != rows.sessions { sessions = rows.sessions }
@@ -1224,6 +1256,14 @@ final class AppState {
                 && (cachedServices?.phoneBridge.isFatalError ?? false) == false
             let keepAlive = notificationsKeepAlive || phoneBridgeKeepAlive
             cancelDashboardUpdates()
+            // A stop still pending from the last foreground: the ladder is
+            // still up, so `start()` below keeps it as is.
+            let pendingKeepAliveStop = keepAliveStopTask != nil
+            keepAliveStopTask?.cancel()
+            keepAliveStopTask = nil
+            if !keepAlive, pendingKeepAliveStop {
+                KeepAliveCoordinator.shared.stop()
+            }
             if keepAlive {
                 KeepAliveCoordinator.shared.start()
                 autoKeepAlive = true
@@ -1252,8 +1292,14 @@ final class AppState {
                 startForegroundNotificationCatchUp(services: services)
             }
             if autoKeepAlive {
-                KeepAliveCoordinator.shared.stop()
                 autoKeepAlive = false
+                keepAliveStopTask?.cancel()
+                keepAliveStopTask = Task { @MainActor [weak self] in
+                    try? await Task.sleep(for: Self.keepAliveForegroundStopDelay)
+                    guard !Task.isCancelled, let self, !self.isInBackground else { return }
+                    self.keepAliveStopTask = nil
+                    KeepAliveCoordinator.shared.stop()
+                }
             }
             cachedServices?.sessionRepository.resume()
             startDashboardUpdates()
@@ -1276,7 +1322,8 @@ final class AppState {
             return cachedServices
         }
         cancelDashboardUpdates()
-        isDashboardLoading = false
+        dashboardLoading.untrackedIsLoading = false
+        dashboardLoading.isLoading = false
         cachedServicesTokenProvider?.update(nil)
         cachedServices?.shutdown()
         let tokenProvider = MutableAuthTokenProvider(token: token)

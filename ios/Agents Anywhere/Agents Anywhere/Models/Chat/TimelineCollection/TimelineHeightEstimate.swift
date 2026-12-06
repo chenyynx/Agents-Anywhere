@@ -44,6 +44,14 @@ nonisolated enum TimelineHeightEstimate {
     ///   paragraph gap after every block. Callers whose layout already puts an
     ///   explicit gap *between* blocks (the Code row plan's `blockGap`) pass
     ///   `false`; otherwise a one-block row pays a gap it never draws.
+    /// The floor the chat rows' content-aware estimate uses. A one-line chat
+    /// row measures 52–53 pt (b2043, 2026-12-06: contentH 53 and 52 against a
+    /// 44 pt frame), so the generic 44 pt text floor left every short row
+    /// 8–9 pt below its drawn height and it corrected whenever it first
+    /// appeared. Kept here, not in the adapter, so the value is covered by a
+    /// unit test.
+    static let chatRowMinimumHeight: CGFloat = 52
+
     static func height(rows: [TextRow], width: CGFloat, bodySize: CGFloat,
                        lineSpacing: CGFloat, paragraphSpacing: CGFloat,
                        minimum: CGFloat = 44,

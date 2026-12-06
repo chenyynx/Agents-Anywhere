@@ -17,7 +17,24 @@ final class ChatTimelineRowModel: Identifiable {
     /// flush), so its whole-window passes need neither a per-row dependency
     /// nor the observable getter's struct copy: on a ~1,700-row window those
     /// two made `value.getter` the top frame of a tab switch (b1909).
-    @ObservationIgnored private(set) var snapshot: V2TimelineItem
+    @ObservationIgnored private(set) var snapshot: V2TimelineItem {
+        didSet {
+            snapshotVersion &+= 1
+            scanFactsCache = nil
+        }
+    }
+    /// Moves exactly when `snapshot` is replaced. The adapter compares
+    /// (row object, version) to find the frozen prefix of the window
+    /// (`TimelineRowPrefixTracker`) without comparing wire items.
+    @ObservationIgnored private(set) var snapshotVersion = 0
+    @ObservationIgnored private var scanFactsCache: TimelineRowScanFacts?
+    /// The window-scan probes of this row version, computed on first read.
+    var scanFacts: TimelineRowScanFacts {
+        if let scanFactsCache { return scanFactsCache }
+        let facts = TimelineRowScanFacts(snapshot)
+        scanFactsCache = facts
+        return facts
+    }
     private(set) var structure: TimelineRowStructure
     private(set) var text: String
     private(set) var isRevealing = false
@@ -230,6 +247,23 @@ final class SessionTimelinePresentation {
     func flush(now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
         let signpost = PerfSignpost.begin("timeline.flush")
         defer { PerfSignpost.end("timeline.flush", signpost) }
+        // Release-build split of the flush (b2035 attributed ~420 ms of a cold
+        // open to work outside the adapter): one line when a flush costs
+        // 6 ms or more, with the window size and whether it published.
+        let costStart = ProcessInfo.processInfo.systemUptime
+        let costRevision = flushRevision
+        let costRows = pending?.count ?? rows.count
+        defer {
+            let elapsed = (ProcessInfo.processInfo.systemUptime - costStart) * 1000
+            if elapsed >= 6, ClientDiagnosticsLog.shared.isEnabled {
+                ClientDiagnosticsLog.shared.record(
+                    kind: "timeline.flush.cost",
+                    detail: ["ms": String(format: "%.1f", elapsed),
+                             "rows": String(costRows),
+                             "published": flushRevision != costRevision ? "1" : "0"],
+                    dedupe: false)
+            }
+        }
         if let pending {
             let previousTail = rows.last?.snapshot.orderSeq ?? Int.min
             var started = false

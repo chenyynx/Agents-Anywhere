@@ -37,7 +37,6 @@ struct TimelineChatTimelineView: View, Equatable {
     /// Freezes the reveal while the app is not frontmost (the official frame
     /// source stops with the app), so a background return resumes instead of
     /// jumping to the end.
-    @Environment(\.scenePhase) private var scenePhase
     /// The drawer's motion: a stable reference. This body never reads its
     /// tracked properties (that re-ran it 2–8 times per drawer motion); the
     /// suspension leaf below observes it, and closures read the untracked
@@ -121,8 +120,12 @@ struct TimelineChatTimelineView: View, Equatable {
     /// The reveal advances only while the page is on screen and the app is
     /// frontmost; a hidden page or a backgrounded app freezes it and resumes
     /// from the same point (official: the display link stops with the app).
-    private var revealActive: Bool {
-        shellTabVisible && !shellTabTransitioning && scenePhase == .active
+    /// The page half of the reveal gate; the scene half is read by
+    /// `TimelineRevealSceneGate`, a zero-size leaf, so a phase change re-runs
+    /// that leaf instead of this body (2026-12-06 log: every return to the
+    /// foreground re-ran it twice through `@Environment(\.scenePhase)`).
+    private var revealPageActive: Bool {
+        shellTabVisible && !shellTabTransitioning
     }
     /// Hidden tab pages park their snapshot applies (the first presented
     /// snapshot must land regardless — the controller enforces that). The
@@ -251,7 +254,6 @@ struct TimelineChatTimelineView: View, Equatable {
             // Untracked read: counts a drawer flip only when something else
             // re-ran this body across it; drawer motion itself no longer does.
             ("drawer", drawerMotion?.untrackedBits ?? 0),
-            ("scene", scenePhase.hashValue),
             ("inset", Int(safeAreaInsets.bottom * 10) &+ Int(safeAreaInsets.top * 10) &* 31),
             ("type", Int(typography.body * 100)),
         ] })
@@ -299,10 +301,19 @@ struct TimelineChatTimelineView: View, Equatable {
                     // the app pulling the page to the bottom on its own: a
                     // `timeline.bottom.request` with forced=1 and no
                     // `timeline.pill.tap` beside it is the app's doing.
+                    // `dedupe: false`: the line is identical every time
+                    // (`pane` is the only field), and the default dedupe
+                    // window is 10 minutes (ClientDiagnosticsLog.repeatWindow).
+                    // With it, only the reader's first pill tap in a session
+                    // reached the log and every later one was dropped —
+                    // b2040 (2026-12-06 08:04–08:12) showed seven forced
+                    // bottom requests with no tap beside them, which read as
+                    // "the app pulled the page by itself" and was wrong.
                     ClientDiagnosticsLog.shared.record(
                         kind: "timeline.pill.tap",
                         sessionID: model.session.id,
-                        detail: ["pane": paneRole.rawValue])
+                        detail: ["pane": paneRole.rawValue],
+                        dedupe: false)
                     bridge.controller?.allowLatestAfterHistoryGesture()
                     bridge.controller?.requestBottom(animated: true, forced: true, source: "pill")
                 }
@@ -354,8 +365,10 @@ struct TimelineChatTimelineView: View, Equatable {
             // Reveal progress (official `RevealDriver`): advance only while
             // this page is on screen, freeze while hidden or switching, and
             // resume from the frozen character count when the reader returns.
-            .onChange(of: revealActive, initial: true) { _, active in
-                bridge.setPageRevealVisible(active)
+            .background {
+                TimelineRevealSceneGate(pageActive: revealPageActive) { [bridge] active in
+                    bridge.setPageRevealVisible(active)
+                }
             }
             // Hidden pages park their snapshot applies so the backlog lands
             // in one coalesced apply after the switch settles, not inside the
@@ -949,9 +962,10 @@ final class TimelineChatBridge: ObservableObject {
         // (rows that merge into an already-visible group, so the group count
         // and the window size both stay put) can continue automatically.
         let itemsBefore = controller.items.count
+        let generation = historyGeneration
         Task { @MainActor [weak self] in
             guard let self else { return }
-            await self.model.session.loadOlder(anchorOrderSeq: anchorOrderSeq)
+            let gainedRows = await self.model.session.loadOlder(anchorOrderSeq: anchorOrderSeq)
             self.adapter.historyLoadDirection = nil
             self.isLoadingOlder = false
 #if AA_TIMELINE_PROBE
@@ -962,9 +976,41 @@ final class TimelineChatBridge: ObservableObject {
                 + "older=\(self.model.session.hasOlderItems ? 1 : 0) "
                 + "local=\(self.model.session.localOlderAvailable ? 1 : 0)")
 #endif
+            self.closeHistoryCycleIfPageNeverCame(generation: generation,
+                                                  gainedRows: gainedRows)
             self.updateHistoryAvailability()
             self.continueOlderIfZeroProgress(itemsBefore: itemsBefore)
         }
+    }
+
+    /// A read that gains no rows has no snapshot for the adapter to carry, so
+    /// nothing ends the controller's history-paging cycle: `historyPaging`
+    /// stays set until its 15 s bound and every status-bar tap in that window
+    /// is queued and dropped (b2050 device 2026-12-06: the request answered
+    /// `rows=0 hasMore=0` at 10:01:10.99, 14 taps logged `queued
+    /// reason=paging` through 10:01:24.50, and the queued tap only replayed
+    /// when the bound fired at 10:01:25.78).
+    ///
+    /// The pending marker is still this generation's only when no refresh
+    /// consumed it — a page that did arrive is already being applied, and
+    /// its apply ends the cycle through the normal path.
+    ///
+    /// Only a *terminal* empty page closes early (`!canLoadOlder`): the store
+    /// has nothing older left, so no page can ever arrive. A failed read that
+    /// can still recover keeps the 15 s bound — closing it here would also
+    /// end the settle window, which re-arms the thin-page chain and turns a
+    /// dead link into a burst of sequential reads (red-team review
+    /// 2026-12-06).
+    private func closeHistoryCycleIfPageNeverCame(generation: Int, gainedRows: Bool) {
+        guard !gainedRows, !model.session.canLoadOlder,
+              let controller, controller.historyPaging,
+              adapter.pendingHistoryRequest?.generation == generation else { return }
+        adapter.pendingHistoryRequest = nil
+        ClientDiagnosticsLog.shared.record(
+            kind: "timeline.history.anchor", sessionID: model.session.id,
+            detail: ["line": "end-empty gen=\(generation) rows=\(model.session.timeline.count)"],
+            dedupe: false)
+        controller.cancelHistoryRequest()
     }
 
     /// A gesture-triggered page that produced no visible rows keeps loading
@@ -1284,5 +1330,22 @@ final class TimelineBodyCauseProbe {
         counts.removeAll(keepingCapacity: true)
         passes = 0
         windowStart = now
+    }
+}
+
+/// Combines the page's reveal gate with the scene phase in a leaf, so the
+/// timeline page itself never depends on `scenePhase`.
+private struct TimelineRevealSceneGate: View {
+    let pageActive: Bool
+    let onChange: (Bool) -> Void
+    @Environment(\.scenePhase) private var scenePhase
+
+    var body: some View {
+        let active = pageActive && scenePhase == .active
+        Color.clear
+            .frame(width: 0, height: 0)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+            .onChange(of: active, initial: true) { _, value in onChange(value) }
     }
 }

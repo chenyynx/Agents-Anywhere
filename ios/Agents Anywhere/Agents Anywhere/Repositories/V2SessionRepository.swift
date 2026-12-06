@@ -660,7 +660,9 @@ final class V2SessionRepository {
     /// When a dirty streaming entry's rows are due, or nil when the entry is
     /// not streaming (or carries user work) and so follows the debounce.
     private func streamingCheckpointDue(_ entry: Entry) -> Date? {
-        guard isStreaming(entry), !entry.userWorkDirty else { return nil }
+        guard isStreaming(entry), !entry.userWorkDirty, !entry.structuralDirty else {
+            return nil
+        }
         return (entry.dirtySince ?? now()).addingTimeInterval(policy.streamingCheckpointInterval)
     }
 
@@ -677,6 +679,7 @@ final class V2SessionRepository {
         let deletedIDs: [V2TimelineItemID]
         let savedID: V2SessionID
         let hadUserWork: Bool
+        let hadStructural: Bool
         let dirtySince: Date?
     }
 
@@ -728,9 +731,11 @@ final class V2SessionRepository {
                                    deletedRowIDs: deleted, baseGeneration: base,
                                    lastOpened: entry.lastOpenedAt?.timeIntervalSince1970),
             stamps: stamps, changedIDs: changed.map(\.id), deletedIDs: deleted,
-            savedID: entry.id, hadUserWork: entry.userWorkDirty, dirtySince: entry.dirtySince)
+            savedID: entry.id, hadUserWork: entry.userWorkDirty,
+            hadStructural: entry.structuralDirty, dirtySince: entry.dirtySince)
         entry.isDirty = false
         entry.userWorkDirty = false
+        entry.structuralDirty = false
         entry.dirtySince = nil
         return prepared
     }
@@ -741,6 +746,7 @@ final class V2SessionRepository {
         guard let result else {
             entry.isDirty = true
             entry.userWorkDirty = entry.userWorkDirty || prepared.hadUserWork
+            entry.structuralDirty = entry.structuralDirty || prepared.hadStructural
             entry.dirtySince = [entry.dirtySince, prepared.dirtySince].compactMap { $0 }.min() ?? now()
             if isCurrent(entry) { schedulePersistence(for: entry) }
             return
@@ -824,10 +830,18 @@ final class V2SessionRepository {
     }
 
     /// Marks a durable change and schedules its write.
-    private func markDirty(_ entry: Entry, userWork: Bool = false) {
+    private func markDirty(_ entry: Entry, userWork: Bool = false,
+                           structural: Bool = false) {
         entry.isDirty = true
         if entry.dirtySince == nil { entry.dirtySince = now() }
         if userWork { entry.userWorkDirty = true }
+        if structural {
+            // A row-set change is a small delta and must survive a kill; the
+            // streaming checkpoint would keep it in memory for up to 30 s.
+            entry.structuralDirty = true
+            schedulePersistence(at: now())
+            return
+        }
         schedulePersistence(for: entry)
     }
 
@@ -2981,8 +2995,23 @@ final class V2SessionRepository {
 #endif
         entry.model.update(observation(entry), network: network)
         for observer in entry.observers.values { observer.yield(observation(entry)) }
-        if persist, entry.projection != nil {
-            markDirty(entry)
+        if persist, let projection = entry.projection {
+            // A *new row* (a tool call, a message, a notice) must reach the
+            // disk as soon as it appears. Only streaming text deltas ride the
+            // 30 s checkpoint; a kill between checkpoints used to lose the
+            // newest rows, and with them the live step's tool row — b2052
+            // device 2026-12-06: 1,290 live rows vs 1,276 restored, and the
+            // running tool was among the lost 14, so the cold launch fell
+            // back to the neutral working row.
+            let items = projection.data.items
+            let structural = entry.lastEmittedItemCount >= 0
+                && (items.count != entry.lastEmittedItemCount
+                    || items.first?.id != entry.lastEmittedFirstID
+                    || items.last?.id != entry.lastEmittedLastID)
+            entry.lastEmittedItemCount = items.count
+            entry.lastEmittedFirstID = items.first?.id
+            entry.lastEmittedLastID = items.last?.id
+            markDirty(entry, structural: structural)
         }
         checkpointTurnEnd(entry)
     }
@@ -3116,6 +3145,15 @@ private final class Entry {
     /// notification acknowledgement), which is never held back for a
     /// streaming checkpoint.
     var userWorkDirty = false
+    /// The dirty change includes a row-set change (a new or removed row):
+    /// like user work, it never waits for the streaming checkpoint — a kill
+    /// between checkpoints would otherwise lose the newest rows.
+    var structuralDirty = false
+    /// The item set the last persisted emit saw; a change against it is a
+    /// structural change. `-1` before the first persist-eligible emit.
+    var lastEmittedItemCount = -1
+    var lastEmittedFirstID: V2TimelineItemID?
+    var lastEmittedLastID: V2TimelineItemID?
     /// When the oldest unsaved change happened; a streaming turn's
     /// checkpoint is due `streamingCheckpointInterval` after it.
     var dirtySince: Date?

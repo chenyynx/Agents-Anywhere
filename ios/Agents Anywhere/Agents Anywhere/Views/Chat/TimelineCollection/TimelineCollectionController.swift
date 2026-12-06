@@ -764,7 +764,15 @@ final class TimelineCollectionController: UIViewController {
                              "contentH": String(format: "%.1f", contentHeight),
                              "frameH": String(format: "%.1f", frameHeight),
                              "delta": String(format: "%.1f", contentHeight - frameHeight),
-                             "isMeasured": isMeasured ? "1" : "0"],
+                             "isMeasured": isMeasured ? "1" : "0",
+                             // The row's text is a deferred summary, so the
+                             // 52 pt content here is not the row's real one:
+                             // the height will grow again when the content
+                             // lands, and no measurement change can stop it.
+                             "deferred": (content?.isContentDeferred(for: item) ?? false)
+                                 ? "1" : "0",
+                             "estimate": String(format: "%.1f",
+                                 (content?.estimateKind(for: item) ?? .row).height)],
                     dedupe: false)
             }
         } else {
@@ -2613,6 +2621,11 @@ final class TimelineCollectionController: UIViewController {
                 documentHeights[item.itemID] = height
                 continue
             }
+            // A deferred row's text is a summary, not its content. Measuring
+            // it writes the summary's height as a `.measured` tier, which
+            // self-locks until a new revision — and when the content lands
+            // the row grows anyway. Leave it on the estimate.
+            if content.isContentDeferred(for: item) { continue }
             guard let document = content.assistantMarkdown(for: item) else {
                 // The row may have been a document on an earlier pass and lost
                 // eligibility (streaming started, an attachment arrived, or a
@@ -2675,6 +2688,8 @@ final class TimelineCollectionController: UIViewController {
             // a hosting pass for those rows is both wrong and wasted main
             // thread work. Their estimate stands until the visible cell fits.
             guard content.measurementContent(for: item) == .plainText else { return nil }
+            // Same rule: a deferred row's text is a summary.
+            guard !content.isContentDeferred(for: item) else { return nil }
             let key = content.heightKey(for: item, width: width)
             guard !layout.heights.hasMeasuredOrPrecalcHeight(for: key) else { return nil }
             return TimelineMeasurementRequest(itemID: item.itemID, key: key,

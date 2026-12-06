@@ -1719,6 +1719,12 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
         return text
     }
 
+    func isContentDeferred(for item: TimelineListItem) -> Bool {
+        guard case .group(let id) = item, let group = groupsByID[id] else { return false }
+        let cwd = model.session.metadata?.cwd
+        return group.rows.contains { $0.entry(cwd: cwd).deferred }
+    }
+
     func measurementContent(for item: TimelineListItem) -> TimelineMeasurementContent {
         switch item {
         case .tail: return .tail

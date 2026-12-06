@@ -95,6 +95,12 @@ protocol TimelineCollectionContentProviding: AnyObject {
     /// hosting path (or means the turn has no footer).
     func assistantFooter(for item: TimelineListItem) -> AssistantFooterHost?
 
+    /// Any of the item's rows still carries a deferred summary instead of its
+    /// real content (`V2TimelineItem.isDeferred`). A pre-apply measurement of
+    /// such a row measures the summary's text, not the row's; the content
+    /// arrives later under a new revision and the height grows anyway.
+    func isContentDeferred(for item: TimelineListItem) -> Bool
+
     /// Row ids contained in a top-level item. A group contains several; the
     /// history anchor maps a row id back to its group item.
     func rowIDs(in item: TimelineListItem) -> [String]
@@ -150,6 +156,8 @@ extension TimelineCollectionContentProviding {
 
     /// The C3 synthetic model keeps every row on the hosting path.
     func assistantMarkdown(for item: TimelineListItem) -> AssistantMarkdownDocument? { nil }
+
+    func isContentDeferred(for item: TimelineListItem) -> Bool { false }
     func measuredCodeGroupHeight(for item: TimelineListItem, width: CGFloat) -> CGFloat? { nil }
     func officialEstimateHeight(for item: TimelineListItem, width: CGFloat) -> CGFloat? { nil }
     func usesCellReportedHeight(for item: TimelineListItem) -> Bool { false }

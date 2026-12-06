@@ -51,7 +51,8 @@ struct ChatInterruptedNoticeCard: View {
         // size does not over-reserve.
         let capped = metrics.scaledValue(
             for: 21,
-            compatibleWith: UITraitCollection(preferredContentSizeCategory: .xxxLarge))
+            compatibleWith: UITraitCollection(
+                preferredContentSizeCategory: .extraExtraExtraLarge))
         let capsule = min(scaled, capped) + 12
         return ceil(max(20.8, capsule)) + 20
     }

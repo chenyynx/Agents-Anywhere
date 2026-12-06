@@ -2207,7 +2207,12 @@ final class TimelineCollectionController: UIViewController {
         // The deferred request must not fire after the reader moved on their
         // own (e.g. dragged up to the top while the request was queued).
         guard request.generation == pagingPolicy.readerIntentGeneration else { return }
-        requestBottom(animated: request.animated, forced: request.forced)
+        // Keep the original caller in the log: replaying without it tagged a
+        // reader's own parked pill tap as `other`, and the schema's "a forced
+        // request with no pill tap beside it is the app's doing" rule then
+        // read it as a programmatic pull.
+        requestBottom(animated: request.animated, forced: request.forced,
+                      source: request.source + "/gesture-replay")
     }
 
     private func applyPreferredHeights(for items: [TimelineListItem],

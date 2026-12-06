@@ -1000,7 +1000,8 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
             // every short row corrects when it is first drawn — the content
             // under the reader moves by that much each time a row enters.
             // 52 is the smallest height these rows actually take.
-            return .text(textEstimate(for: item, rows: textRows, minimum: 52))
+            return .text(textEstimate(for: item, rows: textRows,
+                                      minimum: TimelineHeightEstimate.chatRowMinimumHeight))
         }
     }
 

@@ -22,4 +22,15 @@ import Observation
 @MainActor @Observable
 final class DashboardLoadingState {
     var isLoading = false
+
+    /// Untracked mirror for the comparisons `AppState.syncDashboard` makes.
+    ///
+    /// That function runs synchronously from repository callbacks that can
+    /// fire inside a SwiftUI update, and a *tracked* read there subscribes
+    /// whatever view is being updated — the same trap the surrounding code
+    /// already avoids by comparing `_connectors` / `_sessions` instead of the
+    /// tracked accessors (AppState.swift:492-505). Comparing `isLoading`
+    /// directly moved that subscription from `AppState.isDashboardLoading` to
+    /// `DashboardLoadingState.isLoading` without removing it.
+    @ObservationIgnored var untrackedIsLoading = false
 }

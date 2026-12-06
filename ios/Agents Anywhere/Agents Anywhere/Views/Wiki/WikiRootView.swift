@@ -135,8 +135,14 @@ struct WikiRootView: View {
             Task { await model.refreshIfStale() }
         }
         .background { WikiScenePhaseRelay { phase in
-            scene.phase = phase
-            realtimeWanted = shellTabVisible && phase == .active
+            // Equal values still invalidate a `@State` / observable write, and
+            // this view is a permanently mounted tab root: the relay must be a
+            // no-op when nothing it feeds actually changed (a7a9a3cd0 moved the
+            // phase here to stop the shell rebuilding; an unconditional write
+            // would keep rebuilding this page instead).
+            if scene.phase != phase { scene.phase = phase }
+            let wantsRealtime = shellTabVisible && phase == .active
+            if realtimeWanted != wantsRealtime { realtimeWanted = wantsRealtime }
             guard let model else { return }
             if phase == .active, shellTabVisible {
                 // Services may have been rebuilt while backgrounded (account

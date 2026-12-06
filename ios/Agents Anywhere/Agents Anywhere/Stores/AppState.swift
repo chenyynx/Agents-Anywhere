@@ -445,7 +445,7 @@ final class AppState {
     }
 
     func refreshDashboardIfStale(minimumInterval: TimeInterval = 1.5) async {
-        if dashboardLoading.isLoading { return }
+        if dashboardLoading.untrackedIsLoading { return }
         if let lastDashboardRefreshAt,
            Date().timeIntervalSince(lastDashboardRefreshAt) < minimumInterval
         {
@@ -514,7 +514,10 @@ final class AppState {
 #if AA_TIMELINE_PROBE
         let probeCompared = CFAbsoluteTimeGetCurrent()
 #endif
-        if dashboardLoading.isLoading != repository.isLoading { dashboardLoading.isLoading = repository.isLoading }
+        if dashboardLoading.untrackedIsLoading != repository.isLoading {
+            dashboardLoading.untrackedIsLoading = repository.isLoading
+            dashboardLoading.isLoading = repository.isLoading
+        }
         if _hasLoadedConnectors != repository.hasLoaded { hasLoadedConnectors = repository.hasLoaded }
         if _hasLoadedSessions != repository.hasLoaded { hasLoadedSessions = repository.hasLoaded }
         if _dashboardError != repository.error { dashboardError = repository.error }
@@ -962,6 +965,7 @@ final class AppState {
         connectors = []
         sessions = []
         projects = []
+        dashboardLoading.untrackedIsLoading = false
         dashboardLoading.isLoading = false
         hasLoadedConnectors = false
         hasLoadedSessions = false
@@ -1309,6 +1313,7 @@ final class AppState {
             return cachedServices
         }
         cancelDashboardUpdates()
+        dashboardLoading.untrackedIsLoading = false
         dashboardLoading.isLoading = false
         cachedServicesTokenProvider?.update(nil)
         cachedServices?.shutdown()

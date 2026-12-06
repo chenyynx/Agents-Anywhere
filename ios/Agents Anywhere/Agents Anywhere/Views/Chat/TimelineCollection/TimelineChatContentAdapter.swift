@@ -4181,7 +4181,16 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
         // connection problem: mapping `awaitingReplyID`/`waiting` here showed
         // "正在连接" after every send and read as a network fault (pp
         // 2026-11-16). Those states now fall through to the working label.
-        if !model.session.runtime.isFresh
+        //
+        // A state the model keeps across a reconnect or a cold launch
+        // (`wasFreshRecently`) is the reader's last known turn, not a
+        // transport failure: draw its phase — the mark pose already comes
+        // from the cached rows — instead of "正在连接" until live facts land
+        // (pp 2026-12-06: the kept working row on a cold launch read
+        // "正在连接" while the reader left a running tool).
+        let waitingForFacts = !model.session.runtime.isFresh
+            && !model.session.runtime.wasFreshRecently
+        if waitingForFacts
             || model.session.network.availability == .offline
             || model.session.metadata?.connectorStatus == .offline {
             return .connecting

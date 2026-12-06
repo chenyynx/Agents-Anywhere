@@ -54,17 +54,35 @@ struct CodeStepGroupRowView: View {
     /// The row is always one line: the row's own 6 pt padding plus the pair of
     /// message margins every Code row carries. Used as the pre-measure estimate
     /// so the first frame does not jump.
-    static var estimatedHeight: CGFloat {
-        max(CodePageTheme.toolRowIconFrameSize,
-            UIFontMetrics(forTextStyle: .body)
-                .scaledValue(for: CodePageTheme.toolRowTextLineHeight))
+    ///
+    /// The text term is the *custom font's* scaled line box, not the
+    /// `toolRowTextLineHeight` constant scaled with `scaledValue(for:)`: the
+    /// constant is 21 while the font's line box is ~23.6, and at large
+    /// Dynamic Type sizes the gap is exactly the 9 pt one step group
+    /// corrected on every open (b2057 device 2026-12-06: estimated 95, drawn
+    /// 104, `timeline.row.overflow` + a `rowMeasured` settle of +9.00 after
+    /// each landing). At the default size the fixed icon slot still wins, so
+    /// nothing changes there.
+    static func estimatedHeight(traits: UITraitCollection?) -> CGFloat {
+        let metrics = UIFontMetrics(forTextStyle: .body)
+        let base = UIFont(name: CodePageTheme.sansFontName,
+                          size: CodePageTheme.toolRowFontSize)
+            ?? UIFont.systemFont(ofSize: CodePageTheme.toolRowFontSize)
+        let fontLine = metrics.scaledFont(for: base, compatibleWith: traits).lineHeight
+        // The drawn text box is `max(scaled minHeight, font line box)`: the
+        // row frames its text at the scaled 21 pt minimum, and the font's own
+        // line box can be the taller of the two at large sizes.
+        let textBox = max(metrics.scaledValue(for: CodePageTheme.toolRowTextLineHeight,
+                                              compatibleWith: traits),
+                          ceil(fontLine))
+        return max(CodePageTheme.toolRowIconFrameSize, textBox)
             + 2 * CodePageTheme.toolRowButtonPadding
             + 2 * CodePageTheme.rowMarginTop
     }
 
     /// One notice card plus its top gap; used by the collection's estimate.
-    static var interruptedNoticeExtraHeight: CGFloat {
-        ChatInterruptedNoticeCard.estimatedHeight + 8
+    static func interruptedNoticeExtraHeight(traits: UITraitCollection?) -> CGFloat {
+        ChatInterruptedNoticeCard.estimatedHeight(traits: traits) + 8
     }
 
     var body: some View {

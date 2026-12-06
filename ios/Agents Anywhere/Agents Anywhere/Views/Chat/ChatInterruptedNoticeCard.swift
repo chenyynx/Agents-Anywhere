@@ -32,9 +32,29 @@ struct ChatInterruptedNoticeCard: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.displayScale) private var displayScale
 
-    /// One-line card height with the 20.8pt line box. Used by the collection's
+    /// The card's height before it is measured. Used by the collection's
     /// pre-measure estimate; the row is measured for real once hosted.
-    static let estimatedHeight: CGFloat = 41
+    ///
+    /// The inner row is the taller of the notice text's 20.8 pt line box and
+    /// the trailing 「重试」 capsule: `CodeInlineButtonStyle(.small)` frames
+    /// its label at the scaled 21 pt line height plus 6 pt vertical padding
+    /// and caps its Dynamic Type at xxxLarge. The old flat 41 assumed the
+    /// text alone, so every drawn card with the capsule was 9 pt taller than
+    /// the estimate at small text sizes — a step group carrying the card
+    /// corrected by exactly +9 on every open (b2057 device 2026-12-06:
+    /// estimate 95, drawn 104, `timeline.row.overflow` then a `rowMeasured`
+    /// settle of +9.00 after each landing).
+    static func estimatedHeight(traits: UITraitCollection?) -> CGFloat {
+        let metrics = UIFontMetrics(forTextStyle: .callout)
+        let scaled = metrics.scaledValue(for: 21, compatibleWith: traits)
+        // The button caps its own scaling; mirror the cap so a huge system
+        // size does not over-reserve.
+        let capped = metrics.scaledValue(
+            for: 21,
+            compatibleWith: UITraitCollection(preferredContentSizeCategory: .xxxLarge))
+        let capsule = min(scaled, capped) + 12
+        return ceil(max(20.8, capsule)) + 20
+    }
 
     var body: some View {
         HStack(spacing: 8) {

@@ -921,8 +921,10 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
             if stepGroupsByID[id] != nil {
                 let extra = chatInterruptedItemIDs.contains(
                     TimelineListItem.group(id).itemID)
-                    ? CodeStepGroupRowView.interruptedNoticeExtraHeight : 0
-                return .fixed(CodeStepGroupRowView.estimatedHeight + extra)
+                    ? CodeStepGroupRowView.interruptedNoticeExtraHeight(
+                        traits: controller?.traitCollection) : 0
+                return .fixed(CodeStepGroupRowView.estimatedHeight(
+                    traits: controller?.traitCollection) + extra)
             }
             // A Code message group has no folds: its estimate is the message's
             // body text plus one line per collapsed tool row (W7 §3.6 / §6).
@@ -1323,7 +1325,8 @@ final class TimelineChatContentAdapter: TimelineCollectionContentProviding {
         guard renderMode == .steps,
               chatInterruptedItemIDs.contains(
                 TimelineListItem.group(groupID).itemID) else { return 0 }
-        return ChatInterruptedNoticeCard.estimatedHeight + CodePageTheme.interMessageSpacing
+        return ChatInterruptedNoticeCard.estimatedHeight(
+            traits: controller?.traitCollection) + CodePageTheme.interMessageSpacing
     }
 
     private struct CachedCodeHeight {

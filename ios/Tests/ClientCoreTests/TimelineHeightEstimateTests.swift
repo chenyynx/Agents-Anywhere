@@ -9,7 +9,7 @@ import Testing
 /// by 8–9 pt when it first drew and moved the content under the reader. The
 /// floor is now the smallest height those rows actually take; these tests pin
 /// the arithmetic so a later edit cannot quietly put it back.
-@Suite struct TimelineHeightEstimateTests {
+@Suite struct ChatRowHeightFloorTests {
     private func estimate(_ text: String, minimum: CGFloat) -> CGFloat {
         TimelineHeightEstimate.height(
             rows: [TimelineHeightEstimate.TextRow(text: text)],

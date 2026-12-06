@@ -68,7 +68,7 @@ struct NewSessionPageHost: View {
     var body: some View {
         NewSessionView(model: services.newSession, connectors: connectors, sessions: sessions,
             repository: services.dashboardRepository, library: library,
-            dashboardLoading: appState.isDashboardLoading,
+            dashboardLoading: appState.dashboardLoading.isLoading,
             dashboardError: appState.connectorsError,
             onMenu: onMenu,
             showsMenuButton: showsMenuButton,
@@ -82,13 +82,11 @@ struct NewSessionPageHost: View {
 struct DevicePageHost: View {
     /// Read here, not passed in by the shell: the shell constructing this
     /// host with its own `appState` subscribed `ChatShellView` (and the
-    /// drawer and tab pages under it) to every property this body touches,
+    /// drawer and tab pages under it) to every property this body touched,
     /// because SwiftUI records the dependency on the view that *reads* the
-    /// observable. `isDashboardLoading` flips on each return to the
-    /// foreground, so every return rebuilt the shell once (b2039 log,
-    /// 2026-12-06: `body.changes` showed `ChatShellView:
-    /// \AppState.isDashboardLoading changed.` in 8 of 11 returns). The
-    /// page's own body now owns that subscription.
+    /// observable. The loading flag itself now lives on
+    /// `DashboardLoadingState` (a `let` on `AppState`): only a view that
+    /// reads `isLoading` observes it, and that is this page, not the shell.
     @Environment(AppState.self) private var appState
     let library: DashboardLibrary?
     /// nil opens the tab root: the first online device, else the first device.
@@ -148,7 +146,7 @@ struct DevicePageHost: View {
                 .id(id)
         } else if targetConnectorID != nil
                     || !appState.hasLoadedConnectors
-                    || appState.isDashboardLoading {
+                    || appState.dashboardLoading.isLoading {
             // The connector list has not been published yet (library first
             // read, services still being built, or cold-start cache restore):
             // this is a loading state, not "you have no devices".

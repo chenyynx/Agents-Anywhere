@@ -36,13 +36,14 @@ struct ChatSidebarView: View {
     /// The legacy (drawer) shell's selected device.
     let legacyDeviceId: V2ConnectorID?
     let selectedSessionId: V2SessionID?
-    /// Read here, not by the shell: the shell passing
-    /// `appState.isDashboardLoading` subscribed `ChatShellView` (and the
-    /// drawer and tab pages under it) to every dashboard refresh, which
-    /// fires on each return to the foreground (2026-12-06 log: 66 shell
-    /// rebuilds on `\AppState.isDashboardLoading`).
-    private var isLoadingDevices: Bool { appState.isDashboardLoading && !appState.hasLoadedConnectors }
-    private var isLoadingSessions: Bool { appState.isDashboardLoading && !appState.hasLoadedSessions }
+    /// Read here, not by the shell. `dashboardLoading.isLoading` flips on
+    /// every dashboard refresh, i.e. on every return to the foreground, and
+    /// an `@Observable` property read subscribes the *reading* view: b2046
+    /// still rebuilt `ChatShellView` three times per return until the flag
+    /// moved onto its own object (`DashboardLoadingState`, a `let` on
+    /// `AppState`, so naming it subscribes nothing).
+    private var isLoadingDevices: Bool { appState.dashboardLoading.isLoading && !appState.hasLoadedConnectors }
+    private var isLoadingSessions: Bool { appState.dashboardLoading.isLoading && !appState.hasLoadedSessions }
     let onNewSession: () -> Void
     let onOpenDevice: (V2ConnectorID) -> Void
     let onOpenSession: (V2SessionID) -> Void

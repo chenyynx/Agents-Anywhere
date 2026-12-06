@@ -29,7 +29,10 @@ final class AppState {
     private(set) var connectors: [V2Connector] = []
     private(set) var sessions: [V2SessionMeta] = []
     private(set) var projects: [V2Project] = []
-    private(set) var isDashboardLoading = false
+    /// The dashboard's loading flags, read by the views that draw a spinner
+    /// — never by the shell. See `DashboardLoadingState` for why this is a
+    /// `let` on a separate object instead of a property here.
+    let dashboardLoading = DashboardLoadingState()
     private(set) var hasLoadedConnectors = false
     private(set) var hasLoadedSessions = false
     var authError: String?
@@ -442,7 +445,7 @@ final class AppState {
     }
 
     func refreshDashboardIfStale(minimumInterval: TimeInterval = 1.5) async {
-        if _isDashboardLoading { return }
+        if dashboardLoading.isLoading { return }
         if let lastDashboardRefreshAt,
            Date().timeIntervalSince(lastDashboardRefreshAt) < minimumInterval
         {
@@ -511,7 +514,7 @@ final class AppState {
 #if AA_TIMELINE_PROBE
         let probeCompared = CFAbsoluteTimeGetCurrent()
 #endif
-        if _isDashboardLoading != repository.isLoading { isDashboardLoading = repository.isLoading }
+        if dashboardLoading.isLoading != repository.isLoading { dashboardLoading.isLoading = repository.isLoading }
         if _hasLoadedConnectors != repository.hasLoaded { hasLoadedConnectors = repository.hasLoaded }
         if _hasLoadedSessions != repository.hasLoaded { hasLoadedSessions = repository.hasLoaded }
         if _dashboardError != repository.error { dashboardError = repository.error }
@@ -959,7 +962,7 @@ final class AppState {
         connectors = []
         sessions = []
         projects = []
-        isDashboardLoading = false
+        dashboardLoading.isLoading = false
         hasLoadedConnectors = false
         hasLoadedSessions = false
         lastDashboardRefreshAt = nil
@@ -1306,7 +1309,7 @@ final class AppState {
             return cachedServices
         }
         cancelDashboardUpdates()
-        isDashboardLoading = false
+        dashboardLoading.isLoading = false
         cachedServicesTokenProvider?.update(nil)
         cachedServices?.shutdown()
         let tokenProvider = MutableAuthTokenProvider(token: token)
